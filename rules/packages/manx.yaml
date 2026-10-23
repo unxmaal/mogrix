@@ -1,0 +1,22 @@
+# Manx - a web browser for terminals (manx) and X11 (xmanx), with its own
+# HTTPS (BearSSL, bundled), image decoders and HTML/CSS engine.
+# Upstream builds for IRIX itself (make TARGET=irix): no patches, no
+# dependencies beyond IRIX's libc, libcurses and libX11.
+# Built with PACKAGED=tdnf, so its updater never replaces itself: it says
+# "tdnf update manx" instead, and checks GitHub only if asked
+# (update_check = on in ~/.manx/config).
+package: manx
+
+upstream:
+  url: https://github.com/slaapliedje/manx
+  version: "0.9.1"
+  ref: "v0.9.1"
+  type: git
+  build_system: makefile
+  license: GPL-2.0-only
+  summary: "Web browser for terminals and X11, with its own HTTPS"
+  source_dir: manx-0.9.1
+
+rules:
+  explicit_provides:
+    - manx
