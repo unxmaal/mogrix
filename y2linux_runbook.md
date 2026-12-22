@@ -370,14 +370,14 @@ All tests call `transform_project` or the CLI on small trees in `tmp_path`. The 
 - Green: In `transform_project`, turn that exception into a `PatchError`.
 - Test: `uv run pytest -q tests/test_transform_no_treesitter.py`
 
-### E4 An unclosed block is an error
+### E4 An unclosed block is an error, and errors say what is wrong
 - Kind: code
 - Who: haiku
 - Needs: E3
-- Files: `mogrix/source_transform.py`, `tests/test_transform_unclosed_block.py`
-- Red: `test_missing_end_marker_is_an_error_and_keeps_the_file`. Today everything to the end of the file is deleted.
+- Files: `mogrix/source_transform.py`, `mogrix/ast_transforms.py`, `mogrix/text_transforms.py`, `tests/test_transform_unclosed_block.py`
+- Red: `test_missing_end_marker_is_an_error_and_keeps_the_file` (today everything to the end of the file is deleted). `test_unreadable_block_file_is_an_error` and `test_non_utf8_block_file_is_an_error` (today `remove_blocks` skips both without a word). `test_missing_file_message_is_true` and `test_missing_treesitter_message_is_true`: the output says what went wrong (`File not found`, the `RuntimeError` text) and does not say `pattern not found`. One guard passes already: `test_count_error_text_is_unchanged` compares the exact text of a `PatchError` without a message. Run all but that guard through `mogrix transform` with `CliRunner`.
 - Fails with: exit code 0, and the end of the file is gone
-- Green: Work in `remove_blocks`. If the file ends inside a block, add a `PatchError` and do not write it.
+- Green: Work in `remove_blocks`. If the file ends inside a block, add a `PatchError` and do not write it. Give `PatchError` an optional last argument `message`. When set, its text is `  <context>: <message> in <file>` plus the rule file as today, without the pattern line; when empty, the text stays exactly as it is. Use it here, in `_record_failure`, and for the missing tree-sitter library.
 - Test: `uv run pytest -q tests/test_transform_unclosed_block.py`
 
 ### E5 All or nothing
