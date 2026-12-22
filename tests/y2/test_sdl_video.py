@@ -128,6 +128,19 @@ def test_a_larger_window_is_clipped(start):
     assert bytes(BUFFER) in (sim.buffer(0), sim.buffer(1))
 
 
+def test_a_smaller_window_leaves_nothing_of_the_picture_before(start):
+    # Held at first, so that both buffers have the red picture.
+    sim = start("shrink", auto_release=False)
+    until(sim, "both buffers", lambda: sim.frames == 2)
+    assert colours(sim.buffer(0)) == colours(sim.buffer(1)) == {RED}
+    sim.release(0)
+    finish(sim)
+    frame = sim.latest_frame()
+    assert sim.frames == 3
+    assert colours(frame) == {GREEN, BLACK}
+    assert pixel(frame, 200, 0) == BLACK and pixel(frame, 0, 100) == BLACK
+
+
 def test_an_update_of_some_rectangles_sends_the_whole_picture(start):
     # Both pictures are held, so the second is in the other buffer.
     sim = start("partial", auto_release=False)

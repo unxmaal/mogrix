@@ -163,6 +163,26 @@ static void mode_large(void)
     mode_size(640, 480);
 }
 
+/* A small window after a full one has been drawn into both buffers. */
+static void mode_shrink(void)
+{
+    SDL_Window *window;
+    int n;
+
+    start_video();
+    window = open_window(480, 360, 0);
+    for (n = 0; n < 2; n++) {
+        fill_all(surface_of(window), 255, 0, 0);
+        present(window);
+    }
+    SDL_DestroyWindow(window);
+    window = open_window(200, 100, 0);
+    printf("small\n");
+    fill_all(surface_of(window), 0, 255, 0);
+    present(window);
+    SDL_Quit();
+}
+
 /* The corners again, drawn as LBreakoutHD draws: an accelerated renderer is
    asked for, and the picture goes through a target texture. */
 static void mode_renderer(void)
@@ -313,6 +333,7 @@ static const struct
     { "corners", mode_corners },
     { "small", mode_small },
     { "large", mode_large },
+    { "shrink", mode_shrink },
     { "renderer", mode_renderer },
     { "animate", mode_animate },
     { "partial", mode_partial },
