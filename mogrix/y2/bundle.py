@@ -1,5 +1,8 @@
 """Write a `.run` file: an `sh` stub, a signature, a manifest and a tar.gz.
 
+`make_run` writes one from a staged folder. `bundle_app` makes that folder
+from what a recipe and the recipes it needs have built.
+
 The player's installer (targets/y2/apphost) decides what is accepted. All it
 would refuse is refused here, so that such a file is never written.
 
@@ -14,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tarfile
@@ -21,6 +25,9 @@ import tempfile
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+
+from mogrix.y2 import build, elfcheck, toolchain
+from mogrix.y2 import recipe as recipes
 
 _STUB_LEN = 8192
 _SIGNATURE_LEN = 64
@@ -40,6 +47,12 @@ _MAX_BYTES = 256 << 20
 
 _FIELDS = ("id", "name", "version", "arch", "exec")
 _ARCHES = ("armv7hf", "x86_64")
+# The `--target` of a build, and the arch of the bundle made from it.
+_TARGET_ARCH = {"host": "x86_64", "arm": "armv7hf"}
+_ALLOWED = {
+    "x86_64": elfcheck.ALLOWED_X86_64,
+    "armv7hf": elfcheck.ALLOWED_ARMV7HF,
+}
 
 _OPENSSL = "/usr/bin/openssl"
 _TIMEOUT = 60
@@ -369,3 +382,163 @@ def _write(entries: list[_Entry], fields, key: str, out: Path) -> RunFile:
         os.unlink(temporary)
         raise
     return RunFile(out, sha256[:8], whole)
+
+
+def bundle_app(name: str, target: str = "host", say=print) -> RunFile:
+    """Bundle the app of a recipe, which must already be built.
+
+    Nothing is built. The `.run` file, signed with the key in MOGRIX_Y2_KEY,
+    goes to <WORK>/out, or to $Y2_PREFIX/out when Y2_PREFIX is set.
+    """
+    one = recipes.load(name)
+    if one.app is None:
+        raise BundleError(f"recipe '{name}' has no 'app', so it cannot be bundled")
+    _check_key(None)  # before anything slow
+    tool = toolchain.environment(target)
+    arch = _TARGET_ARCH[target]
+
+    with tempfile.TemporaryDirectory(prefix="mogrix-bundle-") as temporary:
+        staged = Path(temporary, "staged")
+        staged.mkdir()
+        _stage(one, target, tool, arch, staged, say)
+        for path in _elf_files(staged):
+            _strip(path, tool.get("STRIP", "strip"), staged)
+        elfcheck.check(staged, arch)
+
+        root = recipes._root()
+        folder = (root or recipes.WORK) / "out"
+        folder.mkdir(parents=True, exist_ok=True)
+        # The name has the build in it, which only make_run knows.
+        handle, unnamed = tempfile.mkstemp(
+            dir=folder, prefix=".mogrix-bundle-", suffix=".run"
+        )
+        os.close(handle)
+        unnamed = Path(unnamed)
+        try:
+            made = make_run(
+                staged,
+                {
+                    "id": one.app.id,
+                    "name": one.app.name,
+                    "version": one.version,
+                    "arch": arch,
+                    "exec": one.app.exec,
+                },
+                None,
+                unnamed,
+            )
+            out = folder / f"{one.app.id}-{one.version}-{made.build}.run"
+            os.replace(unnamed, out)
+        finally:
+            unnamed.unlink(missing_ok=True)
+    return RunFile(out, made.build, made.sha256)
+
+
+def _stage(one, target, tool, arch: str, staged: Path, say) -> None:
+    """Copy all that the app's bundle holds from the prefix into `staged`."""
+    wanted = recipes.order(one.name)
+    prefix = recipes.prefix_dir(target)
+    command = f"uv run mogrix y2 build {one.name} --target {target}"
+
+    def stale(recipe: str, why: str):
+        raise BundleError(f"{recipe}: {why}; run `{command}`")
+
+    if not (prefix / ".y2" / "records").is_dir():
+        stale(one.name, "is not built")
+
+    with build._lock(prefix, say):  # so no build changes what is being read
+        if (prefix / ".y2" / "pending.json").exists():
+            stale(one.name, "a build in this prefix did not finish")
+        keys: dict[str, str] = {}
+        for each in wanted:
+            keys[each.name] = build._key(each, target, tool, keys)
+            record = build._read_record(prefix, each.name)
+            if record is None:
+                stale(each.name, "is not built")
+            if record["key"] != keys[each.name]:
+                stale(each.name, "has changed since it was built")
+            if not all(os.path.lexists(prefix / f) for f in record["files"]):
+                stale(each.name, "has lost installed files")
+
+        _copy(prefix, one.app.exec, staged)
+        data = f"share/{one.app.id}"
+        if os.path.lexists(prefix / data):
+            _copy(prefix, data, staged)
+        _copy_libraries(prefix, arch, staged)
+        # Every recipe's, also of those that are linked statically or whose
+        # libraries the app does not need: what came of them cannot be told.
+        for each in wanted:
+            for license in each.licenses:
+                _copy(prefix, f"share/licenses/{each.name}/{license}", staged,
+                      f"licenses/{each.name}/{license}")
+
+
+def _copy(
+    prefix: Path, name: str, staged: Path, to: str | None = None,
+    above: frozenset = frozenset(),
+) -> None:
+    """Copy a file or folder of the prefix, following links that stay in it."""
+    to = name if to is None else to
+    source = prefix / name
+    if not build._inside(source, prefix):
+        raise BundleError(f"'{name}' in the prefix leads outside it")
+    if source.is_dir():
+        real = os.path.realpath(source)
+        if real in above:
+            raise BundleError(f"'{name}' in the prefix makes a loop of folders")
+        (staged / to).mkdir(parents=True, exist_ok=True)
+        for child in sorted(os.listdir(source)):
+            _copy(prefix, f"{name}/{child}", staged, f"{to}/{child}",
+                  above | {real})
+    elif source.is_file():
+        (staged / to).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, staged / to)
+        (staged / to).chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
+    else:
+        raise BundleError(f"'{name}' is not a file or folder in {prefix}")
+
+
+def _elf_files(folder: Path) -> list[Path]:
+    found = []
+    for path in sorted(folder.rglob("*")):
+        if path.is_file():
+            with open(path, "rb") as handle:
+                if handle.read(4) == elfcheck._MAGIC:
+                    found.append(path)
+    return found
+
+
+def _copy_libraries(prefix: Path, arch: str, staged: Path) -> None:
+    """Put in lib/ what the staged programs need that the firmware lacks.
+
+    A library that is not in the prefix either is left for elfcheck to report.
+    """
+    pending = _elf_files(staged)
+    while pending:
+        path = pending.pop()
+        text, _ = elfcheck._readelf(path, path.relative_to(staged).as_posix())
+        for name in re.findall(r"\(NEEDED\)\s+Shared library: \[(.+?)\]", text or ""):
+            library = f"lib/{name}"
+            if (
+                name in _ALLOWED[arch] or "/" in name or name in (".", "..")
+                or (staged / library).exists() or not (prefix / library).is_file()
+            ):
+                continue
+            _copy(prefix, library, staged)
+            pending.append(staged / library)
+
+
+def _strip(path: Path, strip: str, staged: Path) -> None:
+    """Take the symbols and debug information out of a staged copy."""
+    name = path.relative_to(staged).as_posix()
+    try:
+        done = subprocess.run(
+            [strip, str(path)],
+            env={"PATH": toolchain.SYSTEM_PATH, "LC_ALL": "C"},
+            capture_output=True, text=True, errors="replace", timeout=_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BundleError(f"cannot run {strip} on {name}: {error}") from None
+    if done.returncode != 0:
+        detail = " ".join(done.stderr.split()) or f"exit status {done.returncode}"
+        raise BundleError(f"cannot strip {name}: {detail}")
