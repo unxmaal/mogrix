@@ -87,6 +87,13 @@ impl Bundle {
         Bundle::open_with(path, key, Path::new(OPENSSL))
     }
 
+    /// Checks what `open` checks except the payload's hash, reading only the
+    /// first 16384 bytes. What it gives cannot be installed.
+    pub fn header(path: &Path, key: &Path) -> Result<Manifest, BundleError> {
+        let _ = (path, key);
+        todo!()
+    }
+
     /// `open` with another `openssl` program, for tests.
     ///
     /// The checks are made in this order, and nothing in the file is parsed
