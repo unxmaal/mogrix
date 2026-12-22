@@ -643,10 +643,10 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Kind: code
 - Who: haiku
 - Needs: B1
-- Files: `mogrix/y2/toolchain.py`, `mogrix/y2/cmd_toolchain.py`, `targets/y2/toolchain.yaml`, `tests/y2/test_toolchain.py`
+- Files: `mogrix/y2/toolchain.py`, `mogrix/y2/cmd_toolchain.py`, `targets/y2/toolchain.yaml`, `tests/y2/test_toolchain.py`, `tests/y2/test_build.py`
 - Red: `test_wrong_hash_is_refused`, `test_environment_points_at_the_arm_compiler`, `test_flags_are_cortex_a7_hard_float`. Mark `test_hello_world_runs_under_qemu` as `slow`; it must print hello from C and from C++.
 - Fails with: `NotImplementedError` from the toolchain stub
-- Green: `uv run mogrix y2 toolchain` fetches Bootlin `armv7-eabihf--glibc--stable-2026.08-1`, checks the SHA-256 recorded in `targets/y2/toolchain.yaml` and unpacks it to `$W/toolchain`. Take that hash from the `.sha256` file Bootlin publishes beside it. Add `arm` to `toolchain.environment`. Run the command once before the slow test, which uses `/mnt/build/y2/bin/qemu-arm-static`. Flags: `-mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard`, and `-static-libgcc -static-libstdc++` when linking.
+- Green: `uv run mogrix y2 toolchain` fetches Bootlin `armv7-eabihf--glibc--stable-2026.08-1`, checks the SHA-256 recorded in `targets/y2/toolchain.yaml` and unpacks it to `$W/toolchain`. Take that hash from the `.sha256` file Bootlin publishes beside it. Add `arm` to `toolchain.environment`, and in the red commit take `arm` out of `test_unknown_target_is_one_line`. Run the command once before the slow test, which uses `/mnt/build/y2/bin/qemu-arm-static`. Flags: `-mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard`, and `-static-libgcc -static-libstdc++` when linking.
 - Test: `uv run pytest -q tests/y2/test_toolchain.py`
 
 ### B3 Check what a program needs
