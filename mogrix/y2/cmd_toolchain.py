@@ -6,6 +6,11 @@ import click
 @click.command()
 def command():
     """Download and unpack the ARM compiler that `--target arm` uses."""
-    from mogrix.y2 import toolchain
+    from mogrix.y2 import build, toolchain
 
-    toolchain.install(say=click.echo)
+    try:
+        toolchain.install(say=click.echo)
+    except (
+        build.BuildError, toolchain.ToolchainError, OSError,
+    ) as error:
+        raise click.ClickException(str(error)) from None
