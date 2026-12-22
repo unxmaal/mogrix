@@ -250,6 +250,23 @@ def test_other_broken_messages_are_protocol_errors(tmp_path, home, body, match):
         protocol_error(sim, match)
 
 
+def test_welcome_waits_for_hello(tmp_path, home):
+    app = script(
+        tmp_path,
+        """
+        import select
+        print("output makes the host look at the app", flush=True)
+        early = select.select([sock], [], [], 0.5)[0]
+        hello()
+        sys.exit(7 if early else 6)
+        """,
+    )
+    with HostSim(app, home) as sim:
+        with pytest.raises(AppEnded):
+            sim.wait_frame(LIMIT)
+        assert sim.returncode == 6
+
+
 def test_no_hello_within_5_seconds_is_a_protocol_error(home, monkeypatch):
     assert HostSim.HELLO_LIMIT == 5.0
     monkeypatch.setattr(HostSim, "HELLO_LIMIT", 0.5)
