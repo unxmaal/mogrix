@@ -52,7 +52,7 @@ For lanes S and L also `export Y2_PREFIX=/mnt/build/y2/wt/$ID-prefix`, so that w
 4. `git add` only the files you changed, then `git commit -m "red: $ID <what is tested>"`.
 5. Do **Green**. Run the **Test** command and see it pass.
 6. `git commit -m "green: $ID <what was added>"`.
-7. Report this and stop:
+7. Compare your work with the task line by line; whatever you did another way goes under `Differences from the task`. Then report this and stop:
    ```text
    ID: E2    DONE or STOPPED
    Commits: <red sha> <green sha>
@@ -335,10 +335,9 @@ All tests call `transform_project` or the CLI on small trees in `tmp_path`. The 
 - Needs: O2
 - Do: Write these tests in `tests/test_source_transform.py`. They protect existing users, so they pass from the start. One commit: `test: E1 ...`.
   - `test_text_replacement`, `test_text_replacement_all`, `test_remove_blocks`, `test_remove_blocks_without_include_end`, `test_remove_lines`, `test_rust_ast_replacement`: compare the whole file afterwards.
-  - `test_dry_run_changes_nothing`: one rule of every kind, including `ast_transforms`. Every file is unchanged.
-  - `test_check_only_changes_nothing`: rules that would match, with a postcondition that already holds. Exit code 0, and every file is unchanged.
-  - `test_check_only_reports_failure`: exit code 3.
-  - Run the last three through the command line with `click.testing.CliRunner`.
+  - `test_dry_run_changes_nothing`: call `mogrix transform --dry-run` with `click.testing.CliRunner`. One rule of every kind, including `ast_transforms`. Every file is unchanged.
+  - `test_check_only_changes_nothing`: call `mogrix transform --check-only` with `CliRunner`. Rules that would match, with a postcondition that already holds. Exit code 0, and every file is unchanged.
+  - `test_check_only_reports_failure`: the same, with a postcondition that does not hold. Exit code 3.
 - Test: `uv run pytest -q tests/test_source_transform.py`
 
 ### E2 AST failures stop the run
