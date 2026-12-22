@@ -345,9 +345,9 @@ All tests call `transform_project` or the CLI on small trees in `tmp_path`. The 
 - Who: haiku
 - Needs: E1
 - Files: `mogrix/ast_transforms.py`, `tests/test_transform_ast_errors.py`
-- Red: Each of these must make the CLI exit 2 and name the file (or, when the `file` field is missing, the rule's position in the list): `test_missing_file`, `test_missing_file_field`, `test_invalid_query`, `test_no_grammar_for_extension`, `test_unknown_template`, `test_no_query_or_template`, `test_named_capture_not_found`, `test_unknown_action`. Today most of them exit 0.
+- Red: Each of these must make the CLI exit 2 and name the file (or, when the `file` field is missing, the rule's position in the list): `test_missing_file`, `test_missing_file_field`, `test_invalid_query`, `test_no_grammar_for_extension`, `test_unknown_template`, `test_no_query_or_template`, `test_named_capture_not_found`, `test_unknown_action`. All of them exit 0 today. Two guards pass already and must keep passing: `test_no_match_is_a_count_error` (`expected_count: 1`, nothing matches: exit 2) and `test_expected_count_zero_allows_a_missing_file` (exit 0). Run every test through `mogrix transform` with `click.testing.CliRunner`.
 - Fails with: exit code 0 where 2 is expected
-- Green: At each of those places also append a `PatchError` to `stats.errors`. Do not fall back to another capture. Two limits: a query with no matches at all is a count problem, not a missing capture; and `expected_count: 0` means "may be absent", so with it a missing file stays allowed. Test both.
+- Green: At each of those places also append a `PatchError` to `stats.errors`. Do not fall back to another capture. Two limits: a query with no matches at all is a count problem, not a missing capture; and `expected_count: 0` means "may be absent", so with it a missing file stays allowed.
 - Test: `uv run pytest -q tests/test_transform_ast_errors.py tests/test_source_transform.py`
 
 ### E3 A missing tree-sitter library stops the run
