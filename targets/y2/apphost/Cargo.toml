@@ -1,0 +1,12 @@
+[package]
+name = "mogrix-apphost"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+libc = "=0.2.177"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.145"
+flate2 = { version = "=1.1.5", default-features = false, features = ["rust_backend"] }
+tar = "=0.4.44"
