@@ -266,6 +266,13 @@ def test_wheel_clicks_are_paced_and_few(tmp_path):
         assert min(gaps) >= 0.025, gaps
 
 
+def test_turning_back_drops_the_clicks_that_wait(tmp_path):
+    with player(tmp_path) as made:
+        put(made.port, wheel(3), wheel(-1), key("select", True))
+        until("the key", lambda: "KEY 1 1" in messages(tmp_path))
+        assert messages(tmp_path) == ["WELCOME 1", "WHEEL -1", "KEY 1 1"]
+
+
 def test_held_back_closes_and_sends_no_key(tmp_path):
     with player(tmp_path) as made:
         stream = Stream(made.port)

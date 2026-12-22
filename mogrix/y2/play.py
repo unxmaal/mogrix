@@ -471,7 +471,7 @@ PAGE = """<!doctype html>
 <div id="wheel">drag around</div>
 <ul>
   <li>Click wheel: the mouse wheel or touchpad (down is clockwise), the Left and
-      Right arrow keys (one click a press), or drag around the grey circle.</li>
+      Right arrow keys (hold to go on), or drag around the grey circle.</li>
   <li>Select: Enter.</li>
   <li>Back: Escape. Hold it to close the app, as on the player.</li>
   <li>Close: closes the app. So do five minutes without input.</li>
@@ -603,8 +603,8 @@ function release(name) {
 addEventListener("keydown", event => {
   if (!(event.key in keys || event.key in arrows)) return;
   event.preventDefault();
+  if (event.key in arrows) return turn(arrows[event.key]);  // held: goes on
   if (event.repeat) return;
-  if (event.key in arrows) return turn(arrows[event.key]);
   down.add(keys[event.key]);
   send({type: "key", key: keys[event.key], down: true});
 });
