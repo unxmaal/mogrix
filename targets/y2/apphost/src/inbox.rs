@@ -1,1 +1,161 @@
+//! Finding the `.run` files that wait in storage to be installed.
 
+use crate::bundle::{Bundle, BundleError, HEADER_LEN};
+use crate::manifest::Manifest;
+use std::ffi::OsStr;
+use std::fs::{self, DirEntry};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+/// The storage folders of the player.
+pub const STORAGE: [&str; 2] = ["/media/internal", "/media/sd"];
+/// The most files `waiting` gives.
+pub const MAX_WAITING: usize = 50;
+/// The most files `waiting` opens and checks.
+pub const MAX_CHECKED: usize = 100;
+/// The most folder entries `waiting` reads of a storage folder, and then again
+/// of the `Apps` folders in it.
+pub const MAX_ENTRIES: usize = 10_000;
+
+/// What is known of a waiting file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trust {
+    /// The player's key signed this manifest.
+    Trusted(Manifest),
+    /// It cannot be installed. Nothing the file says of itself may be shown.
+    Untrusted,
+}
+
+/// A `.run` file that waits to be installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub path: PathBuf,
+    /// The length of the file in bytes.
+    pub size: u64,
+    pub trust: Trust,
+}
+
+impl Waiting {
+    /// What to call it: the manifest's name, or else the file's name.
+    pub fn name(&self) -> String {
+        match &self.trust {
+            Trust::Trusted(manifest) => manifest.name.clone(),
+            Trust::Untrusted => self.file_name(),
+        }
+    }
+
+    /// The file's name, made safe to show.
+    pub fn file_name(&self) -> String {
+        let name = self.path.file_name().unwrap_or_default();
+        name.to_string_lossy()
+            .chars()
+            .map(|c| if hides_text(c) { '\u{fffd}' } else { c })
+            .collect()
+    }
+
+    fn version(&self) -> &str {
+        match &self.trust {
+            Trust::Trusted(manifest) => &manifest.version,
+            Trust::Untrusted => "",
+        }
+    }
+}
+
+/// A control character, or one that changes the direction of the text.
+fn hides_text(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// The `.run` files that lie directly in the `Apps` folders of the storage
+/// folders `roots`, sorted by name ignoring case, then by version as text (none
+/// for an untrusted file), then by path. The payloads are not read.
+///
+/// `Apps` and `.run` are matched without regard to case. Only regular files
+/// whose names do not start with a dot count. A file that is too short, is not
+/// as long as its signed manifest says, or cannot be read is left out. One that
+/// the key did not sign, or whose manifest cannot be used here, is given as
+/// untrusted; so are all if the key or `openssl` fails.
+///
+/// The files are taken in the order of `roots`, then of their paths: the first
+/// `MAX_WAITING` that are offered, of at most `MAX_CHECKED` that are checked.
+/// Only the first `MAX_ENTRIES` entries of a folder, as the file system lists
+/// them, are looked at.
+pub fn waiting(roots: &[&Path], key: &Path) -> Vec<Waiting> {
+    let mut found: Vec<Waiting> = roots
+        .iter()
+        .flat_map(|root| runs(root))
+        .take(MAX_CHECKED)
+        .filter_map(|path| check(path, key))
+        .take(MAX_WAITING)
+        .collect();
+    found.sort_by_cached_key(|w| {
+        (
+            w.name().to_lowercase(),
+            w.version().to_string(),
+            w.path.clone(),
+        )
+    });
+    found
+}
+
+/// The files that may be `.run` files in one storage, sorted by path.
+fn runs(root: &Path) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .take(MAX_ENTRIES)
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().eq_ignore_ascii_case("Apps") && is_dir(entry))
+        .map(|entry| entry.path())
+        .collect();
+    folders.sort();
+    let mut files: Vec<PathBuf> = folders
+        .iter()
+        .flat_map(|folder| fs::read_dir(folder).into_iter().flatten())
+        .take(MAX_ENTRIES)
+        .filter_map(Result::ok)
+        .filter(|entry| is_run_name(&entry.file_name()) && is_file(entry))
+        .map(|entry| entry.path())
+        .collect();
+    files.sort();
+    files
+}
+
+/// Whether the entry is a folder itself, not a link to one.
+fn is_dir(entry: &DirEntry) -> bool {
+    entry.file_type().is_ok_and(|kind| kind.is_dir())
+}
+
+fn is_file(entry: &DirEntry) -> bool {
+    entry.file_type().is_ok_and(|kind| kind.is_file())
+}
+
+/// `*.run` in any case, and not hidden.
+fn is_run_name(name: &OsStr) -> bool {
+    let bytes = name.as_bytes();
+    bytes.first() != Some(&b'.')
+        && bytes
+            .len()
+            .checked_sub(4)
+            .is_some_and(|at| bytes[at..].eq_ignore_ascii_case(b".run"))
+}
+
+/// What to say of the file at `path`, or `None` to say nothing of it.
+fn check(path: PathBuf, key: &Path) -> Option<Waiting> {
+    let (size, trust) = match Bundle::header(&path, key) {
+        Ok(manifest) => (
+            HEADER_LEN as u64 + manifest.payload_size,
+            Trust::Trusted(manifest),
+        ),
+        // Unfinished, damaged, gone or not to be read.
+        Err(
+            BundleError::Io(_)
+            | BundleError::NotRegular
+            | BundleError::TooShort
+            | BundleError::WrongSize { .. },
+        ) => return None,
+        Err(_) => (fs::symlink_metadata(&path).ok()?.len(), Trust::Untrusted),
+    };
+    Some(Waiting { path, size, trust })
+}
