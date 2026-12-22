@@ -395,9 +395,9 @@ All tests call `transform_project` or the CLI on small trees in `tmp_path`. The 
 - Who: haiku
 - Needs: E5
 - Files: `mogrix/source_transform.py`, `tests/test_transform_add_files.py`
-- Red: With `add_files: [{from: files/x, to: src/x}]`: `test_adds_a_file`, `test_adds_a_folder`, `test_from_is_relative_to_the_rule_file`, `test_existing_target_is_an_error`, `test_target_outside_tree_is_an_error` (`..`, absolute and symlink), `test_missing_source_is_an_error`, `test_dry_run_adds_nothing`, `test_exclude_skips_names`, `test_undone_on_later_error`.
+- Red: With `add_files: [{from: files/x, to: src/x}]`: `test_adds_a_file`, `test_adds_a_folder`, `test_from_is_relative_to_the_rule_file`, `test_existing_target_is_an_error`, `test_target_outside_tree_is_an_error` (`..`, absolute and symlink), `test_missing_source_is_an_error`, `test_dry_run_adds_nothing`, `test_exclude_skips_names`, `test_undone_on_later_error` (a new file, a new folder, and new parent folders all disappear, and folders that existed stay).
 - Fails with: the target file does not exist, because `add_files` is ignored
-- Green: Add a phase after `delete_files` that uses the `Journal`. For a folder, `exclude: [names]` skips files and folders with those names.
+- Green: Add a phase after `delete_files`, inside the `try` in `transform_project`, that uses the `Journal`: call `created` for each new folder and file before making it. For a folder, `exclude: [names]` skips files and folders with those names.
 - Test: `uv run pytest -q tests/test_transform_add_files.py`
 
 ### E7 Same input, same output, with a report
@@ -405,9 +405,9 @@ All tests call `transform_project` or the CLI on small trees in `tmp_path`. The 
 - Who: haiku
 - Needs: E6
 - Files: `mogrix/source_transform.py`, `mogrix/ast_transforms.py`, `mogrix/text_transforms.py`, `mogrix/cli.py`, `tests/test_transform_report.py`
-- Red: `test_two_clean_runs_give_identical_trees`, `test_report_lists_each_rule_and_match_count`.
+- Red: `test_two_clean_runs_give_identical_trees`, `test_report_lists_each_rule_and_match_count`, `test_failed_run_says_the_tree_was_restored` (no counts of changes, because they were undone), `test_failed_run_still_writes_the_report`.
 - Fails with: `No such option: --report`, exit code 2 where 0 is expected
-- Green: Add `--report FILE`, a JSON list of `{phase, file, expected, found}` with sorted keys, and null where a value does not apply. Collect the entries on `TransformStats`. Always start a transform from a fresh copy of the source; running twice on one tree is not supported.
+- Green: Add `--report FILE`, a JSON list of `{phase, file, expected, found}` with sorted keys, and null where a value does not apply. Collect the entries on `TransformStats`. After an error the CLI prints the errors and `No changes were made: the source tree was restored.` in place of the counts. Always start a transform from a fresh copy of the source; running twice on one tree is not supported.
 - Test: `uv run pytest -q tests/test_transform_report.py`
 
 ### E8 Existing users still work
