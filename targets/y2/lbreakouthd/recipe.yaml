@@ -1,0 +1,18 @@
+name: lbreakouthd
+version: "1.2.4"
+source: https://sourceforge.net/projects/lgames/files/lbreakouthd/lbreakouthd-1.2.4.tar.gz/download
+sha256: 4732c3852ba0030fecca65689591ac582c86af46b1a21b274640ffc6cd8fc826
+licenses: [COPYING]
+needs: [sdl2, sdl2_image, sdl2_ttf, sdl2_mixer]
+steps:
+  - |
+    # Setting CFLAGS turns off configure's own -O2.
+    export CFLAGS="$CFLAGS -O2" CXXFLAGS="$CXXFLAGS -O2"
+    if [ "$TARGET" = arm ]; then set -- --host="$HOST"; fi
+    ./configure "$@" --prefix="$PREFIX" --disable-nls
+  - make -j "$JOBS"
+  - make install
+app:
+  id: lbreakouthd
+  name: LBreakoutHD
+  exec: bin/lbreakouthd
