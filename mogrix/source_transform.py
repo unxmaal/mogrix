@@ -15,7 +15,10 @@ import glob
 import logging
 import os
 import re
+import shutil
+import stat
 import subprocess
+from pathlib import PurePosixPath
 
 import yaml
 
@@ -83,6 +86,156 @@ def delete_files(
             stats.files_modified.add(rel_path)
         else:
             log.debug("  skip delete (not found): %s", rel_path)
+
+
+class _AddRefused(Exception):
+    """An add_files entry that must not be applied. Nothing is written for it."""
+
+
+def _add_error(stats: TransformStats, to: object, frm: object, message: str) -> None:
+    stats.errors.append(
+        PatchError(
+            context="add_files",
+            file=str(to or ""),
+            pattern=str(frm or ""),
+            expected=0,
+            found=0,
+            message=message,
+        )
+    )
+
+
+def _plan_add(source_dir: str, base_dir: str, entry: dict) -> list[tuple]:
+    """Check one add_files entry and list the steps that would add it.
+
+    Writes nothing. Each step is ("dir", path) or
+    ("file", source_path, target_path, mode), in the order to run them.
+    Missing parent folders of the target come first.
+    """
+    frm = entry.get("from")
+    to = entry.get("to")
+    exclude = entry.get("exclude", [])
+    if not isinstance(frm, str) or not frm:
+        raise _AddRefused("from is missing or empty")
+    if not isinstance(to, str) or not to:
+        raise _AddRefused("to is missing or empty")
+    if not isinstance(exclude, list) or not all(isinstance(n, str) for n in exclude):
+        raise _AddRefused(f"exclude must be a list of names: {frm}")
+
+    if os.path.isabs(frm):
+        raise _AddRefused(f"from must be relative to the rules file: {frm}")
+    src = os.path.join(base_dir, frm)
+    if os.path.islink(src):
+        raise _AddRefused(f"source is a symlink, not followed: {frm}")
+    if not os.path.lexists(src):
+        raise _AddRefused(f"source not found: {frm}")
+
+    if os.path.isabs(to) or ".." in PurePosixPath(to).parts:
+        raise _AddRefused(f"target must stay inside the tree: {to}")
+    root = os.path.realpath(source_dir)
+    dst = os.path.join(source_dir, to)
+
+    # Find the parent folders that do not exist yet, and the folder that does.
+    missing: list[str] = []
+    folder = os.path.dirname(dst)
+    while not os.path.lexists(folder):
+        missing.append(folder)
+        folder = os.path.dirname(folder)
+    real_folder = os.path.realpath(folder)
+    if os.path.commonpath([root, real_folder]) != root:
+        raise _AddRefused(f"target folder lies outside the tree: {to}")
+    if not os.path.isdir(real_folder):
+        raise _AddRefused(f"target parent is not a folder: {to}")
+    if os.path.lexists(dst):
+        raise _AddRefused(f"target already exists: {to}")
+
+    steps: list[tuple] = [("dir", path) for path in reversed(missing)]
+    if os.path.isfile(src):
+        steps.append(("file", src, dst, stat.S_IMODE(os.stat(src).st_mode)))
+        return steps
+
+    if not os.path.isdir(src):
+        raise _AddRefused(f"source is not a file or folder: {frm}")
+    for dirpath, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs if d not in exclude]
+        files = [f for f in files if f not in exclude]
+        rel = os.path.relpath(dirpath, src)
+        target_dir = dst if rel == "." else os.path.join(dst, rel)
+        steps.append(("dir", target_dir))
+        for name in dirs + files:
+            full = os.path.join(dirpath, name)
+            if os.path.islink(full):
+                raise _AddRefused(
+                    f"symlink inside source, not followed: {os.path.relpath(full, base_dir)}"
+                )
+        for name in files:
+            full = os.path.join(dirpath, name)
+            if not os.path.isfile(full):
+                raise _AddRefused(
+                    f"not a regular file: {os.path.relpath(full, base_dir)}"
+                )
+            steps.append((
+                "file", full, os.path.join(target_dir, name),
+                stat.S_IMODE(os.stat(full).st_mode),
+            ))
+    return steps
+
+
+def add_files(
+    source_dir: str,
+    entries: list[dict],
+    stats: TransformStats,
+    base_dir: str,
+    dry_run: bool = False,
+    journal: Journal | None = None,
+) -> None:
+    """Copy files and folders from beside the rules file into the source tree.
+
+    Each entry has:
+      - from: path relative to base_dir (the folder of the rules file)
+      - to: path relative to source_dir; must not exist yet
+      - exclude: optional list of names skipped at any depth
+
+    Each entry is checked before anything is written for it. A bad entry is
+    an error and writes nothing. Entries run in order, so a later entry can
+    add into a folder an earlier one created.
+    """
+    if not isinstance(entries, list):
+        _add_error(stats, None, None, "add_files must be a list")
+        return
+
+    added = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            _add_error(stats, None, None, "entry must have from and to")
+            continue
+        try:
+            steps = _plan_add(source_dir, base_dir, entry)
+        except _AddRefused as e:
+            _add_error(stats, entry.get("to"), entry.get("from"), str(e))
+            continue
+
+        for step in steps:
+            if step[0] == "dir":
+                if dry_run:
+                    log.info("  [dry-run] would add folder %s", step[1])
+                else:
+                    if journal:
+                        journal.created(step[1])
+                    os.mkdir(step[1])
+            else:
+                _, src_path, dst_path, mode = step
+                added += 1
+                if dry_run:
+                    log.info("  [dry-run] would add %s", dst_path)
+                else:
+                    if journal:
+                        journal.created(dst_path)
+                    shutil.copyfile(src_path, dst_path)
+                    os.chmod(dst_path, mode)
+        stats.files_modified.add(entry["to"])
+
+    log.info("  add_files: %d file(s) added", added)
 
 
 def remove_blocks(
@@ -313,6 +466,14 @@ def transform_project(
             log.info("Phase: delete_files (%d files)", len(rules["delete_files"]))
             delete_files(
                 source_dir, rules["delete_files"], stats, dry_run, journal,
+            )
+
+        # Phase 1b: Add files (before text replacements, which may edit them)
+        if "add_files" in rules:
+            log.info("Phase: add_files (%d entries)", len(rules["add_files"]))
+            add_files(
+                source_dir, rules["add_files"], stats,
+                os.path.dirname(rules_path), dry_run, journal,
             )
 
         # Phase 2: Remove blocks (before text replacements — blocks may contain
