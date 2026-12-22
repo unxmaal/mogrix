@@ -120,9 +120,9 @@ glibc-langpack
 
 Rewrite paths:
 
-/usr/lib → /usr/sgug/lib32
+/usr/lib → /opt/mogrix/lib32
 
-/usr/include → /usr/sgug/include
+/usr/include → /opt/mogrix/include
 
 Normalize toolchain:
 

@@ -3587,7 +3587,7 @@ def _clean_staged_packages(
         if name in preexisting_libs or name == "libmogrix_compat.so":
             return True
         if protected_patterns:
-            relpath = f"usr/sgug/lib32/{name}"
+            relpath = f"opt/mogrix/lib32/{name}"
             return _is_protected(relpath, protected_patterns)
         return False
 
@@ -4759,10 +4759,10 @@ def create_bootstrap(
     # Locate extra tools
     project_dir = Path(__file__).parent.parent
     extras = {
-        "tools/sgugshell": "usr/sgug/bin/sgugshell",
-        "tools/sgug-exec": "usr/sgug/bin/sgug-exec",
-        "configs/tdnf/mogrix.repo": "usr/sgug/etc/yum.repos.d/mogrix.repo",
-        "configs/tdnf/tdnf.conf": "usr/sgug/etc/tdnf/tdnf.conf",
+        "tools/sgugshell": "opt/mogrix/bin/sgugshell",
+        "tools/sgug-exec": "opt/mogrix/bin/sgug-exec",
+        "configs/tdnf/mogrix.repo": "opt/mogrix/etc/yum.repos.d/mogrix.repo",
+        "configs/tdnf/tdnf.conf": "opt/mogrix/etc/tdnf/tdnf.conf",
     }
     for src_rel in extras:
         src = project_dir / src_rel
@@ -4786,7 +4786,7 @@ def create_bootstrap(
 
         sgug_dir = tree / "usr" / "sgug"
         if not sgug_dir.is_dir():
-            console.print("[red]Error: no usr/sgug/ found after extraction[/red]")
+            console.print("[red]Error: no opt/mogrix/ found after extraction[/red]")
             raise SystemExit(1)
 
         # Install extras (sgugshell, sgug-exec, repo config, tdnf.conf)
@@ -4800,7 +4800,7 @@ def create_bootstrap(
             console.print(f"  /{dest_rel}")
 
         # Ensure required directories exist
-        (tree / "usr/sgug/var/cache/tdnf").mkdir(parents=True, exist_ok=True)
+        (tree / "opt/mogrix/var/cache/tdnf").mkdir(parents=True, exist_ok=True)
 
         # Include the RPM files themselves for rpm --initdb registration
         bootstrap_rpms_dir = tree / "tmp" / "bootstrap-rpms"
@@ -4812,12 +4812,12 @@ def create_bootstrap(
         # Verify critical files
         console.print("[bold]Verifying...[/bold]")
         critical = [
-            "usr/sgug/bin/rpm", "usr/sgug/bin/tdnf",
-            "usr/sgug/bin/sgugshell", "usr/sgug/bin/sgug-exec",
-            "usr/sgug/lib32/librpm.so", "usr/sgug/lib32/libtdnf.so",
-            "usr/sgug/lib32/libsolv.so",
-            "usr/sgug/etc/tdnf/tdnf.conf",
-            "usr/sgug/etc/yum.repos.d/mogrix.repo",
+            "opt/mogrix/bin/rpm", "opt/mogrix/bin/tdnf",
+            "opt/mogrix/bin/sgugshell", "opt/mogrix/bin/sgug-exec",
+            "opt/mogrix/lib32/librpm.so", "opt/mogrix/lib32/libtdnf.so",
+            "opt/mogrix/lib32/libsolv.so",
+            "opt/mogrix/etc/tdnf/tdnf.conf",
+            "opt/mogrix/etc/yum.repos.d/mogrix.repo",
         ]
         errors = 0
         for f in critical:
@@ -4831,7 +4831,7 @@ def create_bootstrap(
             console.print(f"\n[red]{errors} critical file(s) missing![/red]")
             raise SystemExit(1)
 
-        # Create tarball from tree root (preserves usr/sgug/..., tmp/..., var/...)
+        # Create tarball from tree root (preserves opt/mogrix/..., tmp/..., var/...)
         console.print("[bold]Creating tarball...[/bold]")
         tarball = Path(tmpdir) / "bootstrap.tar.gz"
         subprocess.run(
