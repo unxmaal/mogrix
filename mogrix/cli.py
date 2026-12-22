@@ -14,6 +14,7 @@ from mogrix.parser.spec import SpecParser
 from mogrix.rules.engine import RuleEngine
 from mogrix.rules.loader import RuleLoader
 from mogrix.staging import ensure_staging_ready
+from mogrix.y2.cli import y2
 
 console = Console()
 
@@ -5228,6 +5229,9 @@ def transform(
     else:
         click.echo(click.style("\nPostconditions: FAIL", fg="red"))
         raise SystemExit(3)
+
+
+main.add_command(y2)
 
 
 if __name__ == "__main__":
