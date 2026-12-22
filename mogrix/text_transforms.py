@@ -67,6 +67,18 @@ class TransformStats:
     ast_failed: int = 0
     errors: list[PatchError] = field(default_factory=list)
     files_modified: set[str] = field(default_factory=set)
+    # One entry per rule, in the order the rules ran.
+    report: list[dict] = field(default_factory=list)
+    # True once a failed run has put the source tree back.
+    restored: bool = False
+
+    def add_entry(
+        self, phase: str, file: str | None, expected: int | None = None,
+    ) -> dict:
+        """List a rule as it starts. The caller sets "found" when it knows it."""
+        entry = {"phase": phase, "file": file, "expected": expected, "found": None}
+        self.report.append(entry)
+        return entry
 
 
 class Journal:
@@ -237,6 +249,12 @@ def apply_text_replacements(
                 os.path.join(source_dir, file_glob), recursive=True
             )
 
+        entry = stats.add_entry(
+            "text_replacements",
+            target_file or file_glob,
+            rep.get("expected_count", 1 if strict else None),
+        )
+
         pattern_for_search = regex_pattern or match_str
         total_matches = 0
         matched_files: list[tuple[str, str, int, str]] = []
@@ -279,6 +297,8 @@ def apply_text_replacements(
             total_matches += n
             rel_path = os.path.relpath(fp, source_dir)
             matched_files.append((fp, rel_path, n, content))
+
+        entry["found"] = total_matches
 
         # Validation
         if expected_count > 0 and total_matches == 0:
@@ -359,6 +379,11 @@ def apply_remove_lines(
         target_file = pat.get("file")
         is_regex = pat.get("is_regex", False)
 
+        entry = stats.add_entry(
+            "remove_lines", target_file or file_glob, pat.get("expected_count"),
+        )
+        found = 0
+
         if target_file:
             file_list = [os.path.join(source_dir, target_file)]
         else:
@@ -397,5 +422,8 @@ def apply_remove_lines(
                     if journal:
                         journal.save(fp)
                     open(fp, "w").write("\n".join(new_lines))
+                found += removed
                 stats.lines_removed += removed
                 stats.files_modified.add(rel_path)
+
+        entry["found"] = found

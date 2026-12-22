@@ -5124,12 +5124,19 @@ def patch_crates(
     is_flag=True,
     help="Print tree-sitter AST structure and query matches for debugging.",
 )
+@click.option(
+    "--report",
+    type=click.Path(),
+    default=None,
+    help="Write what each rule matched to this file, as JSON.",
+)
 def transform(
     rules: str,
     source: str | None,
     dry_run: bool,
     check_only: bool,
     debug_queries: bool,
+    report: str | None,
 ):
     """Apply declarative source transforms from a rule file.
 
@@ -5142,35 +5149,59 @@ def transform(
       mogrix transform rules/transforms/opencode-strip.yaml
       mogrix transform opencode-strip --check-only
     """
+    import json
     import logging
 
     from mogrix.source_transform import transform_project
+    from mogrix.text_transforms import TransformStats
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     action = "check" if check_only else ("dry-run" if dry_run else "transform")
     click.echo(f"=== mogrix transform ({action}) ===")
 
+    def open_report(mode: str, text: str = "") -> None:
+        try:
+            with open(report, mode) as f:
+                f.write(text)
+        except OSError as e:
+            click.echo(
+                click.style(f"Cannot write report {report}: {e.strerror}", fg="red")
+            )
+            raise SystemExit(1)
+
+    if report:
+        # Appending nothing shows the path is writable before the tree changes.
+        open_report("a")
+
+    restored_message = "No changes were made: the source tree was restored."
+    stats = TransformStats()
     try:
-        stats, postconditions_ok = transform_project(
+        _, postconditions_ok = transform_project(
             rules_arg=rules,
             source_override=source,
             dry_run=dry_run,
             check_only=check_only,
             debug_queries=debug_queries,
+            stats=stats,
         )
     except FileNotFoundError as e:
         click.echo(click.style(str(e), fg="red"))
+        if stats.restored and not dry_run:
+            click.echo(restored_message)
         raise SystemExit(1)
+    except Exception as e:
+        click.echo(click.style(f"{type(e).__name__}: {e}", fg="red"))
+        if stats.restored and not dry_run:
+            click.echo(restored_message)
+        raise
+    finally:
+        if report:
+            open_report(
+                "w", json.dumps(stats.report, indent=2, sort_keys=True) + "\n",
+            )
 
     if not check_only:
-        click.echo(f"\nFiles modified:     {len(stats.files_modified)}")
-        click.echo(f"AST transforms:     {stats.ast_applied}")
-        click.echo(f"Text replacements:  {stats.replacements}")
-        click.echo(f"Lines removed:      {stats.lines_removed}")
-        click.echo(f"Files deleted:      {stats.files_deleted}")
-        click.echo(f"Blocks removed:     {stats.blocks_removed}")
-
         if stats.errors:
             click.echo(
                 click.style(
@@ -5181,7 +5212,16 @@ def transform(
             )
             for err in stats.errors:
                 click.echo(click.style(str(err), fg="red"))
+            if not dry_run:
+                click.echo(restored_message)
             raise SystemExit(2)
+
+        click.echo(f"\nFiles modified:     {len(stats.files_modified)}")
+        click.echo(f"AST transforms:     {stats.ast_applied}")
+        click.echo(f"Text replacements:  {stats.replacements}")
+        click.echo(f"Lines removed:      {stats.lines_removed}")
+        click.echo(f"Files deleted:      {stats.files_deleted}")
+        click.echo(f"Blocks removed:     {stats.blocks_removed}")
 
     if postconditions_ok:
         click.echo(click.style("\nPostconditions: PASS", fg="green"))
