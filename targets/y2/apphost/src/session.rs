@@ -7,12 +7,20 @@ use std::io::{self, ErrorKind};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// How long an app has to say HELLO.
 const HELLO_LIMIT: Duration = Duration::from_secs(5);
 /// How long an app that has closed its socket has to exit.
 const EXIT_LIMIT: Duration = Duration::from_secs(2);
+/// How long an app that has been sent CLOSE has to exit.
+const CLOSE_LIMIT: Duration = Duration::from_secs(2);
+/// How long an app may go without input before it is closed.
+const IDLE_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// The longest that dropping a `Session` waits for its app to be reaped.
+const DROP_LIMIT: Duration = Duration::from_millis(500);
 /// The most reads in one `poll`. An app that keeps the protocol has at most 3
 /// messages waiting (HELLO, or a FRAME for each buffer), because no RELEASE is
 /// sent until all have been read. So the 4th is refused, which ends the reading,
@@ -45,9 +53,19 @@ pub enum Reason {
     Killed(i32),
     /// The app closed its socket and did not exit within 2 seconds.
     HungUp,
+    /// The app was sent CLOSE and was killed, not having exited within 2
+    /// seconds.
+    CloseTimeout,
     /// The host could not talk to the app. `WouldBlock` means that the app
     /// stopped reading.
     Io(io::ErrorKind),
+}
+
+/// A button of the player that goes to the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Select,
+    Back,
 }
 
 /// How an app broke the protocol.
@@ -68,9 +86,20 @@ pub enum Fault {
 ///
 /// The main loop calls `poll` when `fd` is readable, and also at least once a
 /// second, because the time limits have nothing to make `fd` readable.
+///
+/// Only `send_key` and `send_wheel` are input. Five minutes without any, from
+/// the start or from the last, and `poll` does what `close` does. Frames and
+/// visibility do not count.
+///
+/// Dropping it kills the app's process group and reaps the app, waiting at most
+/// half a second for that. An app that takes longer to die, or a log that takes
+/// longer to write, is left to a thread that finishes the work.
 #[derive(Debug)]
 pub struct Session {
-    app: App,
+    /// Only `drop` takes it away.
+    app: Option<App>,
+    /// The app's exit status has been collected and its log is complete.
+    collected: bool,
     /// Readable when the app's process has ended.
     process: OwnedFd,
     /// What `fd` gives out: the socket and the process, while each has news.
@@ -86,6 +115,13 @@ pub struct Session {
     closed: bool,
     /// Since when nothing can be sent, or nothing more will come.
     hung_up: Option<Instant>,
+    /// When CLOSE was asked for.
+    closing: Option<Instant>,
+    last_input: Instant,
+    visible: bool,
+    /// Why a message of the player's could not be sent. The next `poll` ends
+    /// the app with it.
+    failed: Option<Reason>,
     ended: bool,
     frame: Vec<u8>,
 }
@@ -103,7 +139,8 @@ impl Session {
         watch.add(app.socket())?;
         watch.add(process.as_fd())?;
         Ok(Session {
-            app,
+            app: Some(app),
+            collected: false,
             process,
             watch,
             started: now,
@@ -113,6 +150,10 @@ impl Session {
             waiting: Vec::new(),
             closed: false,
             hung_up: None,
+            closing: None,
+            last_input: now,
+            visible: true,
+            failed: None,
             ended: false,
             frame: Vec::new(),
         })
@@ -124,10 +165,78 @@ impl Session {
         if self.ended {
             self.reap();
         } else if let Err(reason) = self.step(now, &mut events) {
+            // What `tell` met came first.
+            let reason = self.failed.unwrap_or(reason);
             self.end(reason);
             events.push(Event::Ended(reason));
         }
         events
+    }
+
+    /// Asks the app to save and exit, without waiting. `poll` reports its exit
+    /// status, or `CloseTimeout` if it has to be killed 2 seconds after `now`.
+    /// An app not yet welcomed is sent CLOSE after WELCOME, in the same 2
+    /// seconds. Asking again, or after the end, does nothing.
+    pub fn close(&mut self, now: Instant) {
+        if self.closing.is_some() {
+            return;
+        }
+        self.closing = Some(now);
+        if self.welcomed {
+            self.tell(ToApp::Close, now);
+        }
+    }
+
+    /// A button going down or up. It is dropped, without an error, before
+    /// WELCOME, after `close` and after the end.
+    ///
+    /// This never waits. If the app has stopped reading and the socket is full,
+    /// the app is killed and the next `poll` reports `Io(WouldBlock)`.
+    pub fn send_key(&mut self, key: Key, down: bool, now: Instant) {
+        let key = match key {
+            Key::Select => 1,
+            Key::Back => 2,
+        };
+        self.input(ToApp::Key { key, down }, now);
+    }
+
+    /// Turns of the wheel, clockwise positive. Otherwise as `send_key`.
+    pub fn send_wheel(&mut self, clicks: i32, now: Instant) {
+        self.input(ToApp::Wheel { clicks }, now);
+    }
+
+    /// Whether the app can be seen, which it can at first. A change made before
+    /// WELCOME is sent after it. Never waits; a full socket is as for
+    /// `send_key`.
+    pub fn set_visible(&mut self, visible: bool, now: Instant) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        if self.welcomed {
+            self.tell(ToApp::Visible { visible }, now);
+        }
+    }
+
+    fn input(&mut self, message: ToApp, now: Instant) {
+        self.last_input = now;
+        if self.welcomed && self.closing.is_none() {
+            self.tell(message, now);
+        }
+    }
+
+    /// Sends from outside `poll`, which is left to report a failure.
+    fn tell(&mut self, message: ToApp, now: Instant) {
+        if self.ended || self.failed.is_some() {
+            return;
+        }
+        if let Err(reason) = self.send(message, now) {
+            self.failed = Some(reason);
+            // Its end makes `fd` readable. `end` tries again if this fails.
+            if let Some(app) = self.app.as_mut() {
+                let _ = app.kill();
+            }
+        }
     }
 
     /// The newest picture, as 480x360 RGBA. Empty before the first one.
@@ -142,14 +251,28 @@ impl Session {
 
     /// An error is the end of the app.
     fn step(&mut self, now: Instant, events: &mut Vec<Event>) -> Result<(), Reason> {
+        if let Some(reason) = self.failed {
+            return Err(reason);
+        }
+        if now.saturating_duration_since(self.last_input) >= IDLE_LIMIT {
+            self.close(now);
+        }
         // Asked before reading: if it has ended, all it sent is waiting.
-        let status = self.app.try_wait().map_err(io_reason)?;
+        let status = self.try_wait().map_err(io_reason)?;
         if !self.read(now)? {
             return Ok(());
         }
         self.answer(now, events)?;
         if let Some(status) = status {
             return Err(exit_reason(status));
+        }
+        // Once closing, only the time since then counts.
+        if let Some(since) = self.closing {
+            return if now.saturating_duration_since(since) >= CLOSE_LIMIT {
+                Err(Reason::CloseTimeout)
+            } else {
+                Ok(())
+            };
         }
         match self.hung_up {
             Some(since) if now.saturating_duration_since(since) >= EXIT_LIMIT => {
@@ -169,7 +292,8 @@ impl Session {
                 return Ok(true);
             }
             let mut bytes = [0; 16];
-            match sys::receive_now(self.app.socket(), &mut bytes) {
+            let socket = app(&self.app)?.socket();
+            match sys::receive_now(socket, &mut bytes) {
                 Ok(Some(length)) => {
                     // A longer message than the buffer is wrong anyway.
                     let message = bytes
@@ -183,7 +307,7 @@ impl Session {
                     self.closed = true;
                     self.hung_up.get_or_insert(now);
                     // A closed socket stays readable.
-                    self.watch.remove(self.app.socket()).map_err(io_reason)?;
+                    self.watch.remove(socket).map_err(io_reason)?;
                 }
                 Err(error) => match error.kind() {
                     ErrorKind::WouldBlock => return Ok(true),
@@ -224,12 +348,19 @@ impl Session {
         if self.greeted && !self.welcomed {
             self.welcomed = true;
             self.send(ToApp::Welcome, now)?;
+            // What was asked for while it could not yet be told.
+            if !self.visible {
+                self.send(ToApp::Visible { visible: false }, now)?;
+            }
+            if self.closing.is_some() {
+                self.send(ToApp::Close, now)?;
+            }
         }
         let Some(&newest) = self.waiting.last() else {
             return Ok(());
         };
         // Before any RELEASE, after which the app may draw over it.
-        self.app
+        app(&self.app)?
             .surface()
             .copy_into(newest, &mut self.frame)
             .map_err(io_reason)?;
@@ -247,7 +378,7 @@ impl Session {
         if self.hung_up.is_some() {
             return Ok(());
         }
-        match sys::send_now(self.app.socket(), &message.encode()) {
+        match sys::send_now(app(&self.app)?.socket(), &message.encode()) {
             Ok(()) => Ok(()),
             // Gone, which is no fault of its own: its exit is what to report,
             // after whatever it sent first, which is still to be read.
@@ -266,24 +397,70 @@ impl Session {
 
     fn end(&mut self, reason: Reason) {
         self.ended = true;
-        if !self.closed {
-            // Failure only means that `fd` stays readable.
-            let _ = self.watch.remove(self.app.socket());
-        }
-        if !matches!(reason, Reason::Exited(_) | Reason::Killed(_)) {
-            // A failure leaves nothing else to try; dropping tries again.
-            let _ = self.app.kill();
+        if let Some(app) = self.app.as_mut() {
+            if !self.closed {
+                // Failure only means that `fd` stays readable.
+                let _ = self.watch.remove(app.socket());
+            }
+            if !matches!(reason, Reason::Exited(_) | Reason::Killed(_)) {
+                // A failure leaves nothing else to try; dropping tries again.
+                let _ = app.kill();
+            }
         }
         self.reap();
     }
 
     /// Collects the status if it is there. Until then `fd` will tell when.
     fn reap(&mut self) {
-        if matches!(self.app.try_wait(), Ok(Some(_))) {
+        if matches!(self.try_wait(), Ok(Some(_))) {
             // Fails if already removed.
             let _ = self.watch.remove(self.process.as_fd());
         }
     }
+
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let app = self.app.as_mut().ok_or(ErrorKind::NotFound)?;
+        let status = app.try_wait()?;
+        self.collected |= status.is_some();
+        Ok(status)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let Some(mut app) = self.app.take() else {
+            return;
+        };
+        // With the status collected, dropping `app` has nothing to wait for.
+        if self.collected {
+            return;
+        }
+        // A failure is tried again by `app`'s own drop.
+        let _ = app.kill();
+        // That drop waits for the process to die, which one in an
+        // uninterruptible sleep does not, and then for the log to be written.
+        // So it runs where the wait for it can be given up. If no thread can be
+        // started, `app` is dropped here and now, without a limit.
+        let (done, finished) = mpsc::channel();
+        let reaper = thread::Builder::new()
+            .name("app-reap".to_owned())
+            .spawn(move || {
+                drop(app);
+                // Nobody is listening if the limit has passed.
+                let _ = done.send(());
+            });
+        if let Ok(reaper) = reaper {
+            if finished.recv_timeout(DROP_LIMIT).is_ok() {
+                // It has nothing left to do but end.
+                let _ = reaper.join();
+            }
+        }
+    }
+}
+
+/// The app of a session that is not being dropped.
+fn app(app: &Option<App>) -> Result<&App, Reason> {
+    app.as_ref().ok_or(Reason::Io(ErrorKind::NotFound))
 }
 
 fn io_reason(error: io::Error) -> Reason {
