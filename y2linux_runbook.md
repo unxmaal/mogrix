@@ -719,7 +719,7 @@ One worker at a time. All tests run the game in the pretend player. Pictures go 
 - Kind: check
 - Who: haiku
 - Needs: L1
-- Do: Write `targets/y2/lbreakouthd/recipe.yaml` for 1.2.4 from `https://sourceforge.net/projects/lgames/files/lbreakouthd/lbreakouthd-1.2.4.tar.gz/download`, SHA-256 `4732c3852ba0030fecca65689591ac582c86af46b1a21b274640ffc6cd8fc826`. `needs: [sdl2, sdl2_image, sdl2_ttf, sdl2_mixer]`, `licenses: [COPYING]`. Use its `configure` with `--prefix=$PREFIX --disable-nls`, and for ARM also `--host=$HOST`: `if [ "$TARGET" = arm ]; then set -- --host="$HOST"; fi; ./configure "$@" ...`. Under `app` set `id: lbreakouthd`, `name: LBreakoutHD` and `exec: bin/lbreakouthd`. Its data belongs in `share/lbreakouthd`. Make no source changes yet.
+- Do: Write `targets/y2/lbreakouthd/recipe.yaml` for 1.2.4 from `https://sourceforge.net/projects/lgames/files/lbreakouthd/lbreakouthd-1.2.4.tar.gz/download`, SHA-256 `4732c3852ba0030fecca65689591ac582c86af46b1a21b274640ffc6cd8fc826`. Because the build sets `CFLAGS` and `CXXFLAGS`, configure adds no optimisation of its own: export both with ` -O2` added before running it, or the game is far too slow. `needs: [sdl2, sdl2_image, sdl2_ttf, sdl2_mixer]`, `licenses: [COPYING]`. Use its `configure` with `--prefix=$PREFIX --disable-nls`, and for ARM also `--host=$HOST`: `if [ "$TARGET" = arm ]; then set -- --host="$HOST"; fi; ./configure "$@" ...`. Under `app` set `id: lbreakouthd`, `name: LBreakoutHD` and `exec: bin/lbreakouthd`. Its data belongs in `share/lbreakouthd`. Make no source changes yet.
 - Test: `uv run mogrix y2 build lbreakouthd --target host && test -x ${Y2_PREFIX:-/mnt/build/y2/prefix}/host/bin/lbreakouthd`
 
 ### L3 Find its data from the app folder
