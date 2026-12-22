@@ -244,4 +244,20 @@ def test_order_is_kept_for_what_is_read_while_waiting_for_welcome(play):
     ids=["key 0", "key 3", "flag 2", "flag -1", "unknown type"],
 )
 def test_a_wrong_message_is_ignored(play, message):
-    assert names(play(message, *ESCAPE)) == ESCAPE_NAMES
+    # The wheel comes between, or a wrong Back would hide in the right one.
+    output = play(message, (WHEEL, 0, 1), *ESCAPE)
+    assert names(output) == ["keydown Down", "keyup Down", *ESCAPE_NAMES]
+
+
+@pytest.mark.parametrize("flag", [2, -1])
+def test_a_wrong_flag_does_not_let_go_of_a_button(play, flag):
+    output = play(
+        (KEY, SELECT, 1), (KEY, SELECT, flag), (WHEEL, 0, 1), (KEY, SELECT, 0), *ESCAPE
+    )
+    assert names(output) == [
+        "keydown Return",
+        "keydown Down",
+        "keyup Down",
+        "keyup Return",
+        *ESCAPE_NAMES,
+    ]
