@@ -323,7 +323,7 @@ def test_toolchain_values_are_added_after_the_prefix(tmp_path, prefix, monkeypat
     assert not prefix.exists()
 
 
-@pytest.mark.parametrize("target", ["arm", "vax"])
+@pytest.mark.parametrize("target", ["vax"])
 def test_unknown_target_is_one_line(tmp_path, target):
     make(tmp_path)
     output = failed("demo", "--target", target)

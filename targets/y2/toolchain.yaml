@@ -1,0 +1,6 @@
+# The ARM compiler that `--target arm` builds with. `mogrix y2 toolchain`
+# fetches it and checks the sha256, which is the one Bootlin publishes beside
+# the archive.
+name: armv7-eabihf--glibc--stable-2026.08-1
+url: https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/armv7-eabihf--glibc--stable-2026.08-1.tar.xz
+sha256: 9b7e25a74e87dac1e05d399444295e254a3073a056101e3197a859490e5701cd
