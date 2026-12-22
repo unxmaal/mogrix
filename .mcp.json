@@ -2,7 +2,9 @@
   "mcpServers": {
     "irix": {
       "command": "python3",
-      "args": ["tools/irix-mcp-server.py"],
+      "args": [
+        "tools/irix-mcp-server.py"
+      ],
       "env": {
         "IRIX_HOST": "192.168.0.81",
         "IRIX_USER": "root",
@@ -12,7 +14,9 @@
     },
     "mogrix-test": {
       "command": "python3",
-      "args": ["tools/mogrix-test-server.py"],
+      "args": [
+        "tools/mogrix-test-server.py"
+      ],
       "env": {
         "IRIX_HOST": "192.168.0.81",
         "IRIX_USER": "root",
@@ -21,9 +25,8 @@
       }
     },
     "knowledge": {
-      "command": "uv",
-      "args": ["run", "mcm-engine", "run"],
-      "env": {}
+      "type": "http",
+      "url": "http://192.168.8.88:8080/mcp"
     },
     "ghidra": {
       "command": "python3",

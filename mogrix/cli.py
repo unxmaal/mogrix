@@ -3696,6 +3696,113 @@ def _clean_staged_packages(
     console.print("  - CRT objects (crt*.o, dlmalloc.o, dso_handle.o)")
 
 
+@main.command("sync-rules")
+@click.option(
+    "--rules-dir",
+    type=click.Path(exists=True),
+    default=None,
+    help="Rules directory (default: <project_root>/rules)",
+)
+@click.option(
+    "--endpoint",
+    default=None,
+    help="mcm-engine MCP endpoint (default: http://192.168.8.88:8080/mcp)",
+)
+@click.option("--project", default=None, help="Project tag for stored rules (default: mogrix)")
+@click.option("--dry-run", is_flag=True, help="Summarize locally; store nothing.")
+@click.option("--limit", type=int, default=0, help="Only process the first N files (for testing).")
+@click.option(
+    "--include-candidates",
+    is_flag=True,
+    help="Also index rules/candidates/ (inactive drafts; titles collide with real packages).",
+)
+def sync_rules(rules_dir, endpoint, project, dry_run, limit, include_candidates):
+    """Index rule files into the shared mcm-engine store over MCP.
+
+    Files stay authoritative: builds read the YAML directly and never consult
+    the store. This publishes a searchable summary — structure and comments,
+    not the embedded shell/sed/C bodies.
+
+    Idempotent: add_rule upserts on title, so re-running revises changed rules
+    and reports the rest unchanged.
+
+    \b
+        mogrix sync-rules --dry-run
+        mogrix sync-rules
+    """
+    from mogrix.rule_index import (
+        DEFAULT_ENDPOINT,
+        DEFAULT_PROJECT,
+        MCMClient,
+        build_payloads,
+        git_provenance,
+    )
+
+    project_root = Path(__file__).parent.parent
+    rules_path = Path(rules_dir) if rules_dir else project_root / "rules"
+    endpoint = endpoint or DEFAULT_ENDPOINT
+    project = project or DEFAULT_PROJECT
+
+    console.print(f"[bold]Rules dir:[/bold] {rules_path}")
+    excluded = set() if include_candidates else None
+    payloads, skipped = build_payloads(rules_path, project_root, excluded)
+    if limit:
+        payloads = payloads[:limit]
+    console.print(f"[bold]Summarized:[/bold] {len(payloads)} rule file(s)")
+    if skipped:
+        console.print(f"[yellow]Skipped (unparseable/empty):[/yellow] {len(skipped)}")
+        for s in skipped[:10]:
+            console.print(f"  {s}")
+
+    if dry_run:
+        console.print("\n[bold]--dry-run: nothing stored.[/bold] Sample:\n")
+        for item in payloads[:2]:
+            console.print(f"[cyan]### {item['title']}[/cyan]  ({item['file_path']})")
+            console.print(f"[dim]keywords:[/dim] {item['keywords'][:160]}")
+            console.print(item["content"][:900])
+            console.print("")
+        return
+
+    prov = git_provenance(project_root)
+    client = MCMClient(endpoint)
+    try:
+        server = client.connect()
+    except Exception as exc:
+        console.print(f"[red]Cannot reach {endpoint}: {exc}[/red]")
+        raise SystemExit(1)
+    console.print(f"[bold]Server:[/bold] {server}\n")
+
+    added = revised = unchanged = failed = 0
+    for item in payloads:
+        args = dict(item)
+        args["project"] = project
+        args.update(prov)
+        try:
+            reply = client.add_rule_with_read(args)
+        except Exception as exc:
+            failed += 1
+            console.print(f"[red]FAIL[/red] {item['title']}: {exc}")
+            continue
+        low = reply.lower()
+        if low.startswith("error") or "not added" in low:
+            failed += 1
+            console.print(f"[red]FAIL[/red] {item['title']}: {reply[:160]}")
+        elif "unchanged" in low:
+            unchanged += 1
+        elif "revised" in low or "supersedes" in low:
+            revised += 1
+        else:
+            added += 1
+
+    console.print("")
+    console.print(f"[green]added:[/green]     {added}")
+    console.print(f"[cyan]revised:[/cyan]   {revised}")
+    console.print(f"[dim]unchanged:[/dim] {unchanged}")
+    if failed:
+        console.print(f"[red]failed:[/red]    {failed}")
+    console.print(f"total:     {len(payloads)}")
+
+
 @main.command("sync-headers")
 @click.option(
     "--staging-dir",

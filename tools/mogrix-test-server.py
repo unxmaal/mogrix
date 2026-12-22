@@ -23,6 +23,8 @@ import sys
 import tempfile
 import time
 import traceback
+
+import yaml
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -605,6 +607,79 @@ def check_deps_linux(path: Path) -> list[dict]:
 # --- MCP Server ---
 
 
+class CompatCatalog:
+    """Parses compat/catalog.yaml on demand. No DB mirror.
+
+    Ported from tools/mcm_mogrix.py, which in turn ported it from
+    knowledge-server.py. Lives here because the compat catalog is a
+    mogrix-local file and never needed the knowledge DB.
+    """
+
+    def __init__(self, catalog_path: Path):
+        self.catalog_path = catalog_path
+
+    def search(self, symbol: str) -> dict | None:
+        """Search catalog for a symbol. Returns match info or None."""
+        try:
+            with open(self.catalog_path) as f:
+                data = yaml.safe_load(f)
+        except FileNotFoundError:
+            return {"error": f"Catalog not found: {self.catalog_path}"}
+        except Exception as e:
+            return {"error": f"Catalog parse error: {e}"}
+
+        functions = (data or {}).get("functions", {})
+        symbol_lower = symbol.lower()
+
+        # Direct name match
+        for name, info in functions.items():
+            if name.lower() == symbol_lower:
+                result = {
+                    "found": True,
+                    "name": name,
+                    "file": info.get("file", ""),
+                    "header": info.get("header", ""),
+                    "description": info.get("description", ""),
+                }
+                for key in ("notes", "provides", "source_patterns"):
+                    if info.get(key):
+                        result[key] = info[key]
+                return result
+
+        # Check provides lists
+        for name, info in functions.items():
+            provides = info.get("provides", [])
+            if isinstance(provides, list):
+                for pr in provides:
+                    if isinstance(pr, str) and pr.lower() == symbol_lower:
+                        return {
+                            "found": True,
+                            "name": name,
+                            "matched_via": f"provides: {pr}",
+                            "file": info.get("file", ""),
+                            "header": info.get("header", ""),
+                            "description": info.get("description", ""),
+                        }
+
+        # Check source_patterns
+        for name, info in functions.items():
+            patterns = info.get("source_patterns", [])
+            if isinstance(patterns, list):
+                for sp in patterns:
+                    pat = sp.get("pattern", "") if isinstance(sp, dict) else str(sp)
+                    if symbol_lower in pat.lower():
+                        return {
+                            "found": True,
+                            "name": name,
+                            "matched_via": f"source_pattern: {pat}",
+                            "file": info.get("file", ""),
+                            "header": info.get("header", ""),
+                            "description": info.get("description", ""),
+                        }
+
+        return {"found": False, "symbol": symbol}
+
+
 class MogrixTestServer:
     """MCP server providing test harness tools for IRIX bundles."""
 
@@ -620,6 +695,7 @@ class MogrixTestServer:
         # Shared nudge counter — reads/writes knowledge.db session_meta
         self._db_path = PROJECT_ROOT / ".claude" / "knowledge.db"
         self._turn_count = 0  # local fallback if DB unavailable
+        self.catalog = CompatCatalog(PROJECT_ROOT / "compat" / "catalog.yaml")
 
         self.tools = [
             {
@@ -815,6 +891,26 @@ class MogrixTestServer:
                             ),
                         },
                     },
+                },
+            },
+            {
+                "name": "check_compat",
+                "description": (
+                    "Search compat/catalog.yaml for an existing IRIX compat "
+                    "implementation of a symbol. Call this BEFORE writing any "
+                    "compat function — many IRIX-missing POSIX functions are "
+                    "already implemented in compat/. "
+                    "Example: check_compat {\"symbol\": \"strlcpy\"}"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "symbol": {
+                            "type": "string",
+                            "description": "Function/symbol name to search for",
+                        },
+                    },
+                    "required": ["symbol"],
                 },
             },
         ]
@@ -1623,6 +1719,7 @@ class MogrixTestServer:
             "par_trace": self._tool_par_trace,
             "test_report": self._tool_test_report,
             "screenshot": self._tool_screenshot,
+            "check_compat": self._tool_check_compat,
         }
 
         handler = dispatch.get(tool_name)
@@ -1636,6 +1733,40 @@ class MogrixTestServer:
                     content[0]["text"] += "\n\n---\n" + nudge
             return result
         return self._error(-32602, f"Unknown tool: {tool_name}", request_id)
+
+    def _tool_check_compat(self, request_id: Any, args: dict) -> dict:
+        symbol = (args.get("symbol") or "").strip()
+        if not symbol:
+            return self._tool_error(request_id, "symbol is required")
+
+        result = self.catalog.search(symbol)
+        if result is None:
+            return self._tool_result(
+                request_id, f"'{symbol}' not found in compat catalog."
+            )
+        if result.get("error"):
+            return self._tool_error(request_id, result["error"])
+        if not result.get("found"):
+            return self._tool_result(
+                request_id,
+                f"'{symbol}' not in compat catalog.\n\n"
+                "If you need this function, create it in compat/ and add it to "
+                "compat/catalog.yaml. See rules/methods/compat-functions.md.",
+            )
+
+        lines = [f"## Compat: {result['name']}\n"]
+        lines.append(f"- **File**: compat/{result['file']}")
+        lines.append(f"- **Header**: {result.get('header', 'N/A')}")
+        lines.append(f"- **Description**: {result.get('description', '')}")
+        if result.get("matched_via"):
+            lines.append(f"- **Matched via**: {result['matched_via']}")
+        if result.get("notes"):
+            lines.append(f"- **Notes**: {result['notes']}")
+        if result.get("provides"):
+            lines.append(f"- **Also provides**: {', '.join(result['provides'])}")
+        if result.get("source_patterns"):
+            lines.append(f"- **Source patterns**: {result['source_patterns']}")
+        return self._tool_result(request_id, "\n".join(lines))
 
     # --- Response Helpers ---
 
