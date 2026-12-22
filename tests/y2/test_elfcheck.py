@@ -138,7 +138,7 @@ def test_good_arm_program(tmp_path, built):
 def test_wrong_architecture_is_refused(tmp_path, built):
     app = app_with(tmp_path, {"bin/hello": built["arm_hello"]})
     message = refusal(app, "x86_64")
-    assert "bin/hello" in message
+    assert "bin/hello: machine is 'ARM'" in message
 
 
 def test_good_host_program(tmp_path, built):
@@ -224,7 +224,7 @@ def test_runpath_outside_origin_is_refused(tmp_path, built, entry):
 def test_damaged_elf_is_reported_not_crashed(tmp_path):
     app = app_with(tmp_path, {"bin/damaged": b"\x7fELF" + os.urandom(40)})
     message = refusal(app, "x86_64")
-    assert "bin/damaged" in message
+    assert "bin/damaged: readelf" in message
 
 
 def test_elf_is_found_by_magic_not_by_name(tmp_path, built):
@@ -244,6 +244,12 @@ def test_link_out_of_the_folder_is_not_followed(tmp_path, built):
     message = refusal(app, "armv7hf")
     assert "bin/evil" in message
     assert "/usr/bin/readelf" not in message
+
+
+def test_link_to_a_plain_file_is_refused(tmp_path, built):
+    app = app_with(tmp_path, {"bin/hello": built["arm_hello"], "share/a": "text"})
+    (app / "share" / "b").symlink_to("a")
+    assert "share/b: is a link" in refusal(app, "armv7hf")
 
 
 def test_every_problem_is_reported_on_its_own_line(tmp_path, built):
