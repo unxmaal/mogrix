@@ -1,7 +1,7 @@
 # Runbook: LBreakoutHD on the Y2, hosted by Reborn
 
 **Implements:** `y2linux_reborn.md`. If the two disagree, stop and ask the coordinator.
-**Status:** 2026-12-22. Lanes J, E and H are done and merged into `y2_initial`, except H13, which needs the ARM compiler (B2). O2 is done too. `br` has the state of every task; `tmp/y2/status.tsv` is no longer kept. No other lane is approved yet. The owner wants testing done in an emulator wherever that can replace waiting for the player.
+**Status:** 2026-12-22. Lanes J, E and H are done and merged into `y2_initial`, except H13, which needs the ARM compiler (B2). O2 is done too. `br` has the state of every task; `tmp/y2/status.tsv` is no longer kept. The owner approved B1, B2 and H13 on 2026-12-22; no other task is approved yet. The owner wants testing done in an emulator wherever that can replace waiting for the player.
 
 Part 1 is for everyone. Part 2 is the contract that all code must match. Part 3 is the task list. Workers read Parts 1 and 2 and their own task, nothing else.
 
@@ -554,8 +554,8 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 ### H13 Lint and build for ARM
 - Kind: check
 - Who: haiku
-- Needs: O1, H6, H12, B2
-- Do: Use `cargo +1.99.0` throughout. Run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` in the crate. Build release binaries for `armv7-unknown-linux-gnueabihf` with the B2 compiler as linker. Run `mogrix-app` and `mogrix-testapp` with no arguments under `qemu-arm-static -L /mnt/build/y2/rootfs`. Save the output to `docs/y2/evidence/H13.md`.
+- Needs: H6, H12, B2
+- Do: Use `cargo +1.99.0` throughout. Run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` in the crate. Build release binaries for `armv7-unknown-linux-gnueabihf` with the B2 compiler as linker. Run `mogrix-app` and `mogrix-testapp` with no arguments under `/mnt/build/y2/bin/qemu-arm-static -L /mnt/build/y2/rootfs`. Save the output to `docs/y2/evidence/H13.md`.
 - Test: `cargo +1.99.0 clippy --manifest-path targets/y2/apphost/Cargo.toml --all-targets -- -D warnings`
 
 ## Lane S: Pretend player and SDL2 backend
@@ -642,11 +642,11 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 ### B2 ARM compiler
 - Kind: code
 - Who: haiku
-- Needs: O1, B1
+- Needs: B1
 - Files: `mogrix/y2/toolchain.py`, `mogrix/y2/cmd_toolchain.py`, `targets/y2/toolchain.yaml`, `tests/y2/test_toolchain.py`
 - Red: `test_wrong_hash_is_refused`, `test_environment_points_at_the_arm_compiler`, `test_flags_are_cortex_a7_hard_float`. Mark `test_hello_world_runs_under_qemu` as `slow`; it must print hello from C and from C++.
 - Fails with: `NotImplementedError` from the toolchain stub
-- Green: `uv run mogrix y2 toolchain` fetches Bootlin `armv7-eabihf--glibc--stable-2026.08-1`, checks the SHA-256 recorded in `targets/y2/toolchain.yaml` and unpacks it to `$W/toolchain`. Take that hash from the `.sha256` file Bootlin publishes beside it. Add `arm` to `toolchain.environment`. Run the command once before the slow test. Flags: `-mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard`, and `-static-libgcc -static-libstdc++` when linking.
+- Green: `uv run mogrix y2 toolchain` fetches Bootlin `armv7-eabihf--glibc--stable-2026.08-1`, checks the SHA-256 recorded in `targets/y2/toolchain.yaml` and unpacks it to `$W/toolchain`. Take that hash from the `.sha256` file Bootlin publishes beside it. Add `arm` to `toolchain.environment`. Run the command once before the slow test, which uses `/mnt/build/y2/bin/qemu-arm-static`. Flags: `-mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard`, and `-static-libgcc -static-libstdc++` when linking.
 - Test: `uv run pytest -q tests/y2/test_toolchain.py`
 
 ### B3 Check what a program needs
