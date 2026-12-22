@@ -258,10 +258,12 @@ def test_undone_on_later_error(tmp_path):
             {"from": "files/x", "to": "new/deep/x"},
             # A new folder inside a folder that already exists.
             {"from": "files/pkg", "to": "keep_dir/pkg"},
+            # A single new file in a folder that already exists.
+            {"from": "files/x", "to": "keep_dir/x"},
         ],
     }
     changes = _changes_by(tmp_path, rules_dir, tree, good)
-    assert {"new/deep/x", "keep_dir/pkg/a.txt"} <= changes
+    assert {"new/deep/x", "keep_dir/pkg/a.txt", "keep_dir/x"} <= changes
     before = _snapshot(tree)
 
     bad = {
