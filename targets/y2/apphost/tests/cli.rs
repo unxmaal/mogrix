@@ -566,16 +566,61 @@ fn list_into_a_closed_pipe_exits_0() {
 }
 
 #[test]
+fn a_failed_cleanup_is_only_a_warning() {
+    let test = Test::new();
+    for version in ["1.0.0", "2.0.0"] {
+        let file = test.write("app.run", &testapp(version));
+        assert_eq!(test.run(&["install", s(&file)]).code(), 0);
+    }
+    let oldest = fs::read_dir(test.app())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.file_name().unwrap().as_encoded_bytes()[0] == b'1')
+        .unwrap();
+    let stuck = oldest.join("bin");
+    fs::set_permissions(&stuck, Permissions::from_mode(0o500)).unwrap();
+    let file = test.write("app.run", &testapp("3.0.0"));
+    let run = test.run(&["install", s(&file)]);
+    fs::set_permissions(&stuck, Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(run.code(), 0, "{}", run.stderr);
+    assert_eq!(run.stdout, "Installed Test App 3.0.0\n");
+    let line = one_line(&run.stderr, "a failed cleanup");
+    assert!(line.starts_with("mogrix-app: warning: "), "{line}");
+}
+
+#[test]
+fn a_file_name_need_not_be_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let test = Test::new();
+    let file = test.write("app.run", &testapp("1.0.0"));
+    let odd = test.dir.join(OsStr::from_bytes(b"od\xffd.run"));
+    fs::rename(&file, &odd).unwrap();
+    let (root, key) = (test.root(), test.key_file());
+    let words = ["install", "--root", s(&root), "--key", s(key)].map(OsString::from);
+    let run = run_in(&test.dir, &[&words[..], &[odd.into()]].concat());
+    assert_eq!(run.code(), 0, "{}", run.stderr);
+
+    let bad = OsStr::from_bytes(b"bad\xff\n").to_owned();
+    for (words, code) in [(vec!["remove".into(), bad.clone()], 1), (vec![bad], 2)] {
+        let run = run_in(&test.dir, &words);
+        assert_eq!(run.code(), code, "{words:?}: {}", run.stderr);
+        one_line(&run.stderr, "a name that is not UTF-8");
+    }
+}
+
+#[test]
 fn usage_errors_exit_2_with_one_line() {
     let test = Test::new();
     let root = test.root();
     let r = s(&root);
-    let cases: [&[&str]; 10] = [
+    let cases: [&[&str]; 12] = [
         &["--root"],
         &["--key"],
         &["frob"],
         &["--frob", "list"],
         &["list", "extra"],
+        &["install", "a.run", "b.run"],
+        &["remove", "a", "b"],
         &["install"],
         &["remove"],
         &["--root", r, "--root", r, "list"],
