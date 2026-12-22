@@ -409,6 +409,156 @@ static void mode_keys_after_waiting(void)
     SDL_Quit();
 }
 
+static void print_button(const SDL_MouseButtonEvent *button)
+{
+    printf("%s %d window %u held %d\n",
+           button->type == SDL_MOUSEBUTTONDOWN ? "mousedown" : "mouseup",
+           (int)button->button, (unsigned)button->windowID,
+           (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON(button->button)) != 0);
+}
+
+/* Print the input events that are waiting, without taking any new ones. */
+static void print_input(void)
+{
+    SDL_Event event;
+
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_FIRSTEVENT,
+                          SDL_LASTEVENT) == 1) {
+        switch (event.type) {
+        case SDL_KEYDOWN:
+        case SDL_KEYUP:
+            print_key(&event.key);
+            break;
+        case SDL_TEXTINPUT:
+            printf("textinput %s\n", event.text.text);
+            break;
+        case SDL_MOUSEMOTION:
+            printf("motion %d %d window %u buttons %u\n", event.motion.xrel,
+                   event.motion.yrel, (unsigned)event.motion.windowID,
+                   (unsigned)event.motion.state);
+            break;
+        case SDL_MOUSEBUTTONDOWN:
+        case SDL_MOUSEBUTTONUP:
+            print_button(&event.button);
+            break;
+        case SDL_MOUSEWHEEL:
+            printf("mousewheel\n");
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+static void set_relative(SDL_bool on)
+{
+    int result = SDL_SetRelativeMouseMode(on);
+
+    printf("relative %d mode %d\n", result, (int)SDL_GetRelativeMouseMode());
+}
+
+/* As LBreakoutHD takes and gives back the mouse, in View::grabInput. */
+static void grab_input(SDL_Window *window, SDL_bool grab)
+{
+    SDL_SetWindowGrab(window, grab);
+    SDL_ShowCursor(grab ? 0 : 1);
+    SDL_SetHintWithPriority(SDL_HINT_MOUSE_RELATIVE_MODE_WARP,
+                            grab ? "1" : "0", SDL_HINT_OVERRIDE);
+    set_relative(grab);
+    if (grab) {
+        SDL_GetRelativeMouseState(NULL, NULL);
+    }
+}
+
+static SDL_Window *announced_window(int w, int h)
+{
+    SDL_Window *window = open_window(w, h, 0);
+
+    printf("window %u\n", (unsigned)SDL_GetWindowID(window));
+    return window;
+}
+
+/* The test makes the files sign-0, sign-1, ... in HOME, each with a command.
+   For each, the program takes what the host has sent, prints it, and then does
+   the command. It takes no events at any other time, so all that was sent
+   before a sign was made arrives together. */
+static void obey_signs(SDL_Window *window)
+{
+    int n;
+
+    SDL_StartTextInput();
+    printf("ready\n");
+    for (n = 0;; n++) {
+        char path[1024], command[64];
+        Uint32 start = SDL_GetTicks();
+        FILE *sign;
+        int x, y;
+
+        snprintf(path, sizeof(path), "%s/sign-%d", getenv("HOME"), n);
+        while (!(sign = fopen(path, "r"))) {
+            if (SDL_GetTicks() - start >= PATIENCE) {
+                printf("time is over\n");
+                return;
+            }
+            SDL_Delay(5);
+        }
+        if (!fgets(command, sizeof(command), sign)) {
+            command[0] = '\0';
+        }
+        fclose(sign);
+        command[strcspn(command, "\n")] = '\0';
+
+        SDL_PumpEvents();
+        print_input();
+
+        if (strcmp(command, "relative on") == 0) {
+            set_relative(SDL_TRUE);
+        } else if (strcmp(command, "relative off") == 0) {
+            set_relative(SDL_FALSE);
+        } else if (strcmp(command, "game on") == 0) {
+            grab_input(window, SDL_TRUE);
+        } else if (strcmp(command, "game off") == 0) {
+            grab_input(window, SDL_FALSE);
+        } else if (strcmp(command, "state") == 0) {
+            Uint32 buttons = SDL_GetRelativeMouseState(&x, &y);
+
+            printf("state moved %d %d buttons %u focus %d\n", x, y,
+                   (unsigned)buttons,
+                   window != NULL && SDL_GetMouseFocus() == window);
+        } else if (strcmp(command, "hide cursor") == 0) {
+            SDL_ShowCursor(0);
+        } else if (strcmp(command, "destroy window") == 0) {
+            SDL_DestroyWindow(window);
+            window = NULL;
+        } else if (strcmp(command, "small window") == 0) {
+            window = announced_window(200, 100);
+        } else if (strcmp(command, "change environment") == 0) {
+            SDL_setenv("MOGRIX_WHEEL_PIXELS", "99", 1);
+        } else if (strcmp(command, "end") == 0) {
+            printf("did %d\n", n);
+            return;
+        } else if (strcmp(command, "nothing") != 0) {
+            printf("error: no such command: %s\n", command);
+            exit(1);
+        }
+        printf("did %d\n", n);
+    }
+}
+
+static void mode_mouse(void)
+{
+    start_video();
+    obey_signs(announced_window(480, 360));
+    SDL_Quit();
+}
+
+static void mode_mouse_without_window(void)
+{
+    start_video();
+    obey_signs(NULL);
+    SDL_Quit();
+}
+
 static const struct
 {
     const char *name;
@@ -428,6 +578,8 @@ static const struct
     { "keys", mode_keys },
     { "keys-without-window", mode_keys_without_window },
     { "keys-after-waiting", mode_keys_after_waiting },
+    { "mouse", mode_mouse },
+    { "mouse-without-window", mode_mouse_without_window },
 };
 
 int main(int argc, char **argv)
