@@ -168,8 +168,8 @@ def test_new_hash_replaces_the_compiler_and_rebuilds(isolated, tmp_path):
 def test_stopped_install_is_not_taken_for_whole(
     isolated, tmp_path, monkeypatch, installed
 ):
+    offer(tmp_path)
     if installed:
-        offer(tmp_path)
         assert run_toolchain().exit_code == 0
         offer(tmp_path, "new.tar.xz", extra="x")
 

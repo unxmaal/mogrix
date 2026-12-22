@@ -147,6 +147,12 @@ def environment(target: str) -> dict[str, str]:
                 f"the ARM compiler is not installed in {root}; "
                 "run `uv run mogrix y2 toolchain`"
             )
+        sha256 = _config()["sha256"]
+        if _stamp(root) != sha256:
+            raise ToolchainError(
+                f"the ARM compiler in {root} is not the one {CONFIG} names; "
+                "run `uv run mogrix y2 toolchain`"
+            )
         cxx = bin_dir / "arm-linux-g++"
         # The sysroot's own libraries (libm, libdl) are found only if it is on
         # CMake's find root: MODE_LIBRARY=ONLY searches nothing else.
@@ -156,6 +162,8 @@ def environment(target: str) -> dict[str, str]:
             "CC": str(cc),
             "CXX": str(cxx),
             "HOST": triplet,
+            # Not used by any step: it makes a new compiler rebuild everything.
+            "TOOLCHAIN_SHA256": sha256,
             "CFLAGS": ARM_FLAGS,
             "CXXFLAGS": ARM_FLAGS,
             "LDFLAGS": "-static-libgcc -static-libstdc++",
