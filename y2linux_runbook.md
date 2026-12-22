@@ -123,7 +123,7 @@ Paste these two points into each worker's instructions, or it may rightly refuse
 
 ## 1.6 Before each stage
 
-The trials on 2026-12-22 covered J1, J2, E1, E2 and H1. Later tasks were only read, not tried. Before lanes S, L, R, P, D and F each begin:
+The trials on 2026-12-22 covered J1, J2, E1, E2 and H1. Later tasks were only read, not tried. Before lanes S, L, R, P, D (from D2; D1 stands alone) and F each begin:
 
 1. Run `tools/y2/check_facts.py` (J4).
 2. Give the lane, Part 1, Part 2 and the code merged so far to a fresh Sonnet reader that is read-only and knows nothing else. Ask what it would have to guess, what contradicts, and which tests could pass without the feature.
