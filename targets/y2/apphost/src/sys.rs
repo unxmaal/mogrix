@@ -1,8 +1,11 @@
 //! Calls into the system for processes, sockets and memory: the host's side,
 //! and the side an app uses on what it inherited.
 
-use std::io;
+use std::ffi::{CStr, CString};
+use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::process::ExitStatusExt;
+use std::process::ExitStatus;
 use std::ptr::{self, NonNull};
 
 fn check(result: libc::c_int) -> io::Result<libc::c_int> {
@@ -203,4 +206,308 @@ pub fn fork_sleeper() -> io::Result<libc::pid_t> {
         }
     }
     Ok(pid)
+}
+
+/// A connected pair of `SOCK_SEQPACKET` sockets, closed on exec.
+pub fn socket_pair() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut pair = [0; 2];
+    // SAFETY: pair has room for the two descriptors.
+    check(unsafe {
+        libc::socketpair(
+            libc::AF_UNIX,
+            libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC,
+            0,
+            pair.as_mut_ptr(),
+        )
+    })?;
+    // SAFETY: socketpair returned two new descriptors that nothing else owns.
+    Ok(unsafe { (OwnedFd::from_raw_fd(pair[0]), OwnedFd::from_raw_fd(pair[1])) })
+}
+
+/// Everything a new process is given.
+pub struct Exec<'a> {
+    pub program: &'a CStr,
+    /// All arguments, the program's own name first.
+    pub args: &'a [CString],
+    /// The whole environment, as `NAME=value`.
+    pub env: &'a [CString],
+    /// The files that become numbers 0 to 4, the only ones left open.
+    pub files: [BorrowedFd<'a>; 5],
+    pub user: Option<(libc::uid_t, libc::gid_t)>,
+    pub max_processes: Option<u32>,
+}
+
+/// The first number that the new process does not keep.
+const FIRST_CLOSED: libc::c_int = 5;
+/// Copies are numbered from here, so that putting one on 0 to 4 cannot
+/// overwrite another that is still needed.
+const FIRST_COPY: libc::c_int = 10;
+
+fn high_copy(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    // SAFETY: F_DUPFD_CLOEXEC takes an integer, and fd is open.
+    let raw = check(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, FIRST_COPY) })?;
+    // SAFETY: fcntl returned a new descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+fn pointers(strings: &[CString]) -> Vec<*const libc::c_char> {
+    strings
+        .iter()
+        .map(|string| string.as_ptr())
+        .chain([ptr::null()])
+        .collect()
+}
+
+/// Forks and runs `exec.program` in a process group of its own, and returns its
+/// id once it is running. Anything that stops it from running is an error, and
+/// leaves no process behind.
+///
+/// The new process is killed when the *thread* that called this exits, not only
+/// when the whole process does.
+pub fn fork_exec(exec: &Exec<'_>) -> io::Result<libc::pid_t> {
+    // All memory is allocated here: the child may not.
+    let mut files = Vec::with_capacity(exec.files.len());
+    for file in exec.files {
+        files.push(high_copy(file)?);
+    }
+    let args = pointers(exec.args);
+    let env = pointers(exec.env);
+    // Both ends close on exec, so end of file means the program is running.
+    let (mut failure, report) = io::pipe()?;
+    let copy = high_copy(report.as_fd())?;
+    drop(report);
+    let report = copy;
+    // SAFETY: getpid takes no arguments.
+    let parent = unsafe { libc::getpid() };
+
+    // SAFETY: the child only runs `run_child`, which calls nothing but
+    // async-signal-safe functions and never returns.
+    let pid = check(unsafe { libc::fork() })?;
+    if pid == 0 {
+        let errno = run_child(exec, &files, &args, &env, parent).to_ne_bytes();
+        // SAFETY: the buffer is valid for its length. _exit does not return.
+        unsafe {
+            libc::write(report.as_raw_fd(), errno.as_ptr().cast(), errno.len());
+            libc::_exit(127);
+        }
+    }
+
+    drop(report);
+    let mut errno = [0; 4];
+    let error = match failure.read_exact(&mut errno) {
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(pid),
+        Err(error) => error,
+        Ok(()) => io::Error::from_raw_os_error(i32::from_ne_bytes(errno)),
+    };
+    // It has exited or is about to; the kill covers a failed read.
+    let _ = kill_child_group(pid);
+    reap(pid)?;
+    Err(error)
+}
+
+/// The error number of the last failed call, without allocating.
+fn errno() -> libc::c_int {
+    io::Error::last_os_error()
+        .raw_os_error()
+        .unwrap_or(libc::EIO)
+}
+
+/// Sets up the new process and runs the program. Returns only on failure, with
+/// the error number. Runs between fork and exec: no allocating and no locks.
+fn run_child(
+    exec: &Exec<'_>,
+    files: &[OwnedFd],
+    args: &[*const libc::c_char],
+    env: &[*const libc::c_char],
+    parent: libc::pid_t,
+) -> libc::c_int {
+    macro_rules! must {
+        ($call:expr) => {
+            if $call == -1 {
+                return errno();
+            }
+        };
+    }
+    // SAFETY: every call is async-signal-safe, every pointer is to memory made
+    // before the fork, and `args` and `env` end with a null pointer.
+    unsafe {
+        must!(libc::setpgid(0, 0));
+        // Ignored and blocked signals would stay so in the program. The numbers
+        // that cannot be changed are refused, which does no harm.
+        for signal in 1..=64 {
+            libc::signal(signal, libc::SIG_DFL);
+        }
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        must!(libc::sigemptyset(&mut none));
+        must!(libc::sigprocmask(libc::SIG_SETMASK, &none, ptr::null_mut()));
+        for (number, file) in (0..FIRST_CLOSED).zip(files) {
+            // The source is higher, so this also clears close-on-exec.
+            must!(libc::dup2(file.as_raw_fd(), number));
+        }
+        // Marked rather than closed, so that `report` lasts until exec.
+        if libc::syscall(
+            libc::SYS_close_range,
+            FIRST_CLOSED as libc::c_uint,
+            libc::c_uint::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        ) == -1
+        {
+            // Before Linux 5.11 there is no such call or no such flag.
+            must!(close_listed_on_exec());
+        }
+        for (resource, limit) in [
+            (libc::RLIMIT_NOFILE, Some(64)),
+            (libc::RLIMIT_CORE, Some(0)),
+            (libc::RLIMIT_NPROC, exec.max_processes),
+        ] {
+            if let Some(limit) = limit {
+                let limit = libc::rlimit {
+                    rlim_cur: limit as libc::rlim_t,
+                    rlim_max: limit as libc::rlim_t,
+                };
+                must!(libc::setrlimit(resource, &limit));
+            }
+        }
+        must!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
+        if let Some((uid, gid)) = exec.user {
+            must!(libc::setgroups(0, ptr::null()));
+            must!(libc::setgid(gid));
+            must!(libc::setuid(uid));
+        }
+        // After the user change, which would clear it.
+        must!(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL));
+        // It does nothing if the parent is already gone.
+        if libc::getppid() != parent {
+            libc::_exit(127);
+        }
+        libc::execve(exec.program.as_ptr(), args.as_ptr(), env.as_ptr());
+    }
+    errno()
+}
+
+/// Sets close-on-exec on every open file from `FIRST_CLOSED` up, as listed in
+/// `/proc/self/fd`. Returns -1 on failure, with `errno` set. Async-signal-safe.
+fn close_listed_on_exec() -> libc::c_int {
+    // SAFETY: the path is NUL-terminated.
+    let folder = unsafe {
+        libc::open(
+            c"/proc/self/fd".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if folder == -1 {
+        return -1;
+    }
+    let mut buffer = [0u8; 1024];
+    loop {
+        // SAFETY: the buffer is valid for its length.
+        let length = unsafe {
+            libc::syscall(
+                libc::SYS_getdents64,
+                folder,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+            )
+        };
+        let Ok(length) = usize::try_from(length) else {
+            return -1;
+        };
+        if length == 0 {
+            // SAFETY: folder was opened above and is used no more.
+            return unsafe { libc::close(folder) };
+        }
+        let mut entries = buffer.get(..length).unwrap_or_default();
+        // Each is a u64 inode, an i64 offset, a u16 size, a u8 type and a name
+        // that ends with NUL.
+        while let Some(&[low, high]) = entries.get(16..18) {
+            let size = usize::from(u16::from_ne_bytes([low, high]));
+            let name = entries.get(19..size).unwrap_or_default();
+            // "." and ".." are not numbers.
+            let number = name.iter().take_while(|&&byte| byte != 0).try_fold(
+                0,
+                |number: libc::c_int, &byte| {
+                    let digit = char::from(byte).to_digit(10)?;
+                    number.checked_mul(10)?.checked_add_unsigned(digit)
+                },
+            );
+            if let Some(number) = number.filter(|&number| number >= FIRST_CLOSED) {
+                // SAFETY: F_SETFD takes an integer.
+                if unsafe { libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+                    return -1;
+                }
+            }
+            entries = match entries.get(size..) {
+                Some(rest) if size > 0 => rest,
+                _ => break,
+            };
+        }
+    }
+}
+
+/// Sends `SIGKILL` to a child that has not been reaped, and to every process in
+/// the group it was started with.
+pub fn kill_child_group(pid: libc::pid_t) -> io::Result<()> {
+    // Numbers below 2 would reach far more than one group.
+    if pid < 2 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // SAFETY: kill takes no pointer.
+    match check(unsafe { libc::kill(-pid, libc::SIGKILL) }) {
+        // The child may have moved to another group and left this one empty.
+        Err(error) if error.raw_os_error() != Some(libc::ESRCH) => return Err(error),
+        _ => {}
+    }
+    // SAFETY: as above. Until it is reaped, the number is still the child's.
+    check(unsafe { libc::kill(pid, libc::SIGKILL) })?;
+    Ok(())
+}
+
+/// Whether a child has ended, waiting for that if `wait` is true. It is not
+/// reaped, so its id and its group's stay its own.
+pub fn child_ended(pid: libc::pid_t, wait: bool) -> io::Result<bool> {
+    let id = libc::id_t::try_from(pid).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let flags = libc::WEXITED | libc::WNOWAIT | if wait { 0 } else { libc::WNOHANG };
+    loop {
+        // SAFETY: an all-zero siginfo is a valid value for waitid to overwrite.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: info is valid for writing.
+        match check(unsafe { libc::waitid(libc::P_PID, id, &mut info, flags) }) {
+            // SAFETY: after waitid the id field is set, or still zero.
+            Ok(_) => return Ok(unsafe { info.si_pid() } != 0),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Waits for a child to end and collects its status.
+pub fn reap(pid: libc::pid_t) -> io::Result<ExitStatus> {
+    let mut status = 0;
+    loop {
+        // SAFETY: status is valid for writing.
+        match check(unsafe { libc::waitpid(pid, &mut status, 0) }) {
+            Ok(_) => return Ok(ExitStatus::from_raw(status)),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Which of two files can be read without blocking, or are at their end. With
+/// `wait`, returns only once one of them is.
+pub fn readable(files: [BorrowedFd<'_>; 2], wait: bool) -> io::Result<[bool; 2]> {
+    let mut polled = files.map(|file| libc::pollfd {
+        fd: file.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    let timeout = if wait { -1 } else { 0 };
+    loop {
+        // SAFETY: the array holds two valid entries.
+        match check(unsafe { libc::poll(polled.as_mut_ptr(), 2, timeout) }) {
+            Ok(_) => return Ok(polled.map(|file| file.revents != 0)),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
 }

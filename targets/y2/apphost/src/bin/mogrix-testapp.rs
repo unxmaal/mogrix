@@ -6,6 +6,9 @@
 //! `badversion` misbehave at once. `nohello` sends nothing. `fork` leaves a
 //! sleeping child, whose id is in `$HOME/child`.
 //!
+//! `report` writes what it was started with to `$HOME/report`, puts 1, 2, 3 at
+//! the start of buffer 0, sends HELLO and exits 0.
+//!
 //! Every mode but `freeze` appends each host message to `$HOME/messages`. All
 //! but `freeze` and `crash` exit 0 on CLOSE; all but `freeze`, `crash` and
 //! `fork` also exit 0 when the socket closes.
@@ -32,6 +35,7 @@ enum Mode {
     Early,
     BadBuffer,
     BadVersion,
+    Report,
 }
 
 impl Mode {
@@ -47,6 +51,7 @@ impl Mode {
             "early" => Mode::Early,
             "badbuffer" => Mode::BadBuffer,
             "badversion" => Mode::BadVersion,
+            "report" => Mode::Report,
             _ => return None,
         })
     }
@@ -126,6 +131,69 @@ fn count_a_close(home: &Path) -> io::Result<()> {
     fs::write(path, new.to_string())
 }
 
+/// The environment, open files, ids, limits and process flags, one to a line.
+fn describe_process() -> io::Result<String> {
+    let mut lines = Vec::new();
+    for (name, value) in std::env::vars_os() {
+        lines.push(format!("env {}={}", name.display(), value.display()));
+    }
+
+    // The listing has a file open too: the one that is this folder.
+    let listing = PathBuf::from(format!("/proc/{}/fd", std::process::id()));
+    for entry in fs::read_dir("/proc/self/fd")? {
+        let entry = entry?;
+        let target = fs::read_link(entry.path())?;
+        if target != listing {
+            let number = entry.file_name();
+            lines.push(format!("fd {} {}", number.display(), target.display()));
+        }
+    }
+
+    let stat = fs::read_to_string("/proc/self/stat")?;
+    let group = stat
+        .rsplit_once(") ")
+        .and_then(|(_, rest)| rest.split(' ').nth(2))
+        .ok_or_else(|| io::Error::other("no group in /proc/self/stat"))?;
+    lines.push(format!("pid {}", std::process::id()));
+    lines.push(format!("group {group}"));
+
+    let limits = fs::read_to_string("/proc/self/limits")?;
+    for (name, title) in [
+        ("nofile", "Max open files"),
+        ("core", "Max core file size"),
+        ("nproc", "Max processes"),
+    ] {
+        let mut values = limits
+            .lines()
+            .find_map(|line| line.strip_prefix(title))
+            .ok_or_else(|| io::Error::other(format!("no limit {title}")))?
+            .split_whitespace();
+        let (soft, hard) = (values.next(), values.next());
+        let (Some(soft), Some(hard)) = (soft, hard) else {
+            return Err(io::Error::other(format!("no values for {title}")));
+        };
+        lines.push(format!("limit {name} {soft} {hard}"));
+    }
+
+    for line in fs::read_to_string("/proc/self/status")?.lines() {
+        if let Some((name @ ("NoNewPrivs" | "SigIgn" | "SigBlk"), value)) = line.split_once(':') {
+            lines.push(format!("{name} {}", value.trim()));
+        }
+    }
+    Ok(lines.join("\n") + "\n")
+}
+
+fn report() -> io::Result<()> {
+    // Before anything here opens another file.
+    let text = describe_process()?;
+    let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is not set"))?;
+    fs::write(Path::new(&home).join("report"), text)?;
+    let socket = AppSocket::new(inherited_fd("MOGRIX_HOST_FD")?);
+    let mut memory = SharedMemory::open(inherited_fd("MOGRIX_FB_FD")?, 2 * BUFFER_BYTES)?;
+    memory.copy_in(0, &[1, 2, 3])?;
+    socket.send(&FromApp::Hello { version: 1 }.encode())
+}
+
 fn sleep_for_ever() -> ! {
     loop {
         thread::park();
@@ -194,6 +262,9 @@ fn serve(
 }
 
 fn run(mode: Mode) -> io::Result<()> {
+    if mode == Mode::Report {
+        return report();
+    }
     let socket = AppSocket::new(inherited_fd("MOGRIX_HOST_FD")?);
     let memory = SharedMemory::open(inherited_fd("MOGRIX_FB_FD")?, 2 * BUFFER_BYTES)?;
     let home =
@@ -225,7 +296,7 @@ fn run(mode: Mode) -> io::Result<()> {
 fn main() -> ExitCode {
     let Some(mode) = std::env::args().nth(1).and_then(|name| Mode::parse(&name)) else {
         eprintln!(
-            "usage: mogrix-testapp good|crash|freeze|badmsg|nohello|fork|reuse|early|badbuffer|badversion"
+            "usage: mogrix-testapp good|crash|freeze|badmsg|nohello|fork|reuse|early|badbuffer|badversion|report"
         );
         return ExitCode::from(2);
     };
