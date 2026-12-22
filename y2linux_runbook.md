@@ -37,16 +37,17 @@ If a test is wrong, throw both commits away and start the task again. Never weak
 cd /home/edodd/projects/github/unxmaal/mogrix
 git worktree add /mnt/build/y2/wt/$ID -b y2/$ID y2_initial
 cd /mnt/build/y2/wt/$ID
-export UV_FROZEN=1          # in every new shell: without it uv rewrites uv.lock
+export UV_FROZEN=1          # without it, uv rewrites uv.lock
+export TMPDIR=/mnt/build/y2/tmp   # pytest's tmp_path would otherwise use /tmp
 uv sync --extra ast --extra dev
 ```
 
-`uv` also needs the link `/mnt/build/y2/wt/mcm-engine`, which O2 makes. Each shell command may start in a new shell, so begin each one with `cd <your worktree> && export UV_FROZEN=1 &&`.
+`uv` also needs the link `/mnt/build/y2/wt/mcm-engine`, which O2 makes. Each shell command may start in a new shell, so begin each one with `cd <your worktree> && export UV_FROZEN=1 TMPDIR=/mnt/build/y2/tmp &&`.
 
 For lanes S and L also `export Y2_PREFIX=/mnt/build/y2/wt/$ID-prefix`, so that workers do not overwrite each other's libraries.
 
 1. Read your task. Read each existing file it names before you change it.
-2. Search the knowledge base for the task's subject (`search` MCP tool).
+2. Search the knowledge base for the task's subject (`search` MCP tool of the `knowledge` server; load it with ToolSearch if it is not listed).
 3. Write the tests listed under **Red**, and only those. Run the **Test** command and see them fail as **Fails with** says.
 4. `git add` only the files you changed, then `git commit -m "red: $ID <what is tested>"`.
 5. Do **Green**. Run the **Test** command and see it pass.
@@ -85,6 +86,7 @@ For lanes S and L also `export Y2_PREFIX=/mnt/build/y2/wt/$ID-prefix`, so that w
 3. When it reports, run `uv run python tools/y2/tdd_check.py $ID`. Never accept the worker's word for test results. Before J1 and J2 exist, do the same checks by hand.
 4. In lanes S and L, build again from the merged branch, because the shared `$W/prefix` holds whatever was built last. Read the diff. Is each test real? Would it fail if the feature broke? Break the feature by hand once and see. Is each test named as already passing really a guard?
 5. Merge with `git merge --no-ff y2/$ID` into `y2_initial`, then run `uv run pytest -q tests/y2`. If it fails, undo the merge and return the task.
+   To return a task, tell the worker exactly what is wrong. The worker goes back to the starting commit on its own branch and makes both commits again, so there are still only two.
 6. Close the task and remove the worktree.
 7. Store anything surprising with `add_knowledge` (project `mogrix`), not in a file.
 
@@ -250,7 +252,7 @@ Every task has the same fields so that `tdd_check.py` can read them. `Who` is ha
 - Kind: check
 - Who: coordinator
 - Needs: none
-- Do: Commit `y2linux_reborn.md` and this file to `y2_initial`, so that worktrees contain them. Make `$W/{src,ours,wt,cache,prefix,logs,out,shots}`. Make the link `ln -s /home/edodd/projects/github/unxmaal/mcm-engine /mnt/build/y2/wt/mcm-engine`. Copy the unpacked release rootfs from `tmp/y2/rel/root` to `$W/rootfs`. Unpack the SDL2 and LBreakoutHD archives from `$W/cache` into `$W/src` (`SDL2-2.32.10`, `lbreakouthd-1.2.4`), make a test signing key with `openssl genpkey -algorithm ed25519 -out $W/test-key.pem`, and copy `tmp/y2/rb/facts.yaml` to `$W/facts.seed.yaml`. `mogrix/rule_index.py` is not in git, so `tests/test_rule_index.py` fails in every worktree: ask the owner to commit it. Clone `https://github.com/SchulzCode/Y2Linux.git` and `Y2Reborn.git` into `$W/src`, and check out `baseline-324` in both. Expected: Y2Linux `3447c914`, Y2Reborn `49c05d3b`. Record both commit ids in `docs/y2/evidence/O2.md`.
+- Do: Commit `y2linux_reborn.md` and this file to `y2_initial`, so that worktrees contain them. Make `$W/{src,ours,wt,cache,prefix,logs,out,shots,tmp}`. Make the link `ln -s /home/edodd/projects/github/unxmaal/mcm-engine /mnt/build/y2/wt/mcm-engine`. Copy the unpacked release rootfs from `tmp/y2/rel/root` to `$W/rootfs`. Unpack the SDL2 and LBreakoutHD archives from `$W/cache` into `$W/src` (`SDL2-2.32.10`, `lbreakouthd-1.2.4`), make a test signing key with `openssl genpkey -algorithm ed25519 -out $W/test-key.pem`, and copy `tmp/y2/rb/facts.yaml` to `$W/facts.seed.yaml`. `mogrix/rule_index.py` is not in git, so `tests/test_rule_index.py` fails in every worktree: ask the owner to commit it. Clone `https://github.com/SchulzCode/Y2Linux.git` and `Y2Reborn.git` into `$W/src`, and check out `baseline-324` in both. Expected: Y2Linux `3447c914`, Y2Reborn `49c05d3b`. Record both commit ids in `docs/y2/evidence/O2.md`.
 - Test: `git -C /mnt/build/y2/src/Y2Linux status --short && git -C /mnt/build/y2/src/Y2Reborn log -1 --format=%h`
 
 ### O3 Record the starting test results
@@ -290,7 +292,7 @@ Every task has the same fields so that `tdd_check.py` can read them. `Who` is ha
 - Files: `tools/y2/tdd_check.py`, `tests/y2/__init__.py`, `tests/y2/test_tdd_check.py`
 - Red: `test_parses_every_task`: `load_tasks(path)` returns a dict from ID to a `Task` with `id`, `title`, `kind`, `who`, `needs`, `files`, `red`, `fails_with`, `green`, `do` and `test`. Use a small sample with one task of each kind. `test_unknown_need_is_an_error`, `test_cycle_is_an_error`, `test_missing_field_is_an_error` (every task needs Kind, Who, Needs and Test; `code` also Files, Red, Fails with and Green; the others Do), `test_same_id_twice_is_an_error`: each raises `RunbookError` naming the task. `test_real_runbook_is_valid`: loads `y2linux_runbook.md`.
 - Fails with: `NotImplementedError` from the `load_tasks` stub
-- Green: Read only what follows the heading line that is exactly `# Part 3: Tasks`; this text also appears inside a task. Parse `### <ID> <title>` headings and `- Field:` lines. Return `Task` objects; `files` are the names in backticks and `needs` is a list, empty for `none`. Fields may continue on indented lines. A field ends at the next field, heading or blank line.
+- Green: Read only what follows the heading line that is exactly `# Part 3: Tasks`; this text also appears inside a task. Parse `### <ID> <title>` headings and `- Field:` lines. Return `Task` objects; `files` are the names in backticks `needs` is a list, empty for `none`, and `test` is the command without its backticks. An unknown Kind, Who or field name is an error. Fields may continue on indented lines. A field ends at the next field, heading or blank line.
 - Test: `uv run pytest -q tests/y2/test_tdd_check.py`
 
 ### J2 Check red and green commits
@@ -331,7 +333,7 @@ All tests call `transform_project` or the CLI on small trees in `tmp_path`. The 
 - Kind: check
 - Who: haiku
 - Needs: O2
-- Do: Add passing tests in `tests/test_source_transform.py` for text replacement, `remove_blocks`, `remove_lines`, one Rust AST replacement, `--dry-run` writing nothing, and `--check-only`. These protect existing users, so they pass from the start. One commit: `test: E1 ...`.
+- Do: Add passing tests in `tests/test_source_transform.py` for text replacement, `remove_blocks`, `remove_lines`, one Rust AST replacement, `--dry-run` writing nothing, and `--check-only`. The dry-run test must use one rule of every kind, including `ast_transforms`. Run `--dry-run` and `--check-only` through the command line (`click.testing.CliRunner`), so that the options themselves are tested. These protect existing users, so they pass from the start. One commit: `test: E1 ...`.
 - Test: `uv run pytest -q tests/test_source_transform.py`
 
 ### E2 AST failures stop the run
