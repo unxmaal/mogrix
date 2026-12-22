@@ -82,7 +82,7 @@ For lanes S and L also `export Y2_PREFIX=/mnt/build/y2/wt/$ID-prefix`, so that w
 ## 1.4 The coordinator's loop
 
 1. Pick tasks whose **Needs** are all closed. Run at most three workers at once, from different lanes, and never two whose **Files** overlap. Lanes **R** and **L** take one worker at a time, because their tasks edit the same files.
-2. Give each worker section 1.3, Part 2 and the full text of its task.
+2. Give each worker sections 1.2 and 1.3, Part 2, the introduction of its lane and the full text of its task.
 3. When it reports, run `uv run python tools/y2/tdd_check.py $ID`. Never accept the worker's word for test results. Before J1 and J2 exist, do the same checks by hand.
 4. In lanes S and L, build again from the merged branch, because the shared `$W/prefix` holds whatever was built last. Read the diff. Is each test real? Would it fail if the feature broke? Break the feature by hand once and see. Is each test named as already passing really a guard?
 5. Merge with `git merge --no-ff y2/$ID` into `y2_initial`, then run `uv run pytest -q tests/y2`. If it fails, undo the merge and return the task.
@@ -300,9 +300,9 @@ Every task has the same fields so that `tdd_check.py` can read them. `Who` is ha
 - Who: sonnet
 - Needs: J1
 - Files: `tools/y2/tdd_check.py`, `tests/y2/test_tdd_check_git.py`
-- Red: Each test builds a small git repository in `tmp_path`. `test_good_pair_passes`. Then one test for each refusal: not exactly two commits; first message not starting `red:`; red passes; red fails only by compile or import error; green fails; green edits a test file; a file outside **Files** changed; no tests ran; the worktree is dirty. Then `test_check_task_needs_one_commit` and `test_files_may_be_globs`.
+- Red: Each test builds a small git repository in `tmp_path`: `test_good_pair_passes`, `test_one_commit_is_refused`, `test_three_commits_are_refused`, `test_first_message_must_start_with_red`, `test_second_message_must_start_with_green`, `test_red_that_passes_is_refused`, `test_red_with_an_import_error_is_refused`, `test_red_with_a_compile_error_is_refused`, `test_red_with_no_tests_is_refused`, `test_green_that_fails_is_refused`, `test_green_that_skips_the_test_is_refused`, `test_green_that_runs_no_tests_is_refused`, `test_command_line_reports_ok_and_refused`, `test_green_that_edits_a_test_file_is_refused`, `test_file_outside_the_list_is_refused`, `test_dirty_worktree_is_refused`, `test_tests_passing_at_red_are_listed`, `test_check_task_needs_one_commit`, `test_owner_task_runs_only_its_test`, `test_files_may_be_globs`, `test_time_limit_is_enforced`.
 - Fails with: `NotImplementedError` from the `check` stub
-- Green: `check(repo, base, task)` looks at the commits since the branch left `base`. For kind `code` there must be two; it runs **Test** at each. For `check` there must be one, and Test must pass there. For `owner` it only runs Test. Run in a temporary worktree under `$W/wt`, with `UV_FROZEN=1`, after `uv sync --extra ast --extra dev` if the tree has a `uv.lock`, with `Y2_PREFIX` set to a new folder for each commit, so that red cannot use green's build, and with a time limit. Test files are those under a `tests/` folder or named `test_*.py` or `*_tests.rs`. Entries in **Files** may be glob patterns. Not a valid red: `error[E`, `could not compile`, `ImportError`, `ModuleNotFoundError`, `SyntaxError`, `errors during collection`, `no tests ran`, or no failed test in the output. Print the names of tests that already pass at red. Command line: `tdd_check.py ID`, exit 0 or 1 with the reason.
+- Green: `check(repo, base, task)` looks at the commits since the branch left `base`. For kind `code` there must be two; it runs **Test** at each. For `check` there must be one, and Test must pass there. For `owner` it only runs Test. Run in a temporary worktree under `$W/wt`, with `UV_FROZEN=1`, after `uv sync --extra ast --extra dev` if the tree has a `uv.lock`, with `Y2_PREFIX` set to a new folder for each commit, so that red cannot use green's build, and with a time limit. Test files are those under a `tests/` folder or named `test_*.py` or `*_tests.rs`. Entries in **Files** may be glob patterns. Not a valid red: `error[E`, `could not compile`, `ImportError`, `ModuleNotFoundError`, `SyntaxError`, `errors during collection`, `no tests ran`, or no failed test in the output. Every test that failed at red must be named as passed at green; exit code 0 alone is not enough. Print the names of tests that already pass at red. Command line: `tdd_check.py ID [--base BRANCH]`, exit 0 or 1 with the reason; the base defaults to `y2_initial`.
 - Test: `uv run pytest -q tests/y2/test_tdd_check_git.py`
 
 ### J3 Load tasks into `br`
@@ -436,7 +436,17 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Who: haiku
 - Needs: H2
 - Files: `targets/y2/apphost/src/bin/mogrix-testapp.rs`, `targets/y2/apphost/tests/testapp.rs`
-- Red: Run it with a real socket and memfd: `good_app_says_hello_and_draws`, `wheel_changes_the_colour`, `close_exits_0_and_saves_a_counter`. The other modes, one test each: `crash` ends by a signal; `freeze` ignores CLOSE; `badmsg` sends 7 bytes; `nohello` sends nothing; `fork` leaves a child running; `reuse` sends FRAME twice for one buffer, back to back; `early` sends FRAME before WELCOME; `badbuffer` sends FRAME 2; `badversion` sends HELLO 2. `freeze` also stops reading the socket.
+- Red: Run it with a real socket and memfd. Each mode is its first argument:
+  - `good`: `good_app_says_hello_and_draws`, `wheel_changes_the_colour`, `close_exits_0_and_saves_a_counter`.
+  - `crash`: `crash_ends_by_a_signal`.
+  - `freeze`: `freeze_ignores_close_and_stops_reading`.
+  - `badmsg`: `badmsg_sends_7_bytes`.
+  - `nohello`: `nohello_sends_nothing`.
+  - `fork`: `fork_leaves_a_child_running`.
+  - `reuse`: `reuse_sends_the_same_buffer_twice_back_to_back`.
+  - `early`: `early_sends_frame_before_welcome`.
+  - `badbuffer`: `badbuffer_sends_frame_2`.
+  - `badversion`: `badversion_sends_hello_2`.
 - Fails with: no HELLO arrives, because the stub exits at once
 - Green: Take the mode from its first argument. Save the counter in `$HOME/counter`.
 - Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test testapp`
@@ -476,7 +486,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Who: haiku
 - Needs: H1
 - Files: `targets/y2/apphost/src/manifest.rs`, `targets/y2/apphost/tests/manifest.rs`
-- Red: `good_manifest`, then a table test with one bad case for each rule in section 2.5: every field missing, wrong schema, bad id, reserved id, long name, control character, `..` in exec, absolute exec, wrong arch, wrong abi, `build` not matching the hash, over 8,128 bytes.
+- Red: `good_manifest_parses`, `each_missing_field_is_refused` (a loop that names the field), `unknown_field_is_refused`, `wrong_schema_is_refused`, `bad_id_is_refused` (empty, upper case, 33 characters, a slash, a leading dash), `reserved_id_is_refused` (`state`, `y2player`), `bad_name_is_refused` (empty, 33 characters, a control character), `bad_version_is_refused`, `bad_exec_is_refused` (absolute, `..`, empty), `wrong_arch_is_refused`, `wrong_abi_is_refused`, `build_must_match_the_hash`, `more_than_8128_bytes_is_refused`, `trailing_newlines_are_allowed`.
 - Fails with: `todo!()` in `Manifest::parse`
 - Green: `Manifest::parse(&[u8]) -> Result<Manifest, ManifestError>`. Ignore trailing newlines and refuse unknown fields.
 - Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test manifest`
@@ -496,7 +506,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Who: sonnet
 - Needs: H8
 - Files: `targets/y2/apphost/src/unpack.rs`, `targets/y2/apphost/tests/unpack.rs`
-- Red: `unpacks_files_and_modes` (755 if executable, otherwise 644). One refusal test each: `..`, absolute path, symlink, hard link, device, too many entries, too much data, `exec` missing or not executable.
+- Red: `unpacks_files_and_modes` (755 if executable, otherwise 644), `dotdot_is_refused`, `absolute_path_is_refused`, `symlink_is_refused`, `hard_link_is_refused`, `device_is_refused`, `too_many_entries_is_refused`, `too_much_data_is_refused` (with a header that states a false size), `missing_exec_is_refused`, `exec_without_execute_bit_is_refused`, `nothing_is_written_outside_the_target`.
 - Fails with: `todo!()` in the unpack function
 - Green: Check each entry before writing. Count bytes while unpacking; do not trust the header.
 - Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test unpack`
@@ -834,7 +844,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Who: sonnet
 - Needs: R7
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_input.rs`, `targets/y2/reborn/files/app_input_tests.rs`
-- Red: One test for each row of the table in section 2.4, plus `held_back_sends_no_key`, `any_open_dialog_sends_nothing`, `volume_goes_to_reborn`, `select_held_when_the_menu_opens_is_released`, `screen_off_sends_nothing`, `launch_press_does_not_reach_the_app`.
+- Red: `wheel_goes_to_the_app`, `select_goes_down_and_up`, `short_back_is_sent_on_release`, `held_back_closes_and_sends_no_key`, `held_power_opens_the_quick_menu`, `short_power_goes_to_reborn`, `media_buttons_control_the_music`, `volume_goes_to_reborn`, `any_open_dialog_sends_nothing`, `select_held_when_a_dialog_opens_is_released`, `screen_off_sends_nothing`, `launch_press_does_not_reach_the_app`.
 - Fails with: `todo!()` in `AppInput::route`
 - Green: A pure `AppInput::route(NormalizedInput, dialog_open, screen_off) -> Vec<Routed>`, with `ToApp`, `Music(Effect)`, `CloseApp` and `Reborn`.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_input`
