@@ -40,7 +40,7 @@ pub enum ManifestError {
     BadName,
     /// `version` does not match `[0-9A-Za-z.+-]{1,32}`.
     BadVersion,
-    /// `exec` is empty, absolute, or contains `..`.
+    /// `exec` is not a plain relative path.
     BadExec,
     /// `arch` is not the installer's own architecture.
     WrongArch,
