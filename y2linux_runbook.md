@@ -597,7 +597,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Kind: code
 - Who: sonnet
 - Needs: S3
-- Files: `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `tests/y2/sdlapp.c`, `tests/y2/test_sdl_keys.py`
+- Files: `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `tests/y2/sdlapp.c`, `tests/y2/test_sdl_keys.py`, `tests/y2/conftest.py`, `tests/y2/sdlrun.py`, `tests/y2/test_sdl_video.py`
 - Red: `test_wheel_clockwise_is_down_taps` (WHEEL 3 gives three down and up pairs), `test_wheel_back_is_up_taps`, `test_select_is_return`, `test_back_is_escape`.
 - Fails with: the program sees no key events
 - Green: Read the socket without blocking in `PumpEvents`.
