@@ -385,9 +385,9 @@ All tests call `transform_project` or the CLI on small trees in `tmp_path`. The 
 - Who: sonnet
 - Needs: E4
 - Files: `mogrix/source_transform.py`, `mogrix/ast_transforms.py`, `mogrix/text_transforms.py`, `tests/test_transform_atomic.py`
-- Red: `test_wrong_count_leaves_tree_unchanged`: compare a hash of every file before and after. `test_late_error_undoes_earlier_phases`. `test_deleted_file_is_restored`, `test_deleted_folder_is_restored`, `test_file_mode_and_symlinks_are_restored`. `test_missing_block_file_message_is_true`: `remove_blocks` on a missing file says `File not found`, not `pattern not found`. `test_success_still_writes`.
+- Red: `test_wrong_count_leaves_tree_unchanged`: compare a hash of every file before and after. `test_late_error_undoes_earlier_phases`. `test_deleted_file_is_restored`, `test_crash_in_a_phase_restores_the_tree` (naming a folder in `delete_files` raises an exception today, after earlier phases have written), `test_file_mode_and_symlinks_are_restored`. `test_missing_block_file_message_is_true`: `remove_blocks` on a missing file says `File not found`, not `pattern not found`. `test_success_still_writes`.
 - Fails with: the tree's hash changed after a failed run
-- Green: Add a small `Journal` to `mogrix/text_transforms.py`. `save(path)` keeps a file's bytes and mode before its first change; `created(path)` notes a new file or folder. `restore()` puts back the first and deletes the second. Pass it as an optional argument to every function that writes or deletes. If `stats.errors` is not empty after all phases, restore everything and skip postconditions.
+- Green: Add a small `Journal` to `mogrix/text_transforms.py`. `save(path)` keeps a file's bytes and mode before its first change; `created(path)` notes a new file or folder. `restore()` puts back the first and deletes the second. Pass it as an optional argument to every function that writes or deletes. If `stats.errors` is not empty after all phases, restore everything and skip postconditions. If a phase raises, restore everything and let the exception continue.
 - Test: `uv run pytest -q tests/test_transform_atomic.py tests/test_source_transform.py`
 
 ### E6 Rules can add files
