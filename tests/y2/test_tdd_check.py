@@ -2,7 +2,13 @@ from pathlib import Path
 
 import pytest
 
-from tools.y2.tdd_check import RunbookError, load_tasks
+from tools.y2.tdd_check import (
+    FAILED_TEST,
+    PASSED_TEST,
+    RunbookError,
+    _names,
+    load_tasks,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -137,3 +143,18 @@ def test_real_runbook_is_valid():
         "tests/y2/__init__.py",
         "tests/y2/test_tdd_check.py",
     ]
+
+
+def test_echoed_result_lines_are_counted_once_per_binary():
+    # A test that runs itself again prints the inner result when it fails.
+    output = """\
+     Running tests/a.rs (target/debug/deps/a-1)
+test again ... FAILED
+test twice ... ok
+---- again stdout ----
+test again ... FAILED
+     Running tests/b.rs (target/debug/deps/b-2)
+test twice ... ok
+"""
+    assert _names(FAILED_TEST, output) == ["again"]
+    assert _names(PASSED_TEST, output) == ["twice", "twice"]
