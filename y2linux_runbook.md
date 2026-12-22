@@ -478,7 +478,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Files: `targets/y2/apphost/src/sys.rs`, `targets/y2/apphost/src/session.rs`, `targets/y2/apphost/tests/session.rs`
 - Red: Using the test app: `hello_then_welcome_then_frames`, `release_follows_each_frame`, `no_hello_in_5_seconds_ends_it`, `bad_message_ends_it`, `reused_buffer_ends_it`, `frame_before_welcome_ends_it`, `buffer_2_ends_it`, `wrong_version_ends_it`, `crash_is_reported`, `poll_never_blocks` (under 5 ms with a frozen app).
 - Fails with: `todo!()` in `Session::poll`
-- Green: `Session::start(SpawnSpec, now)` and `Session::poll(now) -> Vec<Event>`, with events `Frame` and `Ended(Reason)`. After `Frame`, `frame() -> &[u8]` holds the newest pixels. `poll` reads every waiting message before it sends any RELEASE, so a reused buffer is always caught. Take the time as an argument so tests need no sleeps. Expose `fd() -> BorrowedFd<'_>` for the main loop, because Reborn forbids `unsafe`.
+- Green: The `reuse` app sends its two frames in separate calls, so the test must let both arrive before the first `poll` after WELCOME. `Session::start(SpawnSpec, now)` and `Session::poll(now) -> Vec<Event>`, with events `Frame` and `Ended(Reason)`. After `Frame`, `frame() -> &[u8]` holds the newest pixels. `poll` reads every waiting message before it sends any RELEASE, so a reused buffer is always caught. Take the time as an argument so tests need no sleeps. Expose `fd() -> BorrowedFd<'_>` for the main loop, because Reborn forbids `unsafe`.
 - Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test session`
 
 ### H6 Closing, freezing and idling
