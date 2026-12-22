@@ -55,6 +55,12 @@ LANGUAGE_MAP: dict[str, tuple[str, str]] = {
 }
 
 
+KNOWN_ACTIONS = frozenset({
+    "replace", "remove", "replace_body", "comment",
+    "insert_before", "remove_statement",
+})
+
+
 @dataclass
 class ASTTransformResult:
     """Result of applying AST transforms to a single file."""
@@ -184,17 +190,32 @@ class ASTTransformEngine:
         """
         results: list[ASTTransformResult] = []
 
-        for transform in transforms:
+        for position, transform in enumerate(transforms):
             target_file = transform.get("file", "")
             if not target_file:
+                label = f"ast_transforms[{position}]"
+                result = ASTTransformResult(file=label)
+                self._record_failure(
+                    stats, result, label, "Rule has no 'file' field",
+                    transform,
+                )
+                results.append(result)
                 continue
 
             fp = os.path.join(self.source_dir, target_file)
             if not os.path.isfile(fp):
-                result = ASTTransformResult(file=target_file, failed=1)
-                result.errors.append(f"File not found: {target_file}")
+                message = f"File not found: {target_file}"
+                result = ASTTransformResult(file=target_file)
+                # expected_count: 0 means "may be absent", so no error.
+                if transform.get("expected_count", -1) == 0:
+                    result.failed = 1
+                    result.errors.append(message)
+                    stats.ast_failed += 1
+                else:
+                    self._record_failure(
+                        stats, result, target_file, message, transform,
+                    )
                 results.append(result)
-                stats.ast_failed += 1
                 continue
 
             result = self._apply_single(
@@ -203,6 +224,29 @@ class ASTTransformEngine:
             results.append(result)
 
         return results
+
+    @staticmethod
+    def _record_failure(
+        stats: TransformStats,
+        result: ASTTransformResult,
+        label: str,
+        message: str,
+        transform: dict,
+    ) -> None:
+        """Record a rule that could not be applied; the CLI exits 2 for it."""
+        result.failed = 1
+        result.errors.append(message)
+        stats.ast_failed += 1
+        stats.errors.append(
+            PatchError(
+                context="ast_transform",
+                file=label,
+                pattern=(transform.get("query") or message)[:120],
+                expected=transform.get("expected_count", -1),
+                found=0,
+            )
+        )
+        log.warning("AST ERROR: %s (%s)", message, label)
 
     def _apply_single(
         self,
@@ -219,9 +263,9 @@ class ASTTransformEngine:
         try:
             source = open(filepath, "rb").read()
         except (IOError, OSError) as e:
-            result.failed = 1
-            result.errors.append(f"Read error: {e}")
-            stats.ast_failed += 1
+            self._record_failure(
+                stats, result, rel_path, f"Read error: {e}", transform,
+            )
             return result
 
         # Detect language
@@ -229,12 +273,12 @@ class ASTTransformEngine:
         ext = os.path.splitext(filepath)[1]
         language = self._get_language(ext, lang_override)
         if language is None:
-            result.failed = 1
-            result.errors.append(
+            self._record_failure(
+                stats, result, rel_path,
                 f"No tree-sitter grammar for {ext}"
-                + (f" (language={lang_override})" if lang_override else "")
+                + (f" (language={lang_override})" if lang_override else ""),
+                transform,
             )
-            stats.ast_failed += 1
             return result
 
         # Parse
@@ -264,11 +308,11 @@ class ASTTransformEngine:
             params = transform.get("params", {})
             resolved = _template_loader.resolve(template_name, lang_name, params)
             if resolved is None:
-                result.failed = 1
-                result.errors.append(
-                    f"Template '{template_name}' not found for language '{lang_name}'"
+                self._record_failure(
+                    stats, result, rel_path,
+                    f"Template '{template_name}' not found for language '{lang_name}'",
+                    transform,
                 )
-                stats.ast_failed += 1
                 return result
 
             query_text = resolved["query"]
@@ -282,17 +326,26 @@ class ASTTransformEngine:
                 transform = {**transform, "replacement": params["replacement_body"]}
 
         if not query_text:
-            result.failed = 1
-            result.errors.append("No query or template specified")
-            stats.ast_failed += 1
+            self._record_failure(
+                stats, result, rel_path,
+                "No query or template specified", transform,
+            )
+            return result
+
+        action = transform.get("action", "replace")
+        if action not in KNOWN_ACTIONS:
+            self._record_failure(
+                stats, result, rel_path,
+                f"Unknown action: {action}", transform,
+            )
             return result
 
         try:
             query = tree_sitter.Query(language, query_text)
         except Exception as e:
-            result.failed = 1
-            result.errors.append(f"Query parse error: {e}")
-            stats.ast_failed += 1
+            self._record_failure(
+                stats, result, rel_path, f"Query parse error: {e}", transform,
+            )
             return result
 
         cursor = tree_sitter.QueryCursor(query)
@@ -303,15 +356,19 @@ class ASTTransformEngine:
 
         if target_capture and target_capture in captures:
             nodes = captures[target_capture]
+        elif captures and target_capture:
+            # The query matched, but not under the named capture. Do not
+            # fall back to another one: that would edit the wrong nodes.
+            self._record_failure(
+                stats, result, rel_path,
+                f"Named capture @{target_capture} not found in query",
+                transform,
+            )
+            return result
         elif captures:
-            first_key = next(iter(captures))
-            nodes = captures[first_key]
-            if target_capture:
-                log.warning(
-                    "Capture @%s not found, using @%s",
-                    target_capture, first_key,
-                )
+            nodes = captures[next(iter(captures))]
         else:
+            # No matches at all is a count problem, handled below.
             nodes = []
 
         # Validate match count
