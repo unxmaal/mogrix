@@ -12,7 +12,7 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::{chown, lchown, symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -873,7 +873,10 @@ fn stop_after_each_step_of_remove() {
                 matches!(error, InstallError::Stopped(found) if found == *step),
                 "{what}: {error:?}"
             );
-            if exists(&test.app().join("current")) {
+            // It is off the list before any of its files go.
+            let unlisted = steps.iter().position(|s| *s == Step::Unlisted).unwrap();
+            assert_eq!(exists(&test.app().join("current")), at < unlisted, "{what}");
+            if at < unlisted {
                 test.runs(&two);
             }
 
@@ -888,6 +891,61 @@ fn stop_after_each_step_of_remove() {
             assert_eq!(names(&test.root()), [".lock", "state"], "{what}");
         }
     }
+}
+
+#[test]
+fn an_install_after_a_stopped_removal_starts_afresh() {
+    let test = Test::new();
+    let [one, two] = ["1.0", "2.0"].map(|v| test.release(v));
+    test.install(&one);
+    test.install(&two);
+    remove(&test.root(), ID, false, &mut |step| match step {
+        Step::Unlisted => Err(io::Error::other("stopped")),
+        _ => Ok(()),
+    })
+    .unwrap_err();
+    test.install(&two);
+    test.runs(&two);
+    test.has_only(&[&two]);
+}
+
+/// The steps cannot show a moment inside one, so another thread keeps looking
+/// while the app is updated and installed again. Each look is a single system
+/// call on a single name, so a look between two steps of the kernel's own
+/// cannot fail by chance.
+#[test]
+fn current_and_its_release_are_there_at_every_moment() {
+    let test = Test::new();
+    let [one, two] = ["1.0", "2.0"].map(|v| test.release(v));
+    test.install(&one);
+    test.install(&two);
+    let link = test.app().join("current");
+    let releases = [&one, &two].map(|r| test.app().join(&r.name));
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let mut looks = 0u64;
+            while !done.load(Ordering::Relaxed) {
+                if fs::read_link(&link).is_err() {
+                    return Err("current was gone");
+                }
+                if !releases.iter().all(|r| exists(r)) {
+                    return Err("a release was gone");
+                }
+                looks += 1;
+            }
+            Ok(looks)
+        });
+        for release in [&one, &two].into_iter().cycle().take(40) {
+            test.install(release);
+            if watcher.is_finished() {
+                break;
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+        let looks = watcher.join().unwrap().unwrap();
+        assert!(looks > 1000, "only {looks} looks");
+    });
 }
 
 #[test]

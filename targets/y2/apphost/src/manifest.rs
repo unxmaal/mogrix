@@ -102,7 +102,7 @@ impl Manifest {
         if !valid_id(id) {
             return Err(ManifestError::BadId);
         }
-        if id == "state" || id == "y2player" {
+        if reserved_id(id) {
             return Err(ManifestError::ReservedId);
         }
 
@@ -175,8 +175,13 @@ fn u64_of(
         .ok_or(ManifestError::WrongType(key))
 }
 
+/// Names that are taken below the root of all apps.
+pub(crate) fn reserved_id(s: &str) -> bool {
+    matches!(s, "state" | "y2player")
+}
+
 /// `[a-z0-9][a-z0-9-]{0,31}`
-fn valid_id(s: &str) -> bool {
+pub(crate) fn valid_id(s: &str) -> bool {
     let mut chars = s.chars();
     let first_ok = matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit());
     first_ok

@@ -7,6 +7,7 @@
 
 use crate::bundle::Bundle;
 use crate::fsys::{self, Lock};
+use crate::manifest::{reserved_id, valid_id};
 use crate::spawn::User;
 use crate::unpack::{measure, unpack, Limits, UnpackError};
 use std::ffi::OsString;
@@ -286,7 +287,7 @@ pub fn remove(
     with_state: bool,
     hook: &mut Hook,
 ) -> Result<(), InstallError> {
-    if !valid_id(id) {
+    if !valid_id(id) || reserved_id(id) {
         return Err(InstallError::BadId);
     }
     if !exists(root)? {
@@ -328,17 +329,6 @@ pub fn remove(
         passed(hook, Step::StateRemoved)?;
     }
     Ok(())
-}
-
-/// The id rule of `manifest.rs`: `[a-z0-9][a-z0-9-]{0,31}`, and not a name
-/// that is taken.
-fn valid_id(id: &str) -> bool {
-    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    id.len() <= 32
-        && id.bytes().next().is_some_and(plain)
-        && id.bytes().all(|b| plain(b) || b == b'-')
-        && id != STATES
-        && id != "y2player"
 }
 
 fn passed(hook: &mut Hook, step: Step) -> Result<(), InstallError> {
