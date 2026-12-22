@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import os
 import shlex
+import socket
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from mogrix.y2.hostsim import HostSim
 from mogrix.y2.recipe import prefix_dir
 
 SDLAPP_SOURCE = Path(__file__).with_name("sdlapp.c")
@@ -54,3 +56,45 @@ def sdlapp(sdl_prefix, tmp_path_factory):
 def sdl_env(sdl_prefix):
     """What a program needs to find our SDL2, to add to the environment."""
     return {"MOGRIX_APP_DIR": str(sdl_prefix)}
+
+
+@pytest.fixture
+def start(sdlapp, sdl_env, tmp_path):
+    """Start the test program in a mode, under HostSim."""
+    running = []
+
+    def start(mode, **arguments):
+        sim = HostSim([sdlapp, mode], tmp_path / "home", env=sdl_env, **arguments)
+        running.append(sim)
+        return sim
+
+    yield start
+    for sim in running:
+        sim.__exit__(None, None, None)
+
+
+# Without HostSim, for a test that is the player itself.
+
+
+@pytest.fixture
+def connection():
+    """The player's end and the app's end of the socket."""
+    host, app = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    with host, app:
+        yield host, app
+
+
+@pytest.fixture
+def memory():
+    """Make a memfd for the screen buffers, of the right size unless told."""
+    made = []
+
+    def make(size=2 * 480 * 360 * 4):
+        number = os.memfd_create("test-fb")
+        made.append(number)
+        os.ftruncate(number, size)
+        return number
+
+    yield make
+    for number in made:
+        os.close(number)

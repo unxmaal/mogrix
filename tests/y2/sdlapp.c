@@ -10,9 +10,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* The mark is this many pixels square. */
 #define MARK 40
+
+/* The longest a mode waits for something from the test, in ms. */
+#define PATIENCE 5000
 
 static void fail(const char *what)
 {
@@ -324,6 +328,87 @@ static void mode_hostgone(void)
     SDL_Quit();
 }
 
+static void print_key(const SDL_KeyboardEvent *key)
+{
+    printf("%s %s %d repeat %d window %u held %d\n",
+           key->type == SDL_KEYDOWN ? "keydown" : "keyup",
+           SDL_GetScancodeName(key->keysym.scancode), (int)key->keysym.sym,
+           (int)key->repeat, (unsigned)key->windowID,
+           (int)SDL_GetKeyboardState(NULL)[key->keysym.scancode]);
+}
+
+/* Print each keyboard event, and the text a game would read, until Escape
+   comes up or the time is over. */
+static void report_keys(void)
+{
+    Uint32 start = SDL_GetTicks();
+    SDL_Event event;
+
+    SDL_StartTextInput();
+    printf("ready\n");
+    while (SDL_GetTicks() - start < PATIENCE) {
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_TEXTINPUT) {
+                printf("textinput %s\n", event.text.text);
+            } else if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
+                print_key(&event.key);
+                if (event.type == SDL_KEYUP &&
+                    event.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
+                    return;
+                }
+            }
+        }
+        SDL_Delay(5);
+    }
+    printf("time is over\n");
+}
+
+static void mode_keys(void)
+{
+    SDL_Window *window;
+
+    start_video();
+    window = open_window(480, 360, 0);
+    printf("window %u\n", (unsigned)SDL_GetWindowID(window));
+    report_keys();
+    SDL_Quit();
+}
+
+static void mode_keys_without_window(void)
+{
+    start_video();
+    report_keys();
+    SDL_Quit();
+}
+
+/* Both buffers are filled, so the next frame makes the driver wait for a
+   RELEASE, and read what the host has sent meanwhile. The test makes the file
+   "go" in HOME once it has sent everything. */
+static void mode_keys_after_waiting(void)
+{
+    SDL_Window *window;
+    Uint32 start;
+    char go[1024];
+    int n;
+
+    start_video();
+    window = open_window(480, 360, 0);
+    printf("window %u\n", (unsigned)SDL_GetWindowID(window));
+    for (n = 0; n < 2; n++) {
+        fill_all(surface_of(window), 255, 0, 0);
+        present(window);
+    }
+    printf("full\n");
+    snprintf(go, sizeof(go), "%s/go", getenv("HOME"));
+    start = SDL_GetTicks();
+    while (access(go, F_OK) != 0 && SDL_GetTicks() - start < PATIENCE) {
+        SDL_Delay(5);
+    }
+    present(window);
+    report_keys();
+    SDL_Quit();
+}
+
 static const struct
 {
     const char *name;
@@ -340,6 +425,9 @@ static const struct
     { "stops", mode_stops },
     { "reinit", mode_reinit },
     { "hostgone", mode_hostgone },
+    { "keys", mode_keys },
+    { "keys-without-window", mode_keys_without_window },
+    { "keys-after-waiting", mode_keys_after_waiting },
 };
 
 int main(int argc, char **argv)
