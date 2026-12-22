@@ -2,11 +2,21 @@
 //! exit status is collected.
 
 use crate::surface::Surface;
-use std::ffi::OsString;
-use std::io;
-use std::os::fd::BorrowedFd;
+use crate::sys;
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::ExitStatus;
+use std::thread::{self, JoinHandle};
+
+/// The most of an app's output that is kept.
+const LOG_CAP: usize = 256 * 1024;
+/// The most that is still read once the app has ended: more than a pipe holds,
+/// and an end to the reading if another process goes on writing.
+const LAST_READ_CAP: usize = 1024 * 1024;
 
 /// The user and group an app runs as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,41 +46,224 @@ pub struct SpawnSpec {
 
 /// A started app. Dropping it kills its process group and collects its status.
 #[derive(Debug)]
-pub struct App {}
+pub struct App {
+    pid: libc::pid_t,
+    socket: OwnedFd,
+    surface: Surface,
+    status: Option<ExitStatus>,
+    log: Option<LogThread>,
+}
 
 impl App {
     /// The process id, which is also the process group id.
     pub fn pid(&self) -> u32 {
-        todo!()
+        self.pid.unsigned_abs()
     }
 
     /// The host's end of the app's socket.
     pub fn socket(&self) -> BorrowedFd<'_> {
-        todo!()
+        self.socket.as_fd()
     }
 
     /// The frame memory the app was given.
     pub fn surface(&self) -> &Surface {
-        todo!()
+        &self.surface
     }
 
     /// The exit status if the app has ended, without waiting.
+    ///
+    /// Once it has, the rest of its process group is killed and the log is
+    /// complete.
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        todo!()
+        if self.status.is_none() && sys::child_ended(self.pid, false)? {
+            self.collect()?;
+        }
+        Ok(self.status)
     }
 
-    /// Waits for the app to end.
+    /// Waits for the app to end, then does as `try_wait` does.
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
-        todo!()
+        if let Some(status) = self.status {
+            return Ok(status);
+        }
+        sys::child_ended(self.pid, true)?;
+        self.collect()
     }
 
-    /// Sends `SIGKILL` to the app's process group.
+    /// Sends `SIGKILL` to the app's process group. Does nothing once the exit
+    /// status has been collected.
     pub fn kill(&mut self) -> io::Result<()> {
-        todo!()
+        match self.status {
+            Some(_) => Ok(()),
+            None => sys::kill_child_group(self.pid),
+        }
+    }
+
+    /// For an app that has ended or is about to.
+    fn collect(&mut self) -> io::Result<ExitStatus> {
+        // While the app is not reaped, no other group can have its number.
+        self.kill()?;
+        let status = sys::reap(self.pid)?;
+        self.status = Some(status);
+        if let Some(log) = self.log.take() {
+            log.finish();
+        }
+        Ok(status)
     }
 }
 
+impl Drop for App {
+    fn drop(&mut self) {
+        // Nothing can be done with an error here. Waiting after a failed kill
+        // could block for ever.
+        if self.kill().is_ok() {
+            let _ = self.wait();
+        }
+    }
+}
+
+/// The thread that copies an app's output to its log.
+#[derive(Debug)]
+struct LogThread {
+    thread: JoinHandle<()>,
+    stop: PipeWriter,
+}
+
+impl LogThread {
+    fn start(output: PipeReader, log: File) -> io::Result<LogThread> {
+        let (stopped, stop) = io::pipe()?;
+        let thread = thread::Builder::new()
+            .name("app-log".to_owned())
+            .spawn(move || copy_output(output, &stopped, log))?;
+        Ok(LogThread { thread, stop })
+    }
+
+    /// Copies what is waiting and ends the thread, whoever else still has the
+    /// output open.
+    fn finish(mut self) {
+        // This fails only if the thread has ended and closed its end.
+        let _ = self.stop.write_all(&[0]);
+        // An error means it panicked, and there is nothing left to wait for.
+        let _ = self.thread.join();
+    }
+}
+
+/// Reads the output to its end, or until `stopped` can be read, and writes the
+/// first `LOG_CAP` bytes to the log. Reading never stops at the cap, so the app
+/// is never held up.
+fn copy_output(mut output: PipeReader, stopped: &PipeReader, mut log: File) {
+    let mut buffer = [0; 4096];
+    let mut room = LOG_CAP;
+    let mut stopping = false;
+    let mut last = LAST_READ_CAP;
+    while last > 0 {
+        let Ok([waiting, stop]) = sys::readable([output.as_fd(), stopped.as_fd()], !stopping)
+        else {
+            return;
+        };
+        stopping |= stop;
+        if !waiting {
+            if stopping {
+                return;
+            }
+            continue;
+        }
+        let length = match output.read(&mut buffer) {
+            Ok(0) | Err(_) => return,
+            Ok(length) => length,
+        };
+        if stopping {
+            last = last.saturating_sub(length);
+        }
+        let kept = length.min(room);
+        // A log that cannot be written, as on a full disk, is given up.
+        room = match buffer.get(..kept).map(|bytes| log.write_all(bytes)) {
+            Some(Ok(())) => room - kept,
+            _ => 0,
+        };
+    }
+}
+
+fn c_string(value: impl AsRef<OsStr>) -> io::Result<CString> {
+    CString::new(value.as_ref().as_bytes())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+}
+
+/// The whole environment of an app.
+fn environment(spec: &SpawnSpec) -> io::Result<Vec<CString>> {
+    let library_path = spec.app_dir.join("lib");
+    [
+        ("MOGRIX_HOST_FD", OsStr::new("3")),
+        ("MOGRIX_FB_FD", OsStr::new("4")),
+        ("MOGRIX_APP_DIR", spec.app_dir.as_os_str()),
+        ("HOME", spec.state_dir.as_os_str()),
+        ("PATH", OsStr::new("/usr/bin:/bin")),
+        ("LD_LIBRARY_PATH", library_path.as_os_str()),
+        ("SDL_VIDEODRIVER", OsStr::new("mogrix")),
+        ("SDL_RENDER_DRIVER", OsStr::new("software")),
+        ("SDL_AUDIODRIVER", OsStr::new("dummy")),
+    ]
+    .into_iter()
+    .map(|(name, value)| {
+        let mut entry = OsString::from(name);
+        entry.push("=");
+        entry.push(value);
+        c_string(entry)
+    })
+    .collect()
+}
+
+/// A new, empty file in place of whatever had the name: a link that an app left
+/// there must not be written through.
+fn new_log(path: &PathBuf) -> io::Result<File> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    OpenOptions::new().write(true).create_new(true).open(path)
+}
+
 /// Starts an app.
-pub fn spawn(_spec: SpawnSpec) -> io::Result<App> {
-    todo!()
+///
+/// The app is sent `SIGKILL` when the *thread* that called this exits, even if
+/// the process lives on, so call it from a thread that lasts as long as the app
+/// should.
+pub fn spawn(spec: SpawnSpec) -> io::Result<App> {
+    let program = c_string(&spec.program)?;
+    let mut args = vec![program.clone()];
+    for arg in &spec.args {
+        args.push(c_string(arg)?);
+    }
+    let env = environment(&spec)?;
+
+    let surface = Surface::new()?;
+    let (socket, app_socket) = sys::socket_pair()?;
+    let (output, app_output) = io::pipe()?;
+    let input = File::open("/dev/null")?;
+    let log = new_log(&spec.log)?;
+    let pid = sys::fork_exec(&sys::Exec {
+        program: &program,
+        args: &args,
+        env: &env,
+        files: [
+            input.as_fd(),
+            app_output.as_fd(),
+            app_output.as_fd(),
+            app_socket.as_fd(),
+            surface.fd(),
+        ],
+        user: spec.user.map(|user| (user.uid, user.gid)),
+        max_processes: spec.max_processes,
+    })?;
+
+    let mut app = App {
+        pid,
+        socket,
+        surface,
+        status: None,
+        log: None,
+    };
+    // On failure, dropping `app` kills and reaps it.
+    app.log = Some(LogThread::start(output, log)?);
+    Ok(app)
 }
