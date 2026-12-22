@@ -101,3 +101,16 @@ pub(crate) fn exchange(one: &Path, other: &Path) -> io::Result<()> {
         Err(io::Error::last_os_error())
     }
 }
+
+/// The user that apps run as, and that owns their state folders: user 990 when
+/// this process is root, as on the player, else this process's own user. The
+/// ids are read from the process, never from the environment.
+pub fn app_user() -> User {
+    // SAFETY: geteuid and getegid only read the process's own ids.
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    if uid == 0 {
+        User { uid: 990, gid: 990 }
+    } else {
+        User { uid, gid }
+    }
+}
