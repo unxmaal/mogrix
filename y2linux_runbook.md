@@ -525,10 +525,10 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Kind: code
 - Who: sonnet
 - Needs: H9
-- Files: `targets/y2/apphost/src/fsys.rs`, `targets/y2/apphost/src/install.rs`, `targets/y2/apphost/tests/install.rs`
+- Files: `targets/y2/apphost/src/fsys.rs`, `targets/y2/apphost/src/unpack.rs`, `targets/y2/apphost/src/install.rs`, `targets/y2/apphost/tests/install.rs`
 - Red: `fresh_install_layout`, `folders_are_0755_under_umask_077`, `state_folder_belongs_to_the_app_user`, `update_switches_current_and_keeps_one_old`, `same_build_again_is_fine`, `failed_update_keeps_the_old_one`, `leftover_tmp_is_cleaned`, `second_installer_waits_or_fails_cleanly`, `low_space_is_refused` (free space passed in as a function), `remove_keeps_state`, `remove_with_state`, `stop_after_each_step_leaves_a_working_app` (loop over an injected failure at every step).
 - Fails with: `todo!()` in the install function
-- Green: To check space, read the archive once to add up the file sizes; at least 96 MiB must remain after subtracting that total. Set modes explicitly, because Reborn runs with umask 077. Create `state/<id>`, mode 700, owned by the user passed in: 990 on the player, the current user in tests. One test passes another user's number and expects a permission error. Another, `state_folder_belongs_to_user_990_when_root`, runs as root in a user namespace, as `tests/spawn_root.rs` does. Follow section 2.6. Replace `current` by renaming a new symlink over it.
+- Green: To check space, read the archive once to add up the file sizes, with a measuring pass in `unpack.rs` that shares its checks; at least 96 MiB must remain after subtracting that total. Set modes explicitly, because Reborn runs with umask 077. Create `state/<id>`, mode 700, owned by the user passed in: 990 on the player, the current user in tests. One test passes another user's number and expects a permission error. Another, `state_folder_belongs_to_user_990_when_root`, runs as root in a user namespace, as `tests/spawn_root.rs` does. Follow section 2.6. Replace `current` by renaming a new symlink over it.
 - Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --features testkit --test install`
 
 ### H11 List installed apps
