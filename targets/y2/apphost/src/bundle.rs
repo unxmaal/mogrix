@@ -1,9 +1,9 @@
 //! Checking a `.run` file, and running `openssl` to do it.
 
 use crate::manifest::Manifest;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -45,8 +45,16 @@ pub enum BundleError {
 }
 
 /// A `.run` file that has passed every check.
+///
+/// The file is opened once, so what is done to its path afterwards has no
+/// effect. Its bytes are not copied: a process that may write the file can
+/// still change the payload in place after the check.
 #[derive(Debug)]
-pub struct Bundle {}
+pub struct Bundle {
+    file: File,
+    manifest: Manifest,
+    manifest_bytes: Vec<u8>,
+}
 
 impl Bundle {
     /// Checks the file at `path` against the public key at `key`.
@@ -55,22 +63,133 @@ impl Bundle {
     }
 
     /// `open` with another `openssl` program, for tests.
-    pub fn open_with(_path: &Path, _key: &Path, _openssl: &Path) -> Result<Bundle, BundleError> {
-        todo!()
+    ///
+    /// The checks are made in this order, and nothing in the file is parsed
+    /// before the signature has verified: length, signature, manifest, payload
+    /// size, payload hash. The stub is never looked at.
+    pub fn open_with(path: &Path, key: &Path, openssl: &Path) -> Result<Bundle, BundleError> {
+        let (file, len) = open_regular(path)?;
+        let payload_len = len
+            .checked_sub(HEADER_LEN as u64)
+            .ok_or(BundleError::TooShort)?;
+
+        let mut header = vec![0; HEADER_LEN];
+        file.read_exact_at(&mut header, 0)
+            .map_err(BundleError::Io)?;
+        let manifest_bytes = header.split_off(STUB_LEN + SIGNATURE_LEN);
+        let signature = header.split_off(STUB_LEN);
+        verify(openssl, key, &signature, &manifest_bytes)?;
+
+        let manifest = Manifest::parse(&manifest_bytes).map_err(BundleError::Manifest)?;
+        if manifest.payload_size != payload_len {
+            return Err(BundleError::WrongSize {
+                expected: manifest.payload_size,
+                actual: payload_len,
+            });
+        }
+
+        let bundle = Bundle {
+            file,
+            manifest,
+            manifest_bytes,
+        };
+        let hash = sha256(openssl, bundle.payload()).map_err(BundleError::Openssl)?;
+        if hash != bundle.manifest.payload_sha256 {
+            return Err(BundleError::WrongHash);
+        }
+        Ok(bundle)
     }
 
     pub fn manifest(&self) -> &Manifest {
-        todo!()
+        &self.manifest
     }
 
     /// The signed manifest bytes, padding included.
     pub fn manifest_bytes(&self) -> &[u8] {
-        todo!()
+        &self.manifest_bytes
     }
 
-    /// The payload, from its first byte.
-    pub fn payload(&self) -> impl Read + '_ {
-        io::empty()
+    /// The payload, from its first byte. Each reader keeps its own place.
+    ///
+    /// It gives no more than the signed size, and fails if the file has become
+    /// shorter. It does not hash the bytes again.
+    pub fn payload(&self) -> impl Read + Send + '_ {
+        Payload {
+            file: &self.file,
+            offset: HEADER_LEN as u64,
+            remaining: self.manifest.payload_size,
+        }
+    }
+}
+
+/// Reads by position, so that the file's own position is never used.
+struct Payload<'a> {
+    file: &'a File,
+    offset: u64,
+    remaining: u64,
+}
+
+impl Read for Payload<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let want = usize::try_from(self.remaining).map_or(out.len(), |left| left.min(out.len()));
+        if want == 0 {
+            return Ok(0);
+        }
+        let got = self.file.read_at(&mut out[..want], self.offset)?;
+        if got == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.offset += got as u64;
+        self.remaining -= got as u64;
+        Ok(got)
+    }
+}
+
+/// Opens a regular file, not through a link, and gives its length.
+fn open_regular(path: &Path) -> Result<(File, u64), BundleError> {
+    // O_NONBLOCK so that opening a pipe returns at once, to be refused below.
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP) => BundleError::NotRegular,
+            _ => BundleError::Io(e),
+        })?;
+    let metadata = file.metadata().map_err(BundleError::Io)?;
+    if !metadata.is_file() {
+        return Err(BundleError::NotRegular);
+    }
+    Ok((file, metadata.len()))
+}
+
+/// Has `openssl` check the signature of `message`.
+fn verify(openssl: &Path, key: &Path, signature: &[u8], message: &[u8]) -> Result<(), BundleError> {
+    // openssl's exit status does not tell a missing key from a bad signature.
+    File::open(key).map_err(BundleError::Key)?;
+    // Ed25519 needs the whole message in a file of known size.
+    let dir = PrivateDir::new().map_err(BundleError::Openssl)?;
+    let signature = dir
+        .write("signature", signature)
+        .map_err(BundleError::Openssl)?;
+    let message = dir
+        .write("message", message)
+        .map_err(BundleError::Openssl)?;
+    let status = openssl_command(openssl)
+        .args(["pkeyutl", "-verify", "-pubin", "-rawin", "-inkey"])
+        .arg(key)
+        .arg("-in")
+        .arg(message)
+        .arg("-sigfile")
+        .arg(signature)
+        .status()
+        .map_err(BundleError::Openssl)?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(_) => Err(BundleError::BadSignature),
+        None => Err(BundleError::Openssl(io::Error::other(format!(
+            "openssl pkeyutl: {status}"
+        )))),
     }
 }
 
@@ -134,7 +253,7 @@ impl PrivateDir {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.subsec_nanos());
             let path =
-                std::env::temp_dir().join(format!("mogrix-key-{}-{n}-{nanos}", std::process::id()));
+                std::env::temp_dir().join(format!("mogrix-run-{}-{n}-{nanos}", std::process::id()));
             match DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Ok(PrivateDir(path)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => taken = e,
