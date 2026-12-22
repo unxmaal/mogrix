@@ -275,6 +275,26 @@ def _sign(key: str, message: bytes) -> bytes:
     return signed
 
 
+@dataclass(frozen=True)
+class BundleForTest:
+    """What `bundle_for_test` made, for the tests that need it."""
+
+    run: Path  # the signed `.run` file
+    public_key: Path  # verifies `run`
+    private_key: Path  # signs `run`, and any other bundle a test makes
+    staged: Path  # the folder that `run` was made from
+    result: RunFile  # what make_run returned for `run`
+
+
+def bundle_for_test(tmp_path) -> BundleForTest:
+    """A small signed x86_64 app, with its keys, written under `tmp_path`.
+
+    For tests only. It makes its own Ed25519 key pair with openssl. It never
+    reads the owner's key, nor MOGRIX_Y2_KEY.
+    """
+    raise NotImplementedError("bundle_for_test is not written yet")
+
+
 def _write(entries: list[_Entry], fields, key: str, out: Path) -> RunFile:
     handle, temporary = tempfile.mkstemp(
         dir=out.parent, prefix=".mogrix-", suffix=".run.tmp"
