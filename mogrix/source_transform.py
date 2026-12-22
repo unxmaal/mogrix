@@ -300,6 +300,15 @@ def transform_project(
             )
         except RuntimeError as e:
             log.error("AST transforms unavailable: %s", e)
+            stats.errors.append(
+                PatchError(
+                    context=f"AST transforms unavailable: {e}",
+                    file=source_dir,
+                    pattern="",
+                    expected=0,
+                    found=0,
+                )
+            )
 
     # Phase 4: Text replacements
     if "text_replacements" in rules:
