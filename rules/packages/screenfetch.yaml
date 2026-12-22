@@ -2,3 +2,7 @@
 package: screenfetch
 
 build_after: none
+
+smoke_test:
+  - command: "/opt/mogrix/bin/screenfetch -V 2>&1"
+    expect: "screenFetch"

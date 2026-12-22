@@ -1,5 +1,9 @@
 package: ncdu
 
+smoke_test:
+  - command: "/opt/mogrix/bin/ncdu --version 2>&1"
+    expect: "ncdu"
+
 build_after:
   - ncurses
 

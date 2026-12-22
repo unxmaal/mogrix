@@ -3,6 +3,10 @@
 # IRIX fixes: remove systemd/alternatives integration, remove perl/po4a deps.
 package: man-db
 
+smoke_test:
+  - command: "/opt/mogrix/bin/man --version 2>&1"
+    expect: "man"
+
 build_after:
   - gdbm
   - gettext

@@ -6,6 +6,9 @@ package: pwgen
 
 build_after: none
 
+smoke_test:
+  - command: "/opt/mogrix/bin/pwgen 8 1 2>&1"
+
 rules:
   prep_commands:
     # pwgen's configure is hand-written, not autoconf. It doesn't honor LIBS.

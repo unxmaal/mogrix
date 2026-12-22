@@ -4,6 +4,9 @@
 # Deps: SDL2, SDL2_image
 package: decker
 
+smoke_test:
+  - command: "/opt/mogrix/bin/decker --help 2>&1"
+
 build_after:
   - SDL2
   - SDL2_image

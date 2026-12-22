@@ -1,6 +1,10 @@
 # joe - Joe's Own Editor
 package: joe
 
+smoke_test:
+  - command: "/opt/mogrix/bin/joe --help 2>&1 | head -1"
+    expect: "JOE"
+
 build_after:
   - ncurses
 

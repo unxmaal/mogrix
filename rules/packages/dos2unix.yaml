@@ -5,6 +5,10 @@ package: dos2unix
 
 build_after: none
 
+smoke_test:
+  - command: "/opt/mogrix/bin/dos2unix --version 2>&1"
+    expect: "dos2unix"
+
 rules:
   prep_commands:
     # Disable NLS (gettext) — cross-compile has no msgfmt

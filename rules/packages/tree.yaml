@@ -1,0 +1,5 @@
+package: tree
+
+smoke_test:
+  - command: "/opt/mogrix/bin/tree --version 2>&1"
+    expect: "tree"

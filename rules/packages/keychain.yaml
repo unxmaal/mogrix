@@ -2,3 +2,7 @@
 package: keychain
 
 build_after: none
+
+smoke_test:
+  - command: "/opt/mogrix/bin/keychain --version 2>&1"
+    expect: "keychain"

@@ -1,6 +1,11 @@
 package: rsync
 
 build_after: none
+
+smoke_test:
+  - command: "/opt/mogrix/bin/rsync --version 2>&1 | head -1"
+    expect: "rsync"
+
 rules:
   ac_cv_overrides:
     ac_cv_type_long_double_wider: 'no'

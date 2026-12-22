@@ -4,6 +4,10 @@ package: neofetch
 
 build_after: none
 
+smoke_test:
+  - command: "/opt/mogrix/bin/neofetch --version 2>&1"
+    expect: "Neofetch"
+
 rules:
   spec_replacements:
     - pattern: "%make_install"

@@ -11,6 +11,10 @@
 
 package: sqlite
 
+smoke_test:
+  - command: "/opt/mogrix/bin/sqlite3 :memory: 'SELECT 99'"
+    expect: "99"
+
 build_after:
   - zlib-ng
 

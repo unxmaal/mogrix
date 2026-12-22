@@ -1,5 +1,9 @@
 package: zsh
 
+smoke_test:
+  - command: "/opt/mogrix/bin/zsh -c 'echo zsh-ok'"
+    expect: "zsh-ok"
+
 build_after:
   - ncurses
 rules:

@@ -1,5 +1,9 @@
 package: bc
 
+smoke_test:
+  - command: "echo '6*7' | /opt/mogrix/bin/bc"
+    expect: "42"
+
 build_after:
   - flex
   - ncurses

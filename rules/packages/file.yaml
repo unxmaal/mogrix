@@ -1,5 +1,9 @@
 package: file
 
+smoke_test:
+  - command: "/opt/mogrix/bin/file /bin/sh 2>&1"
+    expect: "ELF"
+
 build_after:
   - bzip2
   - xz

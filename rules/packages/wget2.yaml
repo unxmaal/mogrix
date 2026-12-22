@@ -1,5 +1,9 @@
 package: wget2
 
+smoke_test:
+  - command: "/opt/mogrix/bin/wget2 --version 2>&1 | head -1"
+    expect: "wget2"
+
 build_after:
   - brotli
   - gettext

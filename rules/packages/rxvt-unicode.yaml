@@ -1,5 +1,9 @@
 package: rxvt-unicode
 
+smoke_test:
+  - command: "/opt/mogrix/bin/urxvt -help 2>&1 | head -1"
+    expect: "rxvt-unicode"
+
 build_after:
   - fontconfig
   - freetype

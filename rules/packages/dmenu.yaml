@@ -4,6 +4,10 @@ package: dmenu
 
 build_after: none
 
+smoke_test:
+  - command: "/opt/mogrix/bin/dmenu -v 2>&1"
+    expect: "dmenu"
+
 rules:
 
   prep_commands:

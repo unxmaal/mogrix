@@ -4,6 +4,10 @@ package: feh
 
 build_after: none
 
+smoke_test:
+  - command: "/opt/mogrix/bin/feh --version 2>&1"
+    expect: "feh"
+
 rules:
   inject_compat_functions:
     - mkdtemp

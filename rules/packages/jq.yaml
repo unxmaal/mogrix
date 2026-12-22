@@ -1,5 +1,9 @@
 package: jq
 
+smoke_test:
+  - command: "echo '{\"x\":42}' | /opt/mogrix/bin/jq .x"
+    expect: "42"
+
 build_after:
   - oniguruma
 rules:

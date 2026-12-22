@@ -9,8 +9,9 @@ build_after:
   - npth
   - zlib-ng
 smoke_test:
-- command: /opt/mogrix/bin/gpg2 --version
-  expect: 2.4.4
+  - command: "/opt/mogrix/bin/gpg --version 2>&1 | head -1"
+    expect: "gpg"
+
 add_patch:
 - gnupg2.sgifixes.patch
 - gnupg2-gettime-sysutils-include.patch

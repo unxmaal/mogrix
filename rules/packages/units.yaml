@@ -1,5 +1,9 @@
 package: units
 
+smoke_test:
+  - command: "/opt/mogrix/bin/units --version 2>&1"
+    expect: "units"
+
 build_after:
   - readline
 rules:

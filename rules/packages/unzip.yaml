@@ -1,6 +1,11 @@
 package: unzip
 
 build_after: none
+
+smoke_test:
+  - command: "/opt/mogrix/bin/unzip -v 2>&1"
+    expect: "UnZip"
+
 rules:
   drop_buildrequires: []
   spec_replacements:

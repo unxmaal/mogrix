@@ -21,13 +21,42 @@ rules:
     - "$MOGRIX_ROOT/tools/safepatch meson.build --old \"find_program('glib-compile-resources')\" --new \"find_program('glib-compile-resources', required: false)\" --no-backup --quiet"
 
   spec_replacements:
-    # Replace %meson + flags + %meson_build with raw meson commands
+    # Replace %meson + flags + %meson_build with raw meson commands.
+    # Meson cross-build needs a build-machine view of glib-2.0 so it can
+    # locate glib-genmarshal/glib-mkenums (host-runnable Python scripts at
+    # /opt/faketemp/glib-dev-bin/usr/bin/). Without --native-file pointing at
+    # a stub glib-2.0.pc, meson falls back to host pkg-config (which has no
+    # glib-2.0.pc) and the build dies with "Build-time dependency glib-2.0
+    # found: NO". Same pattern as atk.yaml / pango.yaml.
     - pattern: "%meson \\\n       -Dgtk_doc=true \\\n       -Dman=true \\\n       %{nil}\n\n%global _smp_mflags -j1\n%meson_build"
       replacement: |
-        export PATH=/home/edodd/projects/github/unxmaal/mogrix/cross/native-tools:$PATH
         MOGRIX_CROSS=/home/edodd/projects/github/unxmaal/mogrix/cross/meson-irix-cross.ini
+        mkdir -p _build_native_pkgconfig
+        cat > _build_native_pkgconfig/glib-2.0.pc << 'GLIBPC'
+        prefix=/opt/faketemp/glib-dev-bin/usr
+        bindir=${prefix}/bin
+        datadir=${prefix}/share
+        Name: GLib
+        Description: Build-machine GLib stub for cross-compile
+        Version: 2.80.0
+        Libs:
+        Cflags:
+        glib_genmarshal=${bindir}/glib-genmarshal
+        glib_mkenums=${bindir}/glib-mkenums
+        gobject_query=${bindir}/gobject-query
+        GLIBPC
+        cat > _build_native.ini << 'NATIVEOF'
+        [binaries]
+        pkgconfig = '/usr/bin/pkg-config'
+        ninja = '/usr/bin/ninja'
+
+        [built-in options]
+        pkg_config_path = ['_build_native_pkgconfig']
+        NATIVEOF
+        export PATH=/opt/faketemp/glib-dev-bin/usr/bin:$PATH
         /home/edodd/.local/bin/meson setup _build \
           --cross-file=$MOGRIX_CROSS \
+          --native-file=_build_native.ini \
           --prefix=%{_prefix} \
           --libdir=%{_libdir} \
           -Dintrospection=disabled \
@@ -39,7 +68,7 @@ rules:
           -Dgio_sniffing=false \
           -Dc_link_args="-L$COMPAT_DIR -lmogrix-compat" \
           --wrap-mode=nodownload
-        /home/edodd/.local/bin/meson compile -C _build
+        /usr/bin/ninja -C _build
 
     # Replace %meson_install
     - pattern: "%meson_install"

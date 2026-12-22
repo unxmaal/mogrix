@@ -3,6 +3,10 @@ package: lolcat
 
 build_after: none
 
+smoke_test:
+  - command: "echo rainbow | /opt/mogrix/bin/lolcat -f 2>&1"
+    expect: "rainbow"
+
 rules:
   prep_commands:
     # Remove unused #include <err.h> — IRIX doesn't have err.h

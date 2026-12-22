@@ -1,6 +1,10 @@
 # GraphicsMagick - image processing suite for IRIX
 package: GraphicsMagick
 
+smoke_test:
+  - command: "/opt/mogrix/bin/gm version 2>&1"
+    expect: "GraphicsMagick"
+
 build_after:
   - bzip2
   - freetype

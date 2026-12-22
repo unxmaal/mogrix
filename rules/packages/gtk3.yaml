@@ -72,10 +72,43 @@ rules:
     - pattern: "%build\nexport CFLAGS='-fno-strict-aliasing %optflags'\n%meson \\\n%if 0%{?with_broadway}\n        -Dbroadway_backend=true \\\n%endif\n        -Dbuiltin_immodules=wayland,waylandgtk \\\n        -Dcolord=yes \\\n%if 0%{?with_cloudproviders}\n        -Dcloudproviders=true \\\n%endif\n        -Dgtk_doc=true \\\n        -Dinstalled_tests=true \\\n        -Dman=true \\\n        -Dtracker3=true \\\n        -Dxinerama=yes \\\n%meson_build"
       replacement: |
         %build
-        export PATH=/home/edodd/projects/github/unxmaal/mogrix/cross/native-tools:$PATH
+        # Cross-build needs a build-machine view of glib-2.0 so meson can
+        # locate glib-genmarshal/glib-mkenums (host-runnable Python scripts
+        # at /opt/faketemp/glib-dev-bin/usr/bin/). Without --native-file
+        # pointing at a stub glib-2.0.pc, the build fails with "Build-time
+        # dependency glib-2.0 found: NO". Same pattern as atk.yaml /
+        # gdk-pixbuf2.yaml / pango.yaml.
         MOGRIX_CROSS=/home/edodd/projects/github/unxmaal/mogrix/cross/meson-irix-cross.ini
+        mkdir -p _build_native_pkgconfig
+        cat > _build_native_pkgconfig/glib-2.0.pc << 'GLIBPC'
+        prefix=/opt/faketemp/glib-dev-bin/usr
+        bindir=${prefix}/bin
+        datadir=${prefix}/share
+        Name: GLib
+        Description: Build-machine GLib stub for cross-compile
+        Version: 2.80.0
+        Libs:
+        Cflags:
+        glib_genmarshal=${bindir}/glib-genmarshal
+        glib_mkenums=${bindir}/glib-mkenums
+        gobject_query=${bindir}/gobject-query
+        GLIBPC
+        cat > _build_native.ini << 'NATIVEOF'
+        [binaries]
+        pkgconfig = '/usr/bin/pkg-config'
+        ninja = '/usr/bin/ninja'
+
+        [built-in options]
+        pkg_config_path = ['_build_native_pkgconfig']
+        NATIVEOF
+        export PATH=/opt/faketemp/glib-dev-bin/usr/bin:$PATH
+        # GLib 2.80 G_DEFINE_TYPE breaks on n32 (sizeof(gsize)=8 vs
+        # sizeof(gpointer)=4). Cap visible GLib version so the old macro
+        # path is used. See rules/methods/glib-n32-compat.md.
+        export CFLAGS="-fno-strict-aliasing -DGLIB_VERSION_MIN_REQUIRED=G_ENCODE_VERSION\\(2,78\\) -DGLIB_VERSION_MAX_ALLOWED=G_ENCODE_VERSION\\(2,78\\) %optflags"
         /home/edodd/.local/bin/meson setup _build \
           --cross-file=$MOGRIX_CROSS \
+          --native-file=_build_native.ini \
           --prefix=%{_prefix} \
           --libdir=%{_libdir} \
           -Dbroadway_backend=false \
@@ -94,7 +127,7 @@ rules:
           -Ddemos=false \
           -Dexamples=false \
           --wrap-mode=nodownload
-        /home/edodd/.local/bin/meson compile -C _build
+        /usr/bin/ninja -C _build
 
     # Replace %meson_install
     - pattern: "%meson_install"

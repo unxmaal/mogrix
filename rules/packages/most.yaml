@@ -1,6 +1,10 @@
 # most - pager program (uses slang)
 package: most
 
+smoke_test:
+  - command: "/opt/mogrix/bin/most --version 2>&1"
+    expect: "most"
+
 build_after:
   - slang
 

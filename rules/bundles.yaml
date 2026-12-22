@@ -32,6 +32,9 @@ bundles:
   # Shells & core CLI
   - bash
   - dash
+  - zsh
+  - mksh
+  - tcsh
   - coreutils
   - diffutils
   - findutils
@@ -44,21 +47,36 @@ bundles:
   - sed
   - tar
   - which
+  - time
+  - units
+  - dos2unix
+  - recode
 
   # Editors & pagers
   - nano
   - vim-enhanced-suite   # suite: vim-enhanced + vim-common + vim-filesystem
+  - joe
+  - vile
   - mc                   # Midnight Commander (file manager + editor)
+  - most
 
-  # Terminal multiplexers
+  # Terminal multiplexers & wrappers
   - tmux
   - screen
+  - dtach
+  - rlwrap
 
   # Network & transfer
   - curl
   - wget2
   - rsync
   - openssh
+  - lrzsz
+
+  # Security & encryption
+  - gnupg2
+  - keychain
+  - pwgen
 
   # Development tools
   - file
@@ -68,6 +86,15 @@ bundles:
   - tree
   - ripgrep
   - bc
+  - ctags
+  - sqlite
+  - stow
+  - diffstat
+  - xxd
+
+  # Archive & compression
+  - zip
+  - unzip
 
   # X11 terminals
   - st
@@ -81,12 +108,29 @@ bundles:
   - decker               # HyperCard-like authoring
   - dmenu                # launcher
   - worker               # file manager
+  - scrot                # screenshot tool
+  - xclip                # clipboard CLI
+  - GraphicsMagick       # image processing
 
   # Chat & social
   - weechat
   - irssi
   - bitlbee
   - alpine               # email client
+  - profanity            # XMPP chat client
+  - snownews             # RSS/Atom reader
+  - gmi100               # Gemini client
+
+  # System monitoring
+  - btop
+  # htop skipped — requires /proc (IRIX has none). Use btop instead.
+  - neofetch
+  - screenfetch
+  - ncdu
+
+  # Multimedia
+  - milkytracker
+  - mpg123               # MP3 player
 
   # Fun & toys
   - cowsay
@@ -97,9 +141,6 @@ bundles:
   - frotz                # Z-machine interpreter
   - lolcat
   - boxes
-
-  # Multimedia
-  - btop                 # system monitor
 
 # Suite bundles — multiple packages sharing libraries.
 # Each suite produces one .run with all included apps.
@@ -124,6 +165,17 @@ suites:
       - tree
       - man-db
       - groff
+      - time
+      - units
+      - dos2unix
+
+  mogrix-shells:
+    description: "Alternative shells"
+    packages:
+      - zsh
+      - mksh
+      - tcsh
+      - dash
 
   mogrix-net:
     description: "Network tools"
@@ -132,6 +184,9 @@ suites:
       - wget2
       - rsync
       - openssh
+      - lrzsz
+      - gnupg2
+      - keychain
 
   mogrix-dev:
     description: "Development tools"
@@ -142,13 +197,23 @@ suites:
       - file
       - groff
       - man-db
+      - ctags
+      - sqlite
+      - stow
+      - diffstat
+      - xxd
+      - zip
+      - unzip
 
   mogrix-editor:
-    description: "Text editors"
+    description: "Text editors and pagers"
     packages:
       - nano
       - vim-enhanced-suite
+      - joe
+      - vile
       - mc
+      - most
 
   mogrix-irc:
     description: "IRC and chat clients"
@@ -156,12 +221,16 @@ suites:
       - weechat
       - irssi
       - bitlbee
+      - profanity
 
   mogrix-smallweb:
     description: "Lightweight web browsers and tools"
     packages:
       - dillo
       - curl
+      - snownews
+      - gmi100
+      - alpine
 
   mogrix-x11-terms:
     description: "X11 terminal emulators"
@@ -169,6 +238,21 @@ suites:
       - st
       - rxvt-unicode
       - aterm
+
+  mogrix-x11-utils:
+    description: "X11 utilities"
+    packages:
+      - scrot
+      - xclip
+      - dmenu
+      - feh
+
+  mogrix-monitor:
+    description: "System monitoring tools"
+    packages:
+      - btop
+      - ncdu
+      - neofetch
 
   mogrix-fun:
     description: "Fun and novelty programs"

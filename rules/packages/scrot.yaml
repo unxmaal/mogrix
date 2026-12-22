@@ -4,6 +4,10 @@
 # With those available, libbsd is not needed.
 package: scrot
 
+smoke_test:
+  - command: "/opt/mogrix/bin/scrot --version 2>&1"
+    expect: "scrot"
+
 build_after:
   - imlib2
   - libX11

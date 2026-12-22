@@ -1,6 +1,11 @@
 package: zip
 
 build_after: none
+
+smoke_test:
+  - command: "/opt/mogrix/bin/zip --version 2>&1"
+    expect: "Zip"
+
 rules:
   drop_buildrequires: []
   drop_requires:

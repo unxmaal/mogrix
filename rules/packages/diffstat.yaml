@@ -1,3 +1,7 @@
 package: diffstat
 
 build_after: none
+
+smoke_test:
+  - command: "/opt/mogrix/bin/diffstat -V 2>&1"
+    expect: "diffstat"

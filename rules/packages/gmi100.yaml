@@ -1,5 +1,8 @@
 package: gmi100
 
+smoke_test:
+  - command: "/opt/mogrix/bin/gmi100 --version 2>&1"
+
 build_after:
   - openssl
 

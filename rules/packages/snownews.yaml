@@ -1,5 +1,8 @@
 package: snownews
 
+smoke_test:
+  - command: "/opt/mogrix/bin/snownews --version 2>&1"
+
 build_after:
   - libxml2
   - curl

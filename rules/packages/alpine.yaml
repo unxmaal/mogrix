@@ -1,6 +1,11 @@
 package: alpine
 
 build_after: none
+
+smoke_test:
+  - command: "/opt/mogrix/bin/alpine -version 2>&1"
+    expect: "alpine"
+
 rules:
   inject_compat_functions:
   - mkdtemp

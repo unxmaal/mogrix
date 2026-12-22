@@ -1,6 +1,11 @@
 package: recode
 
 build_after: none
+
+smoke_test:
+  - command: "/opt/mogrix/bin/recode --version 2>&1"
+    expect: "recode"
+
 rules:
   # Fix gnulib sigaction struct redefinition: tell gnulib IRIX has working sigaction
   ac_cv_overrides:

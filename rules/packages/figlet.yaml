@@ -3,6 +3,10 @@ package: figlet
 
 build_after: none
 
+smoke_test:
+  - command: "/opt/mogrix/bin/figlet test 2>&1 | head -1"
+    expect: "_"
+
 rules:
   prep_commands:
     # figlet.c uses alloca() without including alloca.h (glibc pulls it in via stdlib.h, IRIX doesn't)
