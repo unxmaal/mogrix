@@ -1,0 +1,268 @@
+use mogrix_apphost::manifest::{Manifest, ManifestError};
+use serde_json::{json, Value};
+
+const REQUIRED: [&str; 10] = [
+    "schema",
+    "id",
+    "name",
+    "version",
+    "build",
+    "abi",
+    "arch",
+    "exec",
+    "payload_size",
+    "payload_sha256",
+];
+
+fn sha() -> String {
+    format!("0a1b2c3d{}", "e".repeat(56))
+}
+
+fn good() -> Value {
+    json!({
+        "schema": 1,
+        "id": "lbreakouthd",
+        "name": "LBreakoutHD",
+        "version": "1.2.4",
+        "build": "0a1b2c3d",
+        "abi": 1,
+        "arch": "x86_64",
+        "exec": "bin/lbreakouthd",
+        "payload_size": 123,
+        "payload_sha256": sha(),
+    })
+}
+
+fn bytes(v: &Value) -> Vec<u8> {
+    serde_json::to_vec(v).unwrap()
+}
+
+fn refused(v: &Value) -> ManifestError {
+    Manifest::parse(&bytes(v)).expect_err("manifest should be refused")
+}
+
+fn with(key: &str, value: Value) -> Value {
+    let mut v = good();
+    v[key] = value;
+    v
+}
+
+#[test]
+fn good_manifest_parses() {
+    let m = Manifest::parse(&bytes(&good())).expect("good manifest should parse");
+    assert_eq!(m.schema, 1);
+    assert_eq!(m.id, "lbreakouthd");
+    assert_eq!(m.name, "LBreakoutHD");
+    assert_eq!(m.version, "1.2.4");
+    assert_eq!(m.build, "0a1b2c3d");
+    assert_eq!(m.abi, 1);
+    assert_eq!(m.arch, "x86_64");
+    assert_eq!(m.exec, "bin/lbreakouthd");
+    assert_eq!(m.payload_size, 123);
+    assert_eq!(m.payload_sha256, sha());
+}
+
+#[test]
+fn each_missing_field_is_refused() {
+    for field in REQUIRED {
+        let mut v = good();
+        v.as_object_mut().unwrap().remove(field);
+        assert_eq!(
+            refused(&v),
+            ManifestError::MissingField(field),
+            "removing {field}"
+        );
+    }
+}
+
+#[test]
+fn unknown_field_is_refused() {
+    let mut v = good();
+    v["extra"] = json!(1);
+    assert_eq!(
+        refused(&v),
+        ManifestError::UnknownField("extra".to_string())
+    );
+}
+
+#[test]
+fn wrong_schema_is_refused() {
+    assert_eq!(
+        refused(&with("schema", json!(2))),
+        ManifestError::WrongSchema(2)
+    );
+}
+
+#[test]
+fn bad_id_is_refused() {
+    // 32 characters is the longest accepted id.
+    let ok = Manifest::parse(&bytes(&with("id", json!("a".repeat(32)))));
+    assert!(ok.is_ok(), "32-character id should be accepted");
+
+    for id in ["", "LBreak", &"a".repeat(33), "lb/reakout", "-lbreak"] {
+        assert_eq!(
+            refused(&with("id", json!(id))),
+            ManifestError::BadId,
+            "id {id:?}"
+        );
+    }
+}
+
+#[test]
+fn reserved_id_is_refused() {
+    for id in ["state", "y2player"] {
+        assert_eq!(
+            refused(&with("id", json!(id))),
+            ManifestError::ReservedId,
+            "id {id:?}"
+        );
+    }
+}
+
+#[test]
+fn bad_name_is_refused() {
+    // Names count characters: 32 two-byte characters are 64 bytes and still accepted.
+    let accented = "é".repeat(32);
+    assert_eq!(accented.len(), 64);
+    let ok = Manifest::parse(&bytes(&with("name", json!(accented))));
+    assert!(ok.is_ok(), "32-character name should be accepted");
+
+    for name in ["", &"a".repeat(33), "ab\u{7}c", "ab\ncd"] {
+        assert_eq!(
+            refused(&with("name", json!(name))),
+            ManifestError::BadName,
+            "name {name:?}"
+        );
+    }
+}
+
+#[test]
+fn bad_version_is_refused() {
+    let ok = Manifest::parse(&bytes(&with("version", json!("1".repeat(32)))));
+    assert!(ok.is_ok(), "32-character version should be accepted");
+    let ok = Manifest::parse(&bytes(&with("version", json!("1.2.4+build-7"))));
+    assert!(ok.is_ok(), "1.2.4+build-7 should be accepted");
+
+    for version in ["", &"1".repeat(33), "1.2/3", "1 2"] {
+        assert_eq!(
+            refused(&with("version", json!(version))),
+            ManifestError::BadVersion,
+            "version {version:?}"
+        );
+    }
+}
+
+#[test]
+fn bad_exec_is_refused() {
+    for exec in ["", "/bin/lbreakouthd", "bin/../lbreakouthd", "../x"] {
+        assert_eq!(
+            refused(&with("exec", json!(exec))),
+            ManifestError::BadExec,
+            "exec {exec:?}"
+        );
+    }
+}
+
+#[test]
+fn wrong_arch_is_refused() {
+    assert_eq!(
+        refused(&with("arch", json!("armv7hf"))),
+        ManifestError::WrongArch
+    );
+}
+
+#[test]
+fn wrong_abi_is_refused() {
+    assert_eq!(refused(&with("abi", json!(2))), ManifestError::WrongAbi(2));
+}
+
+#[test]
+fn build_must_match_the_hash() {
+    assert_eq!(
+        refused(&with("build", json!("0a1b2c3e"))),
+        ManifestError::BuildMismatch
+    );
+}
+
+#[test]
+fn more_than_8128_bytes_is_refused() {
+    let base = bytes(&good());
+    assert!(base.len() < 8128);
+
+    let mut at_limit = base.clone();
+    at_limit.resize(8128, b'\n');
+    assert!(
+        Manifest::parse(&at_limit).is_ok(),
+        "8128 bytes should be accepted"
+    );
+
+    let mut over = base;
+    over.resize(8129, b'\n');
+    assert_eq!(
+        Manifest::parse(&over).unwrap_err(),
+        ManifestError::TooLarge,
+        "8129 bytes should be refused"
+    );
+}
+
+#[test]
+fn trailing_newlines_are_allowed() {
+    let mut b = bytes(&good());
+    b.extend_from_slice(b"\n\n\n");
+    assert!(Manifest::parse(&b).is_ok());
+}
+
+#[test]
+fn bad_sha256_is_refused() {
+    let hex_tail = "e".repeat(56);
+    let cases = [
+        // 63 and 65 characters.
+        (format!("0a1b2c3d{}", "e".repeat(55)), "0a1b2c3d"),
+        (format!("0a1b2c3d{}", "e".repeat(57)), "0a1b2c3d"),
+        // Upper case: the build matches, so only the hex check can refuse it.
+        (format!("0A1B2C3D{hex_tail}"), "0a1b2c3d"),
+        // A path: `build` becomes a folder name, so it must not escape.
+        (format!("../../..{}", "a".repeat(56)), "../../.."),
+    ];
+    for (sha, build) in cases {
+        let mut v = good();
+        v["payload_sha256"] = json!(sha);
+        v["build"] = json!(build);
+        assert_eq!(refused(&v), ManifestError::BadSha256, "sha {sha:?}");
+    }
+}
+
+#[test]
+fn wrong_type_is_refused() {
+    for field in REQUIRED {
+        let wrong = match field {
+            "schema" | "abi" | "payload_size" => json!("1"),
+            _ => json!(1),
+        };
+        assert_eq!(
+            refused(&with(field, wrong)),
+            ManifestError::WrongType(field),
+            "field {field}"
+        );
+    }
+}
+
+#[test]
+fn not_json_is_refused() {
+    let whole = bytes(&good());
+    assert_eq!(
+        Manifest::parse(b"").unwrap_err(),
+        ManifestError::NotJson,
+        "empty"
+    );
+    assert_eq!(
+        Manifest::parse(&whole[..whole.len() / 2]).unwrap_err(),
+        ManifestError::NotJson,
+        "cut short"
+    );
+    assert_eq!(
+        Manifest::parse(b"[1, 2]").unwrap_err(),
+        ManifestError::NotObject,
+        "an array is JSON but not an object"
+    );
+}
