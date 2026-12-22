@@ -10,3 +10,11 @@ serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.145"
 flate2 = { version = "=1.1.5", default-features = false, features = ["rust_backend"] }
 tar = "=0.4.44"
+
+[features]
+# Builds signed `.run` files for tests. Never on in the player's build.
+testkit = []
+
+[[test]]
+name = "bundle"
+required-features = ["testkit"]
