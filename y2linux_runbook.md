@@ -607,7 +607,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Kind: code
 - Who: sonnet
 - Needs: S4
-- Files: `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `tests/y2/sdlapp.c`, `tests/y2/test_sdl_relative.py`
+- Files: `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `tests/y2/sdlapp.c`, `tests/y2/test_sdl_relative.py`, `tests/y2/conftest.py`, `tests/y2/sdlrun.py`
 - Red: In relative mouse mode: `test_wheel_moves_the_mouse_sideways`, `test_pixels_per_click_from_MOGRIX_WHEEL_PIXELS` (default 16), `test_select_is_the_left_button`, `test_works_with_the_relative_warp_hint_on` (LBreakoutHD sets it), `test_changing_mode_while_select_is_down_releases_the_right_thing`.
 - Fails with: no mouse movement is reported
 - Green: Provide `SetRelativeMouseMode`. Do not provide `WarpMouse`: `ShouldUseRelativeModeWarp` in `src/events/SDL_mouse.c` then ignores the warp hint. Decide by `SDL_GetRelativeMouseMode()`.
@@ -617,7 +617,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Kind: code
 - Who: haiku
 - Needs: S5
-- Files: `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `tests/y2/sdlapp.c`, `tests/y2/test_sdl_lifecycle.py`
+- Files: `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `tests/y2/sdlapp.c`, `tests/y2/test_sdl_lifecycle.py`, `tests/y2/conftest.py`, `tests/y2/sdlrun.py`
 - Red: `test_close_is_a_quit_event`, `test_no_frames_while_hidden` (with a program that redraws all the time), `test_hidden_and_shown_window_events`, `test_fullscreen_window_stays_480x360_when_hidden` (it first waits for the HIDDEN event), `test_last_frame_is_sent_when_shown_again`, `test_host_disappearing_is_a_quit_event`, `test_host_disappearing_while_drawing_does_not_kill_the_program` (it must fail when `MSG_NOSIGNAL` is taken out: the program sends a frame before it has noticed the end of file).
 - Fails with: no quit event arrives
 - Green: VISIBLE 0 and 1 deliver `SDL_WINDOWEVENT_HIDDEN` and `SDL_WINDOWEVENT_SHOWN` with `SDL_PushEvent`. Do not use `SDL_SendWindowEvent`: it leaves fullscreen and changes the window's size. SDL's renderer goes on drawing while hidden on Linux, so the backend must drop those frames and keep the last. Handle CLOSE, VISIBLE and end of file on the socket.
