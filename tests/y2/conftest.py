@@ -63,8 +63,9 @@ def start(sdlapp, sdl_env, tmp_path):
     """Start the test program in a mode, under HostSim."""
     running = []
 
-    def start(mode, **arguments):
-        sim = HostSim([sdlapp, mode], tmp_path / "home", env=sdl_env, **arguments)
+    def start(mode, env=None, **arguments):
+        env = sdl_env | (env or {})
+        sim = HostSim([sdlapp, mode], tmp_path / "home", env=env, **arguments)
         running.append(sim)
         return sim
 
