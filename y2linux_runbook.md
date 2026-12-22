@@ -224,7 +224,7 @@ While the Quick Menu or any other Reborn dialog, alert or pairing question is op
 ```
 
 - `id`: `[a-z0-9][a-z0-9-]{0,31}`, but not `state` or `y2player`. `name`: 1 to 32 characters, no control characters. `version`: `[0-9A-Za-z.+-]{1,32}`.
-- `build` is the first 8 characters of `payload_sha256`. `exec` is relative, without `..`.
+- `payload_sha256` is exactly 64 lower-case hex digits. `build` is its first 8 characters. `exec` is relative, without `..`.
 - `arch` is `armv7hf` on the player and `x86_64` in host tests. It must match the installer's own.
 - The payload holds only regular files and folders: no links or devices, no absolute paths or `..`, at most 10,000 entries and 256 MiB unpacked.
 - The stub contains: `command -v mogrix-app >/dev/null || { echo "This player needs the mogrix app host." >&2; exit 1; }`, then `exec mogrix-app install "$0"`.
@@ -496,7 +496,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Who: haiku
 - Needs: H1
 - Files: `targets/y2/apphost/src/manifest.rs`, `targets/y2/apphost/tests/manifest.rs`
-- Red: `good_manifest_parses`, `each_missing_field_is_refused` (a loop that names the field), `unknown_field_is_refused`, `wrong_schema_is_refused`, `bad_id_is_refused` (empty, upper case, 33 characters, a slash, a leading dash), `reserved_id_is_refused` (`state`, `y2player`), `bad_name_is_refused` (empty, 33 characters, a control character), `bad_version_is_refused`, `bad_exec_is_refused` (absolute, `..`, empty), `wrong_arch_is_refused`, `wrong_abi_is_refused`, `build_must_match_the_hash`, `more_than_8128_bytes_is_refused`, `trailing_newlines_are_allowed`.
+- Red: `good_manifest_parses`, `each_missing_field_is_refused` (a loop that names the field), `unknown_field_is_refused`, `wrong_schema_is_refused`, `bad_id_is_refused` (empty, upper case, 33 characters, a slash, a leading dash), `reserved_id_is_refused` (`state`, `y2player`), `bad_name_is_refused` (empty, 33 characters, a control character), `bad_version_is_refused`, `bad_exec_is_refused` (absolute, `..`, empty), `wrong_arch_is_refused`, `wrong_abi_is_refused`, `build_must_match_the_hash`, `bad_sha256_is_refused` (63 and 65 characters, upper case, and `../../..` plus 56 more characters with a matching `build`, because `build` becomes a folder name), `wrong_type_is_refused` (a loop over every field), `not_json_is_refused` (empty, cut short, an array), `more_than_8128_bytes_is_refused`, `trailing_newlines_are_allowed`.
 - Fails with: `todo!()` in `Manifest::parse`
 - Green: `Manifest::parse(&[u8]) -> Result<Manifest, ManifestError>`. Ignore trailing newlines and refuse unknown fields.
 - Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test manifest`
