@@ -1,7 +1,7 @@
 # Runbook: LBreakoutHD on the Y2, hosted by Reborn
 
 **Implements:** `y2linux_reborn.md`. If the two disagree, stop and ask the coordinator.
-**Status:** 2026-12-22. J1, J2, E1, E2 and H1 are done on branch `y2/trial-base`. Start from that branch, once the owner agrees to merge it.
+**Status:** 2026-12-22. J1, J2, E1, E2, H1 and O2 are done and merged into `y2_initial`. The owner approved the rest of lanes J, E and H, with local commits and the exception in section 1.4. `br` is not used for now, so J3 is skipped and progress is in `tmp/y2/status.tsv`. The owner wants testing done in an emulator wherever that can replace waiting for the player.
 
 Part 1 is for everyone. Part 2 is the contract that all code must match. Part 3 is the task list. Workers read Parts 1 and 2 and their own task, nothing else.
 
@@ -403,7 +403,7 @@ All tests call `transform_project` or the CLI on small trees in `tmp_path`. The 
 ### E7 Same input, same output, with a report
 - Kind: code
 - Who: haiku
-- Needs: E6, B1
+- Needs: E6
 - Files: `mogrix/source_transform.py`, `mogrix/ast_transforms.py`, `mogrix/text_transforms.py`, `mogrix/cli.py`, `tests/test_transform_report.py`
 - Red: `test_two_clean_runs_give_identical_trees`, `test_report_lists_each_rule_and_match_count`.
 - Fails with: `No such option: --report`, exit code 2 where 0 is expected
@@ -632,7 +632,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 ### B1 Recipes and the build command
 - Kind: code
 - Who: sonnet
-- Needs: J1
+- Needs: J1, E7
 - Files: `mogrix/y2/__init__.py`, `mogrix/y2/cli.py`, `mogrix/y2/cmd_build.py`, `mogrix/y2/recipe.py`, `mogrix/y2/build.py`, `mogrix/y2/toolchain.py`, `mogrix/cli.py`, `tests/y2/test_recipe.py`, `tests/y2/test_build.py`
 - Red: `test_good_recipe`, `test_each_missing_field_is_named`, `test_wrong_sha256_stops_before_unpacking`, `test_archive_cannot_write_outside`, `test_transform_is_applied`, `test_steps_run_in_order_with_target_environment`, `test_prefix_comes_before_system_libraries`, `test_failed_step_shows_the_log_path`, `test_failed_transform_stops_the_build`, `test_unchanged_recipe_is_not_rebuilt`, `test_change_in_recipe_transform_files_or_a_needed_recipe_rebuilds`, `test_new_cmd_file_becomes_a_command`. Use a tiny local archive as the source.
 - Fails with: `NotImplementedError` from the recipe and build stubs
