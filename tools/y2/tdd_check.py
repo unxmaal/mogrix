@@ -137,6 +137,29 @@ def _find_cycle(graph: dict[str, list[str]]) -> str | None:
     return None
 
 
+class CheckError(Exception):
+    """A task's commits are refused. The message gives the reason."""
+
+
+WORK = Path("/mnt/build/y2")
+
+
+def check(
+    repo: Path | str,
+    base: str,
+    task: Task,
+    *,
+    work: Path | str | None = None,
+    timeout: float = 1800,
+) -> list[str]:
+    raise NotImplementedError
+
+
+def main(argv: list[str] | None = None) -> int:
+    check(Path.cwd(), "y2_initial", None)
+    return 0
+
+
 def load_tasks(path: Path | str) -> dict[str, Task]:
     text = Path(path).read_text()
     tasks: dict[str, Task] = {}
