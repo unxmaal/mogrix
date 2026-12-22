@@ -27,6 +27,10 @@ pub struct SharedMemory {
     len: usize,
 }
 
+// SAFETY: the mapping and the descriptor are owned by this value alone, and
+// neither is tied to the thread that made it.
+unsafe impl Send for SharedMemory {}
+
 impl SharedMemory {
     /// Makes `len` zero bytes and seals the memfd so its size cannot change.
     pub fn new(len: usize) -> io::Result<SharedMemory> {
