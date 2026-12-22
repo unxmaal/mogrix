@@ -626,7 +626,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 ### S7 Play in a browser
 - Kind: code
 - Who: sonnet
-- Needs: S6
+- Needs: S1
 - Files: `mogrix/y2/play.py`, `mogrix/y2/cmd_play.py`, `tests/y2/test_play.py`
 - Red: `test_page_loads`, `test_stream_sends_png_frames`, `test_posted_wheel_and_keys_reach_the_app`, `test_listens_on_localhost_by_default`, `test_stops_the_app_on_exit`.
 - Fails with: `NotImplementedError` from the server stub
@@ -708,7 +708,7 @@ One worker at a time. All tests run the game in the pretend player. Pictures go 
 ### L1 Its three SDL libraries
 - Kind: check
 - Who: haiku
-- Needs: S6, B1
+- Needs: S2, B1
 - Do: Write recipes for the three libraries below, from the `libsdl-org` release archives. Name them `sdl2_image`, `sdl2_ttf` and `sdl2_mixer`, each with `needs: [sdl2]` and `licenses: [LICENSE.txt]`; `sdl2_ttf` also lists `external/freetype/LICENSE.TXT` and FreeType's own `docs/FTL.TXT`. The URLs are `https://github.com/libsdl-org/<SDL_image|SDL_ttf|SDL_mixer>/releases/download/release-<version>/<SDL2_image|SDL2_ttf|SDL2_mixer>-<version>.tar.gz`. Build for `host`.
   - SDL2_image 2.8.12, SHA-256 `393f5efb50536ec13ca4f4affb69cc9966d3c3f969e6c5e701faddf9f9785381`. Keep `SDL2IMAGE_BACKEND_STB` and `SDL2IMAGE_PNG` on. Turn off `SDL2IMAGE_SAMPLES` and the AVIF, JXL, TIF and WEBP options.
   - SDL2_ttf 2.24.0, SHA-256 `0b2bf1e7b6568adbdbc9bb924643f79d9dedafe061fa1ed687d1d9ac4e453bfd`. `SDL2TTF_VENDORED=ON`, `SDL2TTF_HARFBUZZ=OFF`, `SDL2TTF_SAMPLES=OFF`.
