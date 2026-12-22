@@ -1,5 +1,9 @@
 package: rlwrap
 
+smoke_test:
+  - command: "/opt/mogrix/bin/rlwrap --version 2>&1"
+    expect: "rlwrap"
+
 build_after:
   - ncurses
   - readline

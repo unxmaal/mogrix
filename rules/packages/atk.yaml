@@ -16,3 +16,11 @@ rules:
     add:
       - -Dintrospection=false
       - -Ddocs=false
+  spec_replacements:
+    # Meson cross-build needs a build-machine native pkg-config view of
+    # glib-2.0 so it can locate glib-genmarshal/glib-mkenums (host-runnable
+    # Python scripts at /opt/faketemp/glib-dev-bin/usr/bin/). Without this,
+    # meson falls back to host pkg-config which has no glib-2.0.pc and the
+    # 'glib-genmarshal' Program lookup fails. Same pattern as pango.yaml.
+    - pattern: "MOGRIX_CROSS=/home/edodd/projects/github/unxmaal/mogrix/cross/meson-irix-cross.ini\n/home/edodd/.local/bin/meson setup _build \\\n  --cross-file=$MOGRIX_CROSS \\\n  --prefix=%{_prefix} \\\n  --libdir=%{_libdir} \\\n  -Dintrospection=false \\\n  -Ddocs=false \\\n  --wrap-mode=nodownload\n\n/home/edodd/.local/bin/meson compile -C _build"
+      replacement: "MOGRIX_CROSS=/home/edodd/projects/github/unxmaal/mogrix/cross/meson-irix-cross.ini\n# Build-machine native file: stub glib-2.0.pc + host pkg-config + ninja\nmkdir -p _build_native_pkgconfig\ncat > _build_native_pkgconfig/glib-2.0.pc << 'GLIBPC'\nprefix=/opt/faketemp/glib-dev-bin/usr\nbindir=${prefix}/bin\ndatadir=${prefix}/share\nName: GLib\nDescription: Build-machine GLib stub for cross-compile\nVersion: 2.80.0\nLibs:\nCflags:\nglib_genmarshal=${bindir}/glib-genmarshal\nglib_mkenums=${bindir}/glib-mkenums\ngobject_query=${bindir}/gobject-query\nGLIBPC\ncat > _build_native.ini << 'NATIVEOF'\n[binaries]\npkgconfig = '/usr/bin/pkg-config'\nninja = '/usr/bin/ninja'\n\n[built-in options]\npkg_config_path = ['_build_native_pkgconfig']\nNATIVEOF\nexport PATH=/opt/faketemp/glib-dev-bin/usr/bin:$PATH\n/home/edodd/.local/bin/meson setup _build \\\n  --cross-file=$MOGRIX_CROSS \\\n  --native-file=_build_native.ini \\\n  --prefix=%{_prefix} \\\n  --libdir=%{_libdir} \\\n  -Dintrospection=false \\\n  -Ddocs=false \\\n  --wrap-mode=nodownload\n/usr/bin/ninja -C _build"

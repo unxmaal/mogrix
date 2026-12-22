@@ -2,6 +2,15 @@
 # Makefile-based build — needs explicit CC and LDFLAGS override
 package: boxes
 
+smoke_test:
+  - command: "echo hello | /opt/mogrix/bin/boxes 2>&1"
+    expect: "hello"
+
+build_after:
+  - libunistring
+  - ncurses
+  - pcre2
+
 rules:
   drop_subpackages:
     - vim

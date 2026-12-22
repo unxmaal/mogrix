@@ -1,4 +1,11 @@
 package: time
+
+build_after: none
+
+smoke_test:
+  - command: "/opt/mogrix/bin/time echo ok 2>&1"
+    expect: "ok"
+
 rules:
   inject_compat_functions:
   - timegm

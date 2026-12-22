@@ -1,0 +1,5 @@
+package: xxd
+
+smoke_test:
+  - command: "echo hello | /opt/mogrix/bin/xxd | /opt/mogrix/bin/xxd -r"
+    expect: "hello"

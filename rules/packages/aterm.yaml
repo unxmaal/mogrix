@@ -1,4 +1,14 @@
 package: aterm
+
+smoke_test:
+  - command: "/opt/mogrix/bin/aterm --help 2>&1 | head -1"
+    expect: "aterm"
+
+build_after:
+  - libICE
+  - libSM
+  - libX11
+  - libXext
 rules:
   # IRIX has no /bin/bash — aterm hardcodes DEFAULT_SHELL in rxvt.h
   prep_commands:

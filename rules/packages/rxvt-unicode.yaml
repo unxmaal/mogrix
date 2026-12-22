@@ -1,4 +1,15 @@
 package: rxvt-unicode
+
+smoke_test:
+  - command: "/opt/mogrix/bin/urxvt -help 2>&1 | head -1"
+    expect: "rxvt-unicode"
+
+build_after:
+  - fontconfig
+  - freetype
+  - libX11
+  - libXft
+  - libXrender
 rules:
   export_vars:
     LLVM_PROJECT: /home/edodd/projects/github/unxmaal/mogrix/tmp/llvm-build/llvm-project-22.1.2.src

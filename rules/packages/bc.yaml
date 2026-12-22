@@ -1,4 +1,13 @@
 package: bc
+
+smoke_test:
+  - command: "echo '6*7' | /opt/mogrix/bin/bc"
+    expect: "42"
+
+build_after:
+  - flex
+  - ncurses
+  - readline
 rules:
   spec_replacements:
   - pattern: rm -f $RPM_BUILD_ROOT/%{_infodir}/dir

@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# IRIX linker wrapper — LLD 18 with IRIX patches
+# IRIX linker wrapper — LLD 22 with IRIX patches
 #
 # ============================================================================
 # WARNING: DO NOT CHANGE LINKER SELECTION WITHOUT TESTING ON IRIX!
@@ -34,8 +34,8 @@
 
 # Configurable paths - set by mogrix setup-cross or environment
 SYSROOT="${IRIX_SYSROOT:-/opt/irix-sysroot}"
-STAGING="${SGUG_STAGING:-/opt/sgug-staging/usr/sgug}"
-LLD="${IRIX_LLD:-/home/edodd/projects/github/unxmaal/mogrix/tools/bin/ld.lld-irix-18}"
+STAGING="${MOGRIX_STAGING:?MOGRIX_STAGING must be set — run builds via mogrix CLI or set it to staging/opt/mogrix}"
+LLD="${IRIX_LLD:-/home/edodd/projects/github/unxmaal/mogrix/tools/bin/ld.lld-irix-22}"
 
 # Filter out flags that don't apply to clang/lld and detect -shared
 is_shared=0

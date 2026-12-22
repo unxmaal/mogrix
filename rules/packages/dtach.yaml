@@ -1,1 +1,7 @@
 package: dtach
+
+build_after: none
+
+smoke_test:
+  - command: "/opt/mogrix/bin/dtach --help 2>&1"
+    expect: "dtach"

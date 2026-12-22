@@ -2,6 +2,13 @@
 # Uses X11 from IRIX native sysroot (like aterm)
 package: xclip
 
+smoke_test:
+  - command: "/opt/mogrix/bin/xclip -version 2>&1"
+    expect: "xclip"
+
+build_after:
+  - libX11
+
 rules:
 
   prep_commands:

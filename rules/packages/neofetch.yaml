@@ -1,6 +1,12 @@
 # neofetch - system information tool (bash script)
-# Uses make with PREFIX — needs override for /usr/sgug
+# Uses make with PREFIX — needs override for /opt/mogrix
 package: neofetch
+
+build_after: none
+
+smoke_test:
+  - command: "/opt/mogrix/bin/neofetch --version 2>&1"
+    expect: "Neofetch"
 
 rules:
   spec_replacements:

@@ -1,5 +1,15 @@
 # ctags - universal ctags source code indexer
 package: ctags
+
+smoke_test:
+  - command: "/opt/mogrix/bin/ctags --version 2>&1"
+    expect: "ctags"
+
+build_after:
+  - jansson
+  - libxml2
+  - libyaml
+  - pcre2
 rules:
   export_vars:
     # IRIX has basename() in libgen, not libc

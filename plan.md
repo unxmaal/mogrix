@@ -291,7 +291,7 @@ WebKitGTK 2.42.5 cross-compiled and rendering HTTP pages on IRIX. 5 HTTP bypasse
 - **poll(2) netpoller** — Like AIX, no epoll/kqueue (`netpoll_irix.go`)
 - **/dev/zero mmap** — No MAP_ANON on IRIX (`mem_irix.go`)
 - **Pipe-based semaphore** — async-signal-safe write2 (`os_irix.go`)
-- **Root certs** — `/usr/sgug/etc/pki/tls/certs/ca-bundle.crt` (`root_irix.go`)
+- **Root certs** — `/opt/mogrix/etc/pki/tls/certs/ca-bundle.crt` (`root_irix.go`)
 - **Async preemption disabled** — pushCall/sigreturn crashes; cooperative works fine
 
 ### Remaining Work

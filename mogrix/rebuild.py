@@ -42,12 +42,19 @@ def _log(msg: str) -> None:
 
 # Fixed directories
 MOGRIX_INPUTS = Path.home() / "mogrix_inputs"
-STAGING_DIR = Path("/opt/sgug-staging")
+_PROJECT_ROOT = Path(__file__).parent.parent.resolve()
+STAGING_DIR = _PROJECT_ROOT / "staging"
 WORKSPACE_PREFIX = "mogrix_v"
 
 # Use venv mogrix binary directly to avoid uv lock contention
 # when rebuild-all is itself invoked via `uv run mogrix`.
 MOGRIX_BIN = Path(__file__).parent.parent / ".venv" / "bin" / "mogrix"
+
+# Ensure staging env vars are set for all subprocesses
+import os as _os
+_os.environ.setdefault("MOGRIX_STAGING", str(STAGING_DIR / "opt" / "mogrix"))
+_os.environ.setdefault("MOGRIX_STAGING_ROOT", str(STAGING_DIR))
+_os.environ.setdefault("LLVM_PROJECT", str(_PROJECT_ROOT / "tmp" / "llvm-build" / "llvm-project-22.1.2.src"))
 
 
 def find_latest_workspace() -> Path | None:
@@ -93,8 +100,76 @@ def _update_outputs_symlink(workspace: Path) -> None:
         _log(f"[yellow]Warning: could not update ~/mogrix_outputs symlink: {e}[/yellow]")
 
 
+def _validate_outputs_symlink(workspace: Path) -> None:
+    """Pre-flight: verify ~/mogrix_outputs points to this workspace.
+
+    Hard failure if:
+    - ~/mogrix_outputs doesn't exist
+    - ~/mogrix_outputs is not a symlink (it's a real directory)
+    - ~/mogrix_outputs points to a different workspace
+
+    On mismatch, offers to fix it. On missing, creates it.
+    """
+    outputs_link = Path.home() / "mogrix_outputs"
+    ws_outputs = workspace / "mogrix_outputs"
+
+    if not outputs_link.exists() and not outputs_link.is_symlink():
+        # Missing entirely — create it
+        _log(f"[dim]Creating ~/mogrix_outputs → {ws_outputs}[/dim]")
+        outputs_link.symlink_to(ws_outputs)
+        return
+
+    if not outputs_link.is_symlink():
+        _log(f"[red]Pre-flight FAILED: ~/mogrix_outputs is a real directory, not a symlink[/red]")
+        _log(f"[red]Expected: symlink → {ws_outputs}[/red]")
+        _log(f"[yellow]Move or remove ~/mogrix_outputs and retry.[/yellow]")
+        raise SystemExit(1)
+
+    current_target = outputs_link.resolve()
+    expected_target = ws_outputs.resolve()
+    if current_target != expected_target:
+        _log(f"[red]Pre-flight FAILED: ~/mogrix_outputs symlink mismatch[/red]")
+        _log(f"  [red]Points to:[/red] {current_target}")
+        _log(f"  [red]Expected:[/red]  {expected_target}")
+        _log(f"\n[yellow]Fix with: ln -sfn {ws_outputs} ~/mogrix_outputs[/yellow]")
+        raise SystemExit(1)
+
+    _log(f"[dim]~/mogrix_outputs → {ws_outputs} ✓[/dim]")
+
+
+def _validate_staging_owner(staging_dir: Path, workspace: Path, resume: bool) -> None:
+    """Pre-flight: verify staging-owner.json matches this workspace.
+
+    On resume: hard error if staging belongs to a different workspace.
+    On new build: write ownership (gate0 will also write it, but this catches it early).
+    """
+    owner_file = staging_dir / "staging-owner.json"
+
+    if resume:
+        if owner_file.exists():
+            try:
+                data = json.loads(owner_file.read_text())
+                recorded = data.get("workspace", "")
+                if recorded and Path(recorded).resolve() != workspace.resolve():
+                    _log(f"[red]Pre-flight FAILED: staging owned by different workspace[/red]")
+                    _log(f"  [red]Staging owner:[/red] {recorded}")
+                    _log(f"  [red]This workspace:[/red] {workspace}")
+                    _log(f"\n[yellow]Either use --workspace {recorded} or run a fresh (non-resume) build.[/yellow]")
+                    raise SystemExit(1)
+            except (json.JSONDecodeError, OSError):
+                pass
+        _log(f"[dim]Staging owner: {workspace} ✓[/dim]")
+    else:
+        # New build — claim staging ownership
+        _write_staging_owner(staging_dir, workspace)
+        _log(f"[dim]Staging owner set to {workspace}[/dim]")
+
+
 def create_workspace() -> Path:
-    """Create the next numbered workspace (auto-increment)."""
+    """Create the next numbered workspace (auto-increment).
+
+    DEPRECATED: Only used by legacy code. rebuild-all now requires --workspace.
+    """
     latest = find_latest_workspace()
     if latest:
         current_version = int(latest.name[len(WORKSPACE_PREFIX):])
@@ -541,7 +616,8 @@ def build_package(
         errors='replace',
     )
 
-    # Save full output to log
+    # Save full output to log (ensure dir exists — mogrix build may recreate rpmbuild tree)
+    log_file.parent.mkdir(parents=True, exist_ok=True)
     log_file.write_text(result.stdout + "\n" + result.stderr)
 
     if result.returncode != 0:
@@ -710,7 +786,7 @@ def unstage_packages(
     Returns count of packages un-staged.
     """
     unstaged = 0
-    staging_root = staging_dir  # RPM paths are absolute, e.g. /usr/sgug/lib32/libfoo.so
+    staging_root = staging_dir  # RPM paths are absolute, e.g. /opt/mogrix/lib32/libfoo.so
 
     for pkg in packages:
         # Get the RPM file list from gate-results
@@ -739,8 +815,8 @@ def unstage_packages(
                 line = line.strip()
                 if not line or line.endswith("/"):
                     continue  # skip directories
-                # RPM paths are absolute (e.g. /usr/sgug/lib32/libfoo.so.1)
-                # Map to staging: /opt/sgug-staging/usr/sgug/lib32/libfoo.so.1
+                # RPM paths are absolute (e.g. /opt/mogrix/lib32/libfoo.so.1)
+                # Map to staging: <staging_root>/opt/mogrix/lib32/libfoo.so.1
                 staged_file = staging_root / line.lstrip("/")
                 if staged_file.exists() and staged_file.is_file():
                     staged_file.unlink()
@@ -879,9 +955,12 @@ def _cascade_gate_check(
     """
     import tempfile
 
-    lib32 = staging_dir / "usr" / "sgug" / "lib32"
+    lib32 = staging_dir / "opt" / "mogrix" / "lib32"
     if not lib32.exists():
-        return False, f"staging lib32 not found at {lib32}"
+        # Fallback for old prefix layout
+        lib32 = staging_dir / "usr" / "sgug" / "lib32"
+    if not lib32.exists():
+        return False, f"staging lib32 not found (checked opt/mogrix/lib32 and usr/sgug/lib32)"
 
     # Extract each RPM, find .so files it ships, verify they exist in staging
     expected_sos = set()
@@ -908,6 +987,168 @@ def _cascade_gate_check(
         )
 
     return True, ""
+
+
+def _validate_build_after(build_order: list[str], rules_dir: Path) -> None:
+    """Verify every package in the build order has a build_after declaration.
+
+    Packages without build_after get arbitrary positions in the topological
+    sort, causing unreliable build ordering. This is a hard failure.
+    """
+    from mogrix.rules.loader import RuleLoader
+
+    loader = RuleLoader(rules_dir)
+    missing = []
+    for pkg in build_order:
+        pkg_rules = loader.load_package(pkg)
+        if not pkg_rules:
+            continue  # No rules file at all — handled elsewhere
+        if pkg_rules.get("skip"):
+            continue
+        if "build_after" not in pkg_rules:
+            missing.append(pkg)
+
+    if missing:
+        _log(f"\n[bold red]Pre-flight FAILED: {len(missing)} packages missing build_after:[/bold red]")
+        for pkg in missing:
+            _log(f"  [red]•[/red] {pkg}")
+        _log("\nEvery package must declare build_after (use 'build_after: none' for root packages).")
+        _log("Without it, build ordering is unreliable.\n")
+        raise SystemExit(1)
+
+
+def _warn_stale_srpms(build_order: list[str], rules_dir: Path) -> None:
+    """Warn if source SRPMs predate rpmmacros or their rule file.
+
+    Stale SRPMs may have old prefix paths baked in from a prior conversion.
+    The reconversion step usually catches this, but the warning helps the user
+    understand why reconversions are happening.
+    """
+    srpms_dir = MOGRIX_INPUTS / "SRPMS"
+    macros_file = _PROJECT_ROOT / "cross" / "rpmmacros.irix"
+    macros_mtime = macros_file.stat().st_mtime if macros_file.exists() else 0
+
+    stale = []
+    for pkg in build_order:
+        srpms = sorted(srpms_dir.glob(f"{pkg}-[0-9]*.src.rpm"))
+        if not srpms:
+            continue
+        srpm = srpms[-1]
+        srpm_mtime = srpm.stat().st_mtime
+
+        rule_file = rules_dir / "packages" / f"{pkg}.yaml"
+        rule_mtime = rule_file.stat().st_mtime if rule_file.exists() else 0
+
+        if srpm_mtime < macros_mtime or srpm_mtime < rule_mtime:
+            stale.append(pkg)
+
+    if stale:
+        _log(f"[yellow]Pre-flight: {len(stale)} SRPMs older than macros/rules (will be reconverted)[/yellow]")
+
+
+def _validate_compat_headers(staging_dir: Path) -> None:
+    """Verify utility_polyfill.h compiles at C++11 and C++17.
+
+    The polyfill is force-included by irix-cxx for all C++ compilations.
+    A regression here would cascade-fail every C++ package.
+    """
+    polyfill = staging_dir / "opt" / "mogrix" / "include" / "mogrix-compat" / "generic" / "utility_polyfill.h"
+    if not polyfill.exists():
+        _log(f"[yellow]Pre-flight: utility_polyfill.h not found in staging[/yellow]")
+        return
+
+    cxx = staging_dir / "opt" / "mogrix" / "bin" / "irix-cxx"
+    if not cxx.exists():
+        return  # No compiler deployed yet
+
+    for std in ["c++11", "c++17"]:
+        result = subprocess.run(
+            [str(cxx), f"-std={std}", "-c", "-o", "/dev/null", str(polyfill)],
+            capture_output=True, timeout=30,
+            env={**os.environ, "MOGRIX_STAGING": str(staging_dir / "opt" / "mogrix")},
+        )
+        if result.returncode != 0:
+            _log(f"[bold red]Pre-flight FAILED: utility_polyfill.h does not compile with -std={std}[/bold red]")
+            stderr = result.stderr.decode(errors="replace")[-500:]
+            _log(f"[red]{stderr}[/red]")
+            raise SystemExit(1)
+
+    _log(f"[dim]Compat headers compile at C++11 and C++17 ✓[/dim]")
+
+
+def _validate_from_list_deps(
+    from_list: list[str] | None,
+    rules_dir: Path,
+    staging_dir: Path,
+) -> None:
+    """Warn if --from-list packages have unstaged build_after dependencies."""
+    if not from_list:
+        return
+
+    import yaml as _yaml_fl
+
+    pkgconfig_dir = staging_dir / "opt" / "mogrix" / "lib32" / "pkgconfig"
+    lib_dir = staging_dir / "opt" / "mogrix" / "lib32"
+
+    missing_deps = []
+    for pkg in from_list:
+        rule_file = rules_dir / "packages" / f"{pkg}.yaml"
+        if not rule_file.exists():
+            continue
+        try:
+            with open(rule_file) as f:
+                rules = _yaml_fl.safe_load(f) or {}
+        except Exception:
+            continue
+        build_after = rules.get("build_after", [])
+        if not build_after or build_after == "none":
+            continue
+        for dep in build_after:
+            if dep == "none":
+                continue
+            # Check if dependency has staged artifacts
+            has_pc = bool(sorted(pkgconfig_dir.glob(f"{dep}*.pc"))) if pkgconfig_dir.exists() else False
+            has_lib = bool(sorted(lib_dir.glob(f"lib{dep}*.so*"))) if lib_dir.exists() else False
+            has_include = (staging_dir / "opt" / "mogrix" / "include" / dep).exists()
+            if not (has_pc or has_lib or has_include):
+                missing_deps.append((pkg, dep))
+
+    if missing_deps:
+        _log(f"[yellow]Pre-flight: {len(missing_deps)} dependencies may be missing from staging:[/yellow]")
+        for pkg, dep in missing_deps[:10]:
+            _log(f"  [yellow]{pkg} needs {dep}[/yellow]")
+        if len(missing_deps) > 10:
+            _log(f"  [yellow]... and {len(missing_deps) - 10} more[/yellow]")
+        _log(f"[yellow]Consider running: mogrix stage ~/mogrix_outputs/RPMS/*.rpm[/yellow]")
+
+
+def _warn_cmake_hardcoded_paths(staging_dir: Path) -> None:
+    """Warn if cmake target files have hardcoded /opt/mogrix install paths.
+
+    CMake *Targets*.cmake files should use relative get_filename_component
+    or ${_IMPORT_PREFIX} for paths, not hardcoded /opt/mogrix which doesn't
+    exist during cross-compilation (staging path is different).
+    """
+    cmake_dir = staging_dir / "opt" / "mogrix" / "lib32" / "cmake"
+    if not cmake_dir.exists():
+        return
+
+    staging_prefix = str(staging_dir / "opt" / "mogrix")
+    bad_files = []
+    for cmake_file in cmake_dir.rglob("*Targets*.cmake"):
+        try:
+            content = cmake_file.read_text()
+        except OSError:
+            continue
+        # Check for hardcoded /opt/mogrix that isn't the staging path
+        if '"/opt/mogrix' in content and staging_prefix not in content:
+            bad_files.append(cmake_file.relative_to(cmake_dir))
+
+    if bad_files:
+        _log(f"[yellow]Pre-flight: {len(bad_files)} cmake target files have hardcoded /opt/mogrix paths:[/yellow]")
+        for f in bad_files[:5]:
+            _log(f"  [yellow]{f}[/yellow]")
+        _log(f"[yellow]Downstream cmake packages may fail to find imported targets.[/yellow]")
 
 
 def _fetch_missing_srpms(build_order: list[str], rules_dir: Path) -> None:
@@ -995,8 +1236,8 @@ def rebuild_all(
     Args:
         rules_dir: Path to rules directory
         staging_dir: Staging sysroot path
-        workspace: Explicit workspace path (auto-detected if None)
-        resume: Reuse latest workspace and skip completed packages
+        workspace: Explicit workspace path (required — no auto-increment)
+        resume: Skip completed packages in the workspace
         dry_run: Just compute plan, don't build
         skip_gates: Run gates but treat failures as warnings
         from_list: Only build these packages (in dependency order)
@@ -1015,19 +1256,31 @@ def rebuild_all(
 
     prev_handler = signal.signal(signal.SIGINT, _handle_sigint)
 
-    # Resolve workspace
-    if workspace:
-        ws = workspace
-        _update_outputs_symlink(ws)
-    elif resume:
-        ws = find_latest_workspace()
-        if not ws:
-            _log("[red]No existing workspace found for --resume[/red]")
+    # Resolve workspace — always explicit, never auto-increment
+    if not workspace:
+        _log("[red]--workspace is required. Example: mogrix rebuild-all --workspace ~/mogrix_v11[/red]")
+        raise SystemExit(1)
+
+    ws = workspace
+    if resume:
+        if not ws.exists():
+            _log(f"[red]Workspace {ws} does not exist — cannot resume[/red]")
             raise SystemExit(1)
         _log(f"[bold]Resuming workspace: {ws}[/bold]")
-        _update_outputs_symlink(ws)
     else:
-        ws = create_workspace()
+        # New build — create workspace dirs
+        ws.mkdir(exist_ok=True)
+        (ws / "gate-results").mkdir(exist_ok=True)
+        (ws / "mogrix_outputs" / "SRPMS").mkdir(parents=True, exist_ok=True)
+        (ws / "mogrix_outputs" / "RPMS").mkdir(parents=True, exist_ok=True)
+        (ws / "rpmbuild").mkdir(exist_ok=True)
+        _log(f"[bold green]Created workspace: {ws}[/bold green]")
+
+    # Validate ~/mogrix_outputs symlink
+    _validate_outputs_symlink(ws)
+
+    # Validate staging-owner.json matches this workspace
+    _validate_staging_owner(staging_dir, ws, resume)
 
     # Workspace paths
     outputs_dir = ws / "mogrix_outputs"
@@ -1052,6 +1305,7 @@ def rebuild_all(
     plan.gate_results_dir = gate_results_dir
 
     # Filter to requested packages if --from-list
+    full_build_order = list(plan.build_order)  # preserve unfiltered order for re-staging
     if from_list:
         requested = set(from_list)
         plan.build_order = [p for p in plan.build_order if p in requested]
@@ -1067,6 +1321,15 @@ def rebuild_all(
     _log(f"[bold]Build order:[/bold] {plan.total} packages")
     if plan.cycles:
         _log(f"[yellow]Dependency cycles:[/yellow] {len(plan.cycles)}")
+
+    # Pre-flight: verify every package has build_after declared
+    _validate_build_after(plan.build_order, rules_dir)
+
+    # Pre-flight: warn about stale SRPMs (older than macros/rules)
+    _warn_stale_srpms(plan.build_order, rules_dir)
+
+    # Pre-flight: check --from-list dependency staging
+    _validate_from_list_deps(from_list, rules_dir, staging_dir)
 
     if dry_run:
         if resume:
@@ -1091,6 +1354,9 @@ def rebuild_all(
 
     # Gate 0: Reset staging + cross-compilation
     gate0_clean_slate(staging_dir, workspace=ws, resume=resume)
+
+    # Pre-flight: verify compat headers compile at multiple C++ standards
+    _validate_compat_headers(staging_dir)
 
     # Load resume state — single pass with all filtering
     # load_completed checks: build_success, gate2_passed, RPMs on disk, input staleness
@@ -1156,7 +1422,26 @@ def rebuild_all(
                 if staged:
                     restaged += 1
         _log(f"[dim]Re-staged {restaged} trustworthy packages[/dim]")
+
+        # For --from-list: also re-stage completed packages NOT in the build list.
+        # The filtered plan.build_order only contains requested packages, so their
+        # dependencies (freetype, libX11, etc.) won't get re-staged above.
+        if from_list:
+            restaged_deps = 0
+            for pkg in full_build_order:
+                if pkg in completed and pkg not in set(from_list):
+                    pkg_rpms = _find_pkg_rpms(pkg, rpms_dir, gate_results_dir, rpmbuild_dir)
+                    if pkg_rpms:
+                        staged = stage_package(pkg_rpms, staging_dir)
+                        if staged:
+                            restaged_deps += 1
+            if restaged_deps:
+                _log(f"[dim]Re-staged {restaged_deps} dependency packages for --from-list[/dim]")
+
         _log(f"[dim]Trustworthy: {len(completed)} packages[/dim]")
+
+    # Pre-flight: warn about cmake target files with hardcoded paths
+    _warn_cmake_hardcoded_paths(staging_dir)
 
     # Build reverse dependency map for failure propagation (--no-fail-fast safety)
     import yaml as _yaml_deps
@@ -1191,7 +1476,7 @@ def rebuild_all(
             skipped_blocked.append(package)
             continue
 
-        # Check for blocked packages (blocked: true in rule YAML)
+        # Check for blocked/skipped packages (blocked: true or skip: true in rule YAML)
         rule_file = rules_dir / "packages" / f"{package}.yaml"
         if rule_file.exists():
             import yaml as _yaml
@@ -1200,6 +1485,10 @@ def rebuild_all(
             if _pkg_rules.get("blocked"):
                 reason = _pkg_rules.get("blocked_reason", "no reason given")
                 _log(f"[dim]{i:3d}/{plan.total} {package} — blocked: {reason}[/dim]")
+                skipped_blocked.append(package)
+                continue
+            if _pkg_rules.get("skip"):
+                _log(f"[dim]{i:3d}/{plan.total} {package} — skipped (skip: true in rules)[/dim]")
                 skipped_blocked.append(package)
                 continue
 

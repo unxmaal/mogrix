@@ -1,0 +1,221 @@
+# NetSurf — compact graphical web browser, GTK3 frontend
+#
+# Upstream "netsurf-all" tarball bundles the browser and ALL its support libs:
+# libnslog, libwapcaplet, libparserutils, libcss, libhubbub, libdom, libnsbmp,
+# libnsgif, libnsutils, libutf8proc, libnspsl, libsvgtiny, nsgenbind.
+# The top-level Makefile drives them in dependency order then builds netsurf.
+#
+# Build system: GNU make (no configure). Target selected via TARGET=gtk3.
+# Cross-compilation: HOST must be set explicitly or it defaults to
+# `$(CC) -dumpmachine` which would say x86_64-linux-gnu.
+
+package: netsurf
+
+build_after:
+  - gtk3
+  - cairo
+  - pango
+  - gdk-pixbuf2
+  - harfbuzz
+  - libpng
+  - libjpeg-turbo
+  - openssl
+  - curl
+  - libxml2
+  - libcurl
+
+upstream:
+  url: https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-3.11.tar.gz
+  version: "3.11"
+  type: tarball
+  build_system: makefile
+  license: GPL-2.0
+  summary: "Compact graphical web browser"
+  source_dir: netsurf-all-3.11
+
+smoke_test:
+  - command: "/opt/mogrix/bin/netsurf-gtk3 --version 2>&1 | head -1"
+    expect: "NetSurf"
+
+rules:
+  drop_buildrequires:
+    - re2c
+    - gperf
+
+  prep_commands:
+    # NetSurf's bundled support libs install .pc files into inst-gtk3/ with
+    # an absolute prefix. PKG_CONFIG_SYSROOT_DIR (set by mogrix for the
+    # cross-staged libs like gtk3) prepends the sysroot to ALL paths
+    # including these absolute ones — producing wrong "doubled" paths and
+    # making subsequent bundled libs (libcss, etc.) fail with
+    # "libwapcaplet/libwapcaplet.h: file not found".
+    #
+    # Fix: rewrite each .pc.in template to use ${pcfiledir}-relative paths.
+    # pkgconf 1.8.1 still sysroot-prepends ${pcfiledir} paths (newer versions
+    # may not), but combined with the staged .pc rewrite in %build (see
+    # below), this gives correct on-disk paths for both local and staged.
+    - "find . -name '*.pc.in' -exec sed -i 's|^prefix=PREFIX|prefix=${pcfiledir}/../..|; s|^libdir=.*|libdir=${prefix}/LIBDIR|; s|^includedir=.*|includedir=${prefix}/INCLUDEDIR|' {} +"
+    # libnsutils/src/unistd.c calls pread()/pwrite() on non-Windows/RISC OS
+    # platforms. IRIX's <unistd.h> gates these prototypes behind `#if _XOPEN5`
+    # which isn't enabled by irix-cc's default macros. Inject prototypes
+    # right after the existing #include <unistd.h> so size_t/ssize_t/off_t
+    # are already declared via sys/types.h.
+    - "sed -i '/^#include <unistd.h>/a extern ssize_t pread(int, void *, size_t, off_t);\\nextern ssize_t pwrite(int, const void *, size_t, off_t);' libnsutils/src/unistd.c"
+    # netsurf's file fetcher uses scandir() but doesn't include <dirent.h>.
+    # With the strict POSIX/XOPEN strips above, IRIX's _SGIAPI is on again
+    # and dirent.h declares scandir — we just need the include.
+    - "sed -i '/^#include <sys\\/types.h>/a #include <dirent.h>' netsurf/content/fetchers/file/file.c"
+    # netsurf/utils/config.h assumes every non-Windows/Amiga/RISC-OS system
+    # has dirfd, fstatat, and unlinkat. IRIX has dirfd (as a macro in
+    # <sys/dir.h>) but NOT fstatat or unlinkat. Patch the undef block to
+    # include __sgi so the build falls back to plain stat/unlink — already
+    # handled by netsurf code via #if (HAVE_DIRFD && HAVE_FSTATAT).
+    - "sed -i 's#defined(__MINT__))#defined(__MINT__) || defined(__sgi))#' netsurf/utils/config.h"
+    # IRIX 6.5's <inttypes.h> predates C99 and lacks the SCN* macros. NetSurf's
+    # own netsurf/inttypes.h shim only adds PRIxPTR and PRIsizet, leaving
+    # nsoption.c's sscanf("%"SCNx32) unresolved. Append fallback defines —
+    # the inner #ifndef guards prevent redefinition on multiple includes.
+    - "printf '\\n#ifndef SCNx32\\n#define SCNx32 \"x\"\\n#define SCNu32 \"u\"\\n#define SCNd32 \"d\"\\n#define SCNi32 \"i\"\\n#endif\\n' >> netsurf/include/netsurf/inttypes.h"
+    # netsurf-gtk3's Makefile defines -D_XOPEN_SOURCE=700 and
+    # -D_POSIX_C_SOURCE=200809L. On Linux these enable extensions; on IRIX
+    # they DISABLE the _SGIAPI gate that exposes scandir, inet_aton,
+    # inet_nsap_addr, etc., and the _NO_XOPEN5 gate that exposes inet_pton/
+    # inet_ntop. Strip them so IRIX's prototypes become visible. The
+    # remaining -D_BSD_SOURCE and -D_DEFAULT_SOURCE still gate the Linux
+    # extensions netsurf actually needs.
+    - "sed -i '/-D_XOPEN_SOURCE=700/d; /-D_POSIX_C_SOURCE=200809L/d' netsurf/frontends/gtk/Makefile netsurf/Makefile"
+    # nsgenbind is a build-time tool (parses .idl files) that MUST run on the
+    # build host, so it has to be a host-arch binary. NetSurf-all's
+    # do_build_prefix_install correctly sets HOST=$(BUILD) when invoking
+    # the nsgenbind submake, but our parent has exported CC=irix-cc plus
+    # LDFLAGS pointing at MIPS libmogrix-compat.a. Recursive make inherits
+    # both → x86_64 nsgenbind link fails because ld can't use the MIPS
+    # archive. Override CC/LD/AR/RANLIB to host gcc AND clear LDFLAGS/CFLAGS
+    # for that recipe so the host build uses its own libc and toolchain.
+    - "sed -i 's|HOST=\\$(BUILD) PREFIX=\\$(TMP_PREFIX)|HOST=$(BUILD) CC=gcc LD=gcc AR=ar RANLIB=ranlib LDFLAGS= PREFIX=$(TMP_PREFIX)|' Makefile"
+
+  export_vars:
+    TARGET: gtk3
+    # NetSurf's Makefiles use $(CC) -dumpmachine to set BUILD/HOST. Pin HOST
+    # so the bundled libs get the right host triple in their pkg-config files
+    # and the build doesn't try to run cross-compiled binaries.
+    HOST: mips-sgi-irix6.5
+    # BUILD is the build host — used to select host-arch toolchain for
+    # build-time tools like nsgenbind. Must be the actual build machine triple.
+    BUILD: x86_64-linux-gnu
+    # NetSurf uses Q= for kernel-style quiet output. Make it verbose so build
+    # failures are visible in the log.
+    V: "1"
+    # GLib 2.80 G_DEFINE_TYPE blows up on n32 (sizeof(gsize)=8 vs sizeof(gpointer)=4).
+    # Cap the visible GLib version so the old macro path is used.
+    # See rules/methods/glib-n32-compat.md.
+    NETSURF_GTK_CFLAGS_EXTRA: "-DGLIB_VERSION_MIN_REQUIRED=G_ENCODE_VERSION(2,78) -DGLIB_VERSION_MAX_ALLOWED=G_ENCODE_VERSION(2,78)"
+
+  spec_replacements:
+    # The makefile.spec template emits `%make_build` which runs plain `make`.
+    # That:
+    # - Doesn't export CC (host gcc gets used → wrong arch)
+    # - Doesn't pass TARGET (defaults to gtk2)
+    # - Doesn't honour our HOST/BUILD overrides on the recursive sub-makes
+    # Replace with an explicit invocation that does the right thing.
+    - pattern: '%make_build'
+      replacement: |
+        export CC="%{__cc}"
+        export LD="%{__cc}"
+        export AR="%{__ar}"
+        export RANLIB="%{__ranlib}"
+        # IRIX gates struct timeval in <sys/time.h> behind _XOPEN4UX,
+        # _BSD_TYPES, or _BSD_COMPAT. irix-cc only defines the _SGI_SOURCE
+        # family by default, so libnsutils/src/time.c (and any other file
+        # using struct timeval via <sys/time.h>) fails with "incomplete
+        # type". Add _BSD_TYPES via CFLAGS for the whole build.
+        # -D_BSD_TYPES: unblock struct timeval in <sys/time.h>.
+        # -include strings.h: NetSurf-gtk3 source uses strcasecmp() but
+        # doesn't include <strings.h>; IRIX puts strcasecmp there, not
+        # in <string.h>. Force-include avoids touching dozens of source files.
+        # (Note: tried force-including <dirent.h> globally too, but libhubbub's
+        # element-type.h has an enum member named DIR that collides with
+        # IRIX dirent.h's `typedef struct ... DIR`. Per-file patch in
+        # prep_commands instead.)
+        # -Wno-incompatible-function-pointer-types: IRIX scandir's comparator
+        # signature is `int(*)(dirent_t**, dirent_t**)`; POSIX is
+        # `int(*)(const struct dirent **, const struct dirent **)`. Same ABI
+        # in n32, but clang warns. The warning becomes a fatal error on
+        # netsurf with -Werror; suppress it.
+        export CFLAGS="-D_BSD_TYPES -include strings.h -Wno-incompatible-function-pointer-types ${CFLAGS:-}"
+        # NetSurf's bundled tools (nsgenbind etc.) use their own Makefiles
+        # that ignore LIBS but respect LDFLAGS. Inject -lmogrix-compat there
+        # too so strndup/strnlen/getline/asprintf resolve at link time.
+        # NOTE: mogrix injects the COMPAT_DIR setup mid-replacement so $COMPAT_DIR
+        # isn't set when this export runs. Use $(pwd)/mogrix-compat literally —
+        # by the time the linker actually runs, the dir exists.
+        export LDFLAGS="-L$(pwd)/mogrix-compat -lmogrix-compat ${LDFLAGS:-}"
+        # NetSurf bundles libs that install .pc files with absolute paths
+        # into the build dir. PKG_CONFIG_SYSROOT_DIR (mogrix's default for
+        # cross-builds) prepends the staging root to ALL paths, mangling the
+        # bundled libs' paths so libcss can't find libwapcaplet.
+        # Fix: copy staged .pc files into a build-local dir and bake the
+        # absolute STAGING path into their `prefix=`. Then unset SYSROOT_DIR
+        # so both the rewritten staged .pc files AND the bundled libs' .pc
+        # files give correct on-disk paths.
+        mkdir -p _local_pc
+        # %{_staging} already includes /opt/mogrix — don't double-append.
+        # Rewrite ALL /opt/mogrix paths in .pc files, not just `prefix=`.
+        # Some packages (harfbuzz, zlib-ng) hardcode absolute paths in
+        # exec_prefix/libdir/includedir instead of using ${prefix} refs.
+        for src in %{_staging}/lib32/pkgconfig/*.pc %{_staging}/share/pkgconfig/*.pc; do
+          [ -f "$src" ] || continue
+          sed -e 's|/opt/mogrix|%{_staging}|g' "$src" > "_local_pc/$(basename $src)"
+        done
+        unset PKG_CONFIG_SYSROOT_DIR
+        export PKG_CONFIG_PATH="$(pwd)/_local_pc"
+        # NetSurf-gtk3's Makefile uses glib-compile-resources to generate
+        # messages_gresource.c. The /opt/faketemp/glib-dev-bin/usr/bin/
+        # tree provides host-runnable Python versions of glib tools.
+        export PATH=/opt/faketemp/glib-dev-bin/usr/bin:$PATH
+        make build \
+          TARGET=gtk3 \
+          HOST=mips-sgi-irix6.5 \
+          BUILD=x86_64-linux-gnu \
+          PREFIX=%{_prefix} \
+          Q= V=1 \
+          NETSURF_USE_NSPSL=YES \
+          NETSURF_USE_NSLOG=YES \
+          NETSURF_USE_JPEG=YES \
+          NETSURF_USE_PNG=YES \
+          NETSURF_USE_BMP=YES \
+          NETSURF_USE_GIF=YES \
+          NETSURF_USE_WEBP=YES \
+          NETSURF_USE_JPEGXL=NO \
+          NETSURF_USE_VIDEO=NO \
+          NETSURF_USE_HARU_PDF=NO \
+          NETSURF_USE_DUKTAPE=YES
+
+    # Same for install — must pass TARGET so the right subdirectories are used.
+    # netsurf's Makefile re-runs pkg_config_find_and_add_enabled at install
+    # time, so we need the rewritten _local_pc + unset SYSROOT_DIR setup
+    # here too. The _local_pc dir survives from %build.
+    - pattern: '%make_install'
+      replacement: |
+        unset PKG_CONFIG_SYSROOT_DIR
+        export PKG_CONFIG_PATH="$(pwd)/_local_pc"
+        export PATH=/opt/faketemp/glib-dev-bin/usr/bin:$PATH
+        make install \
+          TARGET=gtk3 \
+          HOST=mips-sgi-irix6.5 \
+          BUILD=x86_64-linux-gnu \
+          PREFIX=%{_prefix} \
+          DESTDIR=%{buildroot} \
+          Q= V=1
+
+    # Actual install layout: binary at %{_bindir}/netsurf-gtk3 and a single
+    # data dir %{_datadir}/netsurf/ (with CSS, icons, HTML, .ui files,
+    # languages, SearchEngines, ca-bundle.txt, Messages). No .desktop file,
+    # no hicolor icons, no man page in 3.11's gtk3 install target.
+    - pattern: |
+        %files
+        %{_bindir}/*
+      replacement: |
+        %files
+        %{_bindir}/netsurf-gtk3
+        %{_datadir}/netsurf/

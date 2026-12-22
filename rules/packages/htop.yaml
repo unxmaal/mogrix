@@ -1,5 +1,8 @@
 # htop - interactive process viewer
+# SKIP: htop requires /proc filesystem for process data. IRIX has no /proc.
+# Use btop instead (has native IRIX backend via sysmp/PIOCPSINFO).
 package: htop
+skip: true
 
 build_after:
   - ncurses

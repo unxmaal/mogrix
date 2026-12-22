@@ -44,7 +44,12 @@ from rich.table import Table
 
 console = Console()
 
-STAGING_LIB_DIR = Path("/opt/sgug-staging/usr/sgug/lib32")
+def _default_staging_lib_dir() -> Path:
+    """Derive staging lib32 dir from project root."""
+    project_root = Path(__file__).parent.parent.resolve()
+    return project_root / "staging" / "opt" / "mogrix" / "lib32"
+
+STAGING_LIB_DIR = _default_staging_lib_dir()
 
 # Libraries that must NEVER be bundled — they exist on native IRIX and apps
 # must use the native versions.  IRIX X11 libs use IRIX-specific transport/auth;
@@ -74,7 +79,7 @@ IRIX_NATIVE_SONAMES = {
 # When the bundler detects _lib32/<subdir>/... containing .so files, it checks
 # this map.  If the subdir (or a parent) matches, it sets the env var in the
 # wrapper so the library finds its plugins inside the bundle instead of
-# at the hardcoded /usr/sgug/lib32/... path.
+# at the hardcoded /opt/mogrix/lib32/... path.
 #
 # Format: { "subdir_path_relative_to_lib32": ("ENV_VAR", "value_template") }
 # value_template uses {lib32} as placeholder for "$dir/_lib32".
@@ -804,6 +809,15 @@ class BundleBuilder:
         if target_lib is None:
             return
 
+        # Skip rebasing the SGUG GCC-built libstdc++ — mrqs corrupts it.
+        # The SGUG library has a different section layout than clang-built
+        # versions, and mrqs patches wrong offsets, causing SIGSEGV during
+        # static init.  With few bundled libs, rld handles displacement fine.
+        SGUG_LIBSTDCXX_SIZE = 15886858  # libstdc++.so.6.0.27 from SGUG GCC 9
+        if target_lib.stat().st_size == SGUG_LIBSTDCXX_SIZE:
+            console.print("  [dim]mrqs: skipping SGUG libstdc++ rebase (known incompatible)[/dim]")
+            return
+
         # Rebase just libstdc++ in an isolated temp dir
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
@@ -1051,7 +1065,7 @@ class BundleBuilder:
             )
             fonts_conf.write_text(conf_text)
 
-        # Add cachedir relative to bundle (so fc-cache doesn't need /usr/sgug)
+        # Add cachedir relative to bundle (so fc-cache doesn't need /opt/mogrix)
         if "../../var/cache/fontconfig" not in conf_text:
             conf_text = fonts_conf.read_text()
             conf_text = conf_text.replace(
@@ -1355,8 +1369,11 @@ class BundleBuilder:
                 console.print(f"  [dim]Extracting:[/dim] {rpm_name}")
                 self._extract_rpm(rpm_path, tmppath)
 
-            # Move usr/sgug/* to bundle root with internal prefixes
-            sgug_dir = tmppath / "usr" / "sgug"
+            # Move prefix dir contents to bundle root with internal prefixes
+            # Support both old (/usr/sgug) and new (/opt/mogrix) prefix
+            sgug_dir = tmppath / "opt" / "mogrix"
+            if not sgug_dir.is_dir():
+                sgug_dir = tmppath / "usr" / "sgug"
             if sgug_dir.is_dir():
                 for item in sgug_dir.iterdir():
                     # Rename bin/ -> _bin/, sbin/ -> _sbin/, lib32/ -> _lib32/
@@ -1453,13 +1470,13 @@ class BundleBuilder:
         else:
             console.print("[yellow]  mrqs rebase SKIPPED (skip_mrqs_rebase or MOGRIX_NO_MRQS)[/yellow]")
 
-            # Pre-resolve UND symbol R_MIPS_REL32 relocations in executables.
-            # After mrqs rebases libraries, their symbol addresses are final.
-            # fix-anon-relocs --pre-resolve-only reads the rebased .dynsym
-            # tables and writes correct runtime addresses into the executable,
-            # zeroing the relocation entries so rld doesn't try to process them.
-            # This fixes C++ dynamic_cast crashes (typeinfo vtable pointers).
-            self._pre_resolve_executables(bundle_dir)
+        # Pre-resolve UND symbol R_MIPS_REL32 relocations in executables.
+        # After mrqs rebases libraries, their symbol addresses are final.
+        # fix-anon-relocs --pre-resolve-only reads the rebased .dynsym
+        # tables and writes correct runtime addresses into the executable,
+        # zeroing the relocation entries so rld doesn't try to process them.
+        # This fixes C++ dynamic_cast crashes (typeinfo vtable pointers).
+        self._pre_resolve_executables(bundle_dir)
 
         # Strip runtime-unnecessary data directories
         for strip_dir in ("doc", "man", "info", "licenses"):
@@ -1515,7 +1532,7 @@ class BundleBuilder:
 
         # Global plugin directory detection: scan _lib32/ for known plugin
         # subdirs and set env vars so libraries find their dlopen'd modules
-        # inside the bundle instead of at hardcoded /usr/sgug/lib32/ paths.
+        # inside the bundle instead of at hardcoded /opt/mogrix/lib32/ paths.
         lib32_dir = bundle_dir / "_lib32"
         if lib32_dir.is_dir():
             for subdir_rel, (env_var, val_template) in PLUGIN_DIR_ENV_MAP.items():
@@ -1534,8 +1551,13 @@ class BundleBuilder:
                 'WEECHAT_EXTRA_LIBDIR="$dir/_lib32/weechat"'
             )
             extra_env_lines.append("export WEECHAT_EXTRA_LIBDIR")
-        # Fontconfig — point to bundle's fonts.conf so bundled fonts are found
-        if has_fonts:
+        # Fontconfig — point to bundle's fonts.conf so fontconfig doesn't look
+        # at /opt/mogrix/etc/fonts/ (which doesn't exist on IRIX).
+        # Set this whenever fonts.conf exists in the bundle, not just when
+        # TTF fonts were included — fontconfig needs the config even without
+        # bundled fonts (it can use IRIX system fonts via the config).
+        bundle_fonts_conf = bundle_dir / "etc" / "fonts" / "fonts.conf"
+        if has_fonts or bundle_fonts_conf.is_file():
             extra_env_lines.append(
                 'FONTCONFIG_FILE="$dir/etc/fonts/fonts.conf"'
             )
@@ -1623,7 +1645,7 @@ class BundleBuilder:
             )
         # WebKitGTK: WEBKIT_EXEC_PATH tells WebKit where to find subprocess
         # executables (WebKitWebProcess, WebKitNetworkProcess). Without this,
-        # WebKit uses the compiled-in PKGLIBEXECDIR (/usr/sgug/libexec/webkit2gtk-4.0)
+        # WebKit uses the compiled-in PKGLIBEXECDIR (/opt/mogrix/libexec/webkit2gtk-4.0)
         # which doesn't exist on the live IRIX host.
         webkit_libexec = bundle_dir / "libexec" / "webkit2gtk-4.0"
         if webkit_libexec.is_dir():
@@ -1804,9 +1826,9 @@ class BundleBuilder:
         for rpm_path in manifest.target_rpms:
             for fpath in self._rpm_filelist(rpm_path):
                 fname = Path(fpath).name
-                if fpath.startswith("/usr/sgug/bin/") and fname in binaries:
+                if fpath.startswith("/opt/mogrix/bin/") and fname in binaries:
                     target_bins.add(fname)
-                elif fpath.startswith("/usr/sgug/sbin/") and fname in sbin_binaries:
+                elif fpath.startswith("/opt/mogrix/sbin/") and fname in sbin_binaries:
                     target_bins.add(fname)
 
         # Apply global + package-level trampoline exclusions
