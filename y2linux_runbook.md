@@ -44,7 +44,7 @@ uv sync --extra ast --extra dev
 
 `uv` also needs the link `/mnt/build/y2/wt/mcm-engine`, which O2 makes. Each shell command may start in a new shell, so begin each one with `cd <your worktree> && export UV_FROZEN=1 TMPDIR=/mnt/build/y2/tmp &&`.
 
-For lanes S and L also `export Y2_PREFIX=/mnt/build/y2/wt/$ID-prefix`, so that workers do not overwrite each other's libraries.
+For lanes S and L, begin each command with `cd <your worktree> && export UV_FROZEN=1 TMPDIR=/mnt/build/y2/tmp Y2_PREFIX=/mnt/build/y2/wt/$ID-prefix &&` instead, so that workers do not overwrite each other's libraries. Without `Y2_PREFIX` a build silently goes to the shared `/mnt/build/y2/prefix`.
 
 1. Read your task. Read each existing file it names before you change it.
 2. Search the knowledge base for the task's subject (`search` MCP tool of the `knowledge` server; load it with ToolSearch if it is not listed).
@@ -560,21 +560,27 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 
 ## Lane S: Pretend player and SDL2 backend
 
+**Where things are.** The prefix is `mogrix.y2.recipe.prefix_dir("host")`, which follows `Y2_PREFIX`. Each transformed source stays in `<prefix>/src/<name>/`. The pretend player is `HostSim` in `mogrix/y2/hostsim.py` (S1). The test app is `targets/y2/apphost/target/debug/mogrix-testapp`. Programs find our SDL2 through `LD_LIBRARY_PATH`, which is `$MOGRIX_APP_DIR/lib`, so run them with `MOGRIX_APP_DIR` set to the prefix or to a full copy of the app. This computer has no SDL2 headers of its own.
+
+**Recipes.** The format is checked by `mogrix/y2/recipe.py`; read it first. Required: `name` (the folder's name), `version` (quoted), `source` (full URL), `sha256`, `licenses` (paths inside the source) and `steps`. Optional: `needs` and, for apps, `app`. Each step is its own `sh -e -c` in the unpacked source folder. Steps get only the variables that `_step_environment` in `mogrix/y2/build.py` sets, among them `$PREFIX`, `$TARGET`, `$HOST`, `$STAGE`, `$JOBS` and `$CMAKE_ARGS` (use it without quotes). The archives are already in `/mnt/build/y2/dl/<sha256>`, so a wrong URL would not show: check it with `curl -sIL`. CMake projects take these three steps, plus their own options: `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release $CMAKE_ARGS ...`, `cmake --build build -j "$JOBS"`, `cmake --install build`.
+
+**Rules (`transform.yaml`).** Read `mogrix/source_transform.py` and `mogrix/text_transforms.py`. A text replacement has `file`, `match`, `replace` and `expected_count`. It changes only the first match unless `all: true` is set, even when `expected_count` is higher: use `all: true` whenever `expected_count` is above 1.
+
 ### S1 Pretend player in Python
 - Kind: code
 - Who: sonnet
 - Needs: H3, B1
 - Files: `mogrix/y2/hostsim.py`, `tests/y2/test_hostsim.py`
-- Red: Against `mogrix-testapp`: `test_first_frame_arrives`, `test_wheel_changes_frame`, `test_close_returns_exit_code_0`, `test_protocol_error_is_raised`, `test_save_png` (check the size and one pixel), `test_exit_kills_a_frozen_app`, `test_release_can_be_held_back`, `test_disconnect_leaves_the_app_running`.
+- Red: Against `mogrix-testapp`: `test_first_frame_arrives`, `test_wheel_changes_frame`, `test_close_returns_exit_code_0`, `test_protocol_error_is_raised`, `test_save_png` (check the size and one pixel), `test_exit_kills_a_frozen_app`, `test_release_can_be_held_back`, `test_disconnect_leaves_the_app_running` (in `freeze` mode; `good` ends when the socket closes), `test_app_starts_as_the_contract_says` (in `report` mode: environment, open files, process group, limits, `no_new_privs`), `test_wait_frame_times_out`, `test_latest_frame_is_not_an_old_one`, `test_wait_stable_returns_the_settled_picture`.
 - Fails with: `NotImplementedError` from `HostSim`
-- Green: `wait_frame` returns the 691,200 RGBA bytes and `close()` the exit code. The app's output goes to `log_path`, which is `<home>/app.log`; later test programs report through it. With `auto_release=False` the test calls `release(buffer)` itself. `disconnect()` closes only the socket. `LD_LIBRARY_PATH` follows `MOGRIX_APP_DIR` when a test changes that. `HostSim` applies all of section 2.3; `env` adds to or replaces those values. By default it answers every FRAME with RELEASE, also during `close()`. `tap` holds the button for 100 ms. `HostSim(argv, home, env)` as a context manager, with `wait_frame(timeout)`, `key(code, down)`, `tap(code)`, `wheel(n)`, `visible(on)`, `close()`, `save_png(path)`. Use `os.memfd_create`, `socket.socketpair` and `zlib`. Add no new dependencies.
+- Green: `wait_frame` returns the 691,200 RGBA bytes and `close()` the exit code. The app's output goes to `log_path`, which is `<home>/app.log`; later test programs report through it. With `auto_release=False` the test calls `release(buffer)` itself. `disconnect()` closes only the socket. `LD_LIBRARY_PATH` follows `MOGRIX_APP_DIR` when a test changes that. `HostSim` applies all of section 2.3; `env` adds to or replaces those values. By default it answers every FRAME with RELEASE, also during `close()`. `tap` holds the button for 100 ms. `HostSim(argv, home, env=None, auto_release=True)` as a context manager. Unless `env` sets it, `MOGRIX_APP_DIR` is the folder above the program's own folder. One background thread reads the socket and answers; all methods may be called from any thread. `wait_frame(timeout=5)` returns the next frame that arrives after the call and raises `TimeoutError` if none does. `latest_frame()` returns the newest frame, or None. `wait_stable(quiet=0.5, timeout=10)` returns the picture once it has not changed for `quiet` seconds, also while equal frames keep coming. `frames` counts the frames received. `buffer(n)` returns the current bytes of a buffer, also one the app holds. A protocol error raises `ProtocolError`, and an app that ended by itself raises `AppEnded`, from whichever method is called next. Exit codes are as in `subprocess`: negative for a signal. `close()` kills the process group after 2 seconds. Other methods: `key(code, down)`, `tap(code)`, `wheel(n)`, `visible(on)`, `close()`, `save_png(path)`. Use `os.memfd_create`, `socket.socketpair` and `zlib`. Add no new dependencies.
 - Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml && uv run pytest -q tests/y2/test_hostsim.py`
 
 ### S2 SDL2 recipe
 - Kind: check
 - Who: haiku
 - Needs: B1
-- Do: Write `targets/y2/sdl2/recipe.yaml` for SDL 2.32.10, from the `libsdl-org/SDL` release archive. File `SDL2-2.32.10.tar.gz`, SHA-256 `5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165`. Use CMake with `-DSDL_RPATH=OFF -DSDL_STATIC=OFF -DSDL_TEST=OFF -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_VULKAN=OFF -DSDL_DUMMYVIDEO=ON -DSDL_DUMMYAUDIO=ON`. Build for `host`.
+- Do: Write `targets/y2/sdl2/recipe.yaml` for SDL 2.32.10, from the `libsdl-org/SDL` release archive. File `SDL2-2.32.10.tar.gz`, SHA-256 `5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165`. URL: `https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz`. `name: sdl2`, `licenses: [LICENSE.txt]`. SDL refuses to be built inside its source folder, so keep the `build` folder. Use CMake with `-DSDL_RPATH=OFF -DSDL_STATIC=OFF -DSDL_TEST=OFF -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_VULKAN=OFF -DSDL_DUMMYVIDEO=ON -DSDL_DUMMYAUDIO=ON`. Build for `host`.
 - Test: `uv run mogrix y2 build sdl2 --target host && test -e ${Y2_PREFIX:-/mnt/build/y2/prefix}/host/lib/libSDL2-2.0.so.0`
 
 ### S3 Backend: connect and draw
@@ -582,9 +588,9 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Who: sonnet
 - Needs: S1, S2, E6
 - Files: `targets/y2/sdl2/recipe.yaml`, `targets/y2/sdl2/transform.yaml`, `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `targets/y2/sdl2/files/SDL_mogrixvideo.h`, `tests/y2/sdlapp.c`, `tests/y2/conftest.py`, `tests/y2/test_sdl_video.py`
-- Red: `sdlapp.c` is a small SDL program with one mode per test. `test_display_is_480x360`, `test_window_pixels_reach_the_host` (red, green and blue corners in the right places and byte order), `test_software_renderer_works_when_accelerated_is_asked_for`, `test_never_draws_into_an_unreleased_buffer`, `test_driver_not_offered_without_MOGRIX_HOST_FD`.
+- Red: `sdlapp.c` is a small SDL program with one mode per test. `test_display_is_480x360`, `test_window_pixels_reach_the_host` (red, green and blue corners in the right places and byte order), `test_software_renderer_works_when_accelerated_is_asked_for`, `test_never_draws_into_an_unreleased_buffer` (with `auto_release=False`, read the held buffer with `buffer(n)` while the program keeps drawing, and see that it does not change), `test_driver_not_offered_without_MOGRIX_HOST_FD` (a guard that passes at red; run the program directly, not through `HostSim`).
 - Fails with: SDL reports that video driver `mogrix` is not available
-- Green: Copy the shape of SDL's `src/video/dummy/`; its framebuffer functions are in `SDL_nullframebuffer.c`. Implement `CreateWindowFramebuffer`, `UpdateWindowFramebuffer` and `DestroyWindowFramebuffer`. If both buffers are with the host, wait up to 100 ms, then drop the frame. Give the new window mouse and keyboard focus. Add the two files with `add_files`. Register `MOGRIX_bootstrap` through `transform.yaml`, next to every place that handles `DUMMY` video: `CMakeLists.txt` near line 1251, `include/SDL_config.h.cmake` (`SDL_VIDEO_DRIVER_DUMMY`), `src/video/SDL_sysvideo.h` and the list in `src/video/SDL_video.c`. Put it before `DUMMY_bootstrap`.
+- Green: Copy the shape of SDL's `src/video/dummy/`; its framebuffer functions are in `SDL_nullframebuffer.c`. Implement `CreateWindowFramebuffer`, `UpdateWindowFramebuffer` and `DestroyWindowFramebuffer`. If both buffers are with the host, wait up to 100 ms, then drop the frame. Give the new window mouse and keyboard focus. Add the two files with `add_files`, to `src/video/mogrix/`, and add that folder to CMake's sources as is done for `dummy`. While it waits for WELCOME or RELEASE it may read other messages: keep those in a queue for `PumpEvents` (S4) and lose none. Register `MOGRIX_bootstrap` through `transform.yaml`, next to every place that handles `DUMMY` video: `CMakeLists.txt` near line 1251, `include/SDL_config.h.cmake` (`SDL_VIDEO_DRIVER_DUMMY`), `src/video/SDL_sysvideo.h` and the list in `src/video/SDL_video.c`. Put it before `DUMMY_bootstrap`.
 - Test: `uv run mogrix y2 build sdl2 --target host && uv run pytest -q tests/y2/test_sdl_video.py`
 
 ### S4 Backend: wheel and buttons in menus
@@ -612,9 +618,9 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Who: haiku
 - Needs: S5
 - Files: `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `tests/y2/sdlapp.c`, `tests/y2/test_sdl_lifecycle.py`
-- Red: `test_close_is_a_quit_event`, `test_no_frames_while_hidden`, `test_hidden_and_shown_window_events`, `test_fullscreen_window_stays_480x360_when_hidden`, `test_last_frame_is_sent_when_shown_again`, `test_host_disappearing_is_a_quit_event`.
+- Red: `test_close_is_a_quit_event`, `test_no_frames_while_hidden` (with a program that redraws all the time), `test_hidden_and_shown_window_events`, `test_fullscreen_window_stays_480x360_when_hidden` (it first waits for the HIDDEN event), `test_last_frame_is_sent_when_shown_again`, `test_host_disappearing_is_a_quit_event`.
 - Fails with: no quit event arrives
-- Green: VISIBLE 0 and 1 deliver `SDL_WINDOWEVENT_HIDDEN` and `SDL_WINDOWEVENT_SHOWN` with `SDL_PushEvent`. Do not use `SDL_SendWindowEvent`: it leaves fullscreen and changes the window's size. Handle CLOSE, VISIBLE and end of file on the socket.
+- Green: VISIBLE 0 and 1 deliver `SDL_WINDOWEVENT_HIDDEN` and `SDL_WINDOWEVENT_SHOWN` with `SDL_PushEvent`. Do not use `SDL_SendWindowEvent`: it leaves fullscreen and changes the window's size. SDL's renderer goes on drawing while hidden on Linux, so the backend must drop those frames and keep the last. Handle CLOSE, VISIBLE and end of file on the socket.
 - Test: `uv run mogrix y2 build sdl2 --target host && uv run pytest -q tests/y2/test_sdl_lifecycle.py`
 
 ### S7 Play in a browser
@@ -624,7 +630,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Files: `mogrix/y2/play.py`, `mogrix/y2/cmd_play.py`, `tests/y2/test_play.py`
 - Red: `test_page_loads`, `test_stream_sends_png_frames`, `test_posted_wheel_and_keys_reach_the_app`, `test_listens_on_localhost_by_default`, `test_stops_the_app_on_exit`.
 - Fails with: `NotImplementedError` from the server stub
-- Green: The tests use `mogrix-testapp`. `uv run mogrix y2 play <recipe or program path>`, using only Python's `http.server`. The page shows the screen at real size and at double size. The mouse wheel is the click wheel, at most one click each 31 ms. Enter is Select and Escape is Back. Arguments after a program path go to the program. For a recipe name, run its `exec` from the host prefix, with `MOGRIX_APP_DIR` set to that prefix.
+- Green: The tests use `mogrix-testapp`. `uv run mogrix y2 play <recipe or program path>`, using only Python's `http.server`. An argument with a `/` is a program path; anything else is a recipe name. `HOME` is `$W/play/<name>`, kept between runs. A browser that connects late gets the newest frame at once. The page shows the screen at real size and at double size. The mouse wheel is the click wheel, at most one click each 31 ms. Enter is Select and Escape is Back. Arguments after a program path go to the program. For a recipe name, run its `exec` from the host prefix, with `MOGRIX_APP_DIR` set to that prefix.
 - Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml && uv run pytest -q tests/y2/test_play.py`
 
 ## Lane B: Building and bundling
@@ -693,11 +699,17 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 
 One worker at a time. All tests run the game in the pretend player. Pictures go to `$W/shots/<ID>/`, and the worker must look at them.
 
+**Where things are.** The prefix is `mogrix.y2.recipe.prefix_dir("host")`, which follows `Y2_PREFIX`. Each transformed source stays in `<prefix>/src/<name>/`. The pretend player is `HostSim` in `mogrix/y2/hostsim.py` (S1). The test app is `targets/y2/apphost/target/debug/mogrix-testapp`. Programs find our SDL2 through `LD_LIBRARY_PATH`, which is `$MOGRIX_APP_DIR/lib`, so run them with `MOGRIX_APP_DIR` set to the prefix or to a full copy of the app. This computer has no SDL2 headers of its own.
+
+**Recipes.** The format is checked by `mogrix/y2/recipe.py`; read it first. Required: `name` (the folder's name), `version` (quoted), `source` (full URL), `sha256`, `licenses` (paths inside the source) and `steps`. Optional: `needs` and, for apps, `app`. Each step is its own `sh -e -c` in the unpacked source folder. Steps get only the variables that `_step_environment` in `mogrix/y2/build.py` sets, among them `$PREFIX`, `$TARGET`, `$HOST`, `$STAGE`, `$JOBS` and `$CMAKE_ARGS` (use it without quotes). The archives are already in `/mnt/build/y2/dl/<sha256>`, so a wrong URL would not show: check it with `curl -sIL`. CMake projects take these three steps, plus their own options: `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release $CMAKE_ARGS ...`, `cmake --build build -j "$JOBS"`, `cmake --install build`.
+
+**Rules (`transform.yaml`).** Read `mogrix/source_transform.py` and `mogrix/text_transforms.py`. A text replacement has `file`, `match`, `replace` and `expected_count`. It changes only the first match unless `all: true` is set, even when `expected_count` is higher: use `all: true` whenever `expected_count` is above 1.
+
 ### L1 Its three SDL libraries
 - Kind: check
 - Who: haiku
 - Needs: S6, B1
-- Do: Write recipes for the three libraries below, from the `libsdl-org` release archives. Build for `host`.
+- Do: Write recipes for the three libraries below, from the `libsdl-org` release archives. Name them `sdl2_image`, `sdl2_ttf` and `sdl2_mixer`, each with `needs: [sdl2]` and `licenses: [LICENSE.txt]`; `sdl2_ttf` also lists `external/freetype/LICENSE.TXT` and FreeType's own `docs/FTL.TXT`. The URLs are `https://github.com/libsdl-org/<SDL_image|SDL_ttf|SDL_mixer>/releases/download/release-<version>/<SDL2_image|SDL2_ttf|SDL2_mixer>-<version>.tar.gz`. Build for `host`.
   - SDL2_image 2.8.12, SHA-256 `393f5efb50536ec13ca4f4affb69cc9966d3c3f969e6c5e701faddf9f9785381`. Keep `SDL2IMAGE_BACKEND_STB` and `SDL2IMAGE_PNG` on. Turn off `SDL2IMAGE_SAMPLES` and the AVIF, JXL, TIF and WEBP options.
   - SDL2_ttf 2.24.0, SHA-256 `0b2bf1e7b6568adbdbc9bb924643f79d9dedafe061fa1ed687d1d9ac4e453bfd`. `SDL2TTF_VENDORED=ON`, `SDL2TTF_HARFBUZZ=OFF`, `SDL2TTF_SAMPLES=OFF`.
   - SDL2_mixer 2.8.2, SHA-256 `938dff531d00ace2296557a6599abe6f34599e2f34f0a4a08a397e2ccac8b8f7`. Keep `SDL2MIXER_WAVE` on. Turn off `SDL2MIXER_SAMPLES` and the CMD, FLAC, GME, MOD, MP3, MIDI, OPUS, VORBIS and WAVPACK options. For Vorbis use `-DSDL2MIXER_VORBIS=OFF`.
@@ -707,17 +719,17 @@ One worker at a time. All tests run the game in the pretend player. Pictures go 
 - Kind: check
 - Who: haiku
 - Needs: L1
-- Do: Write `targets/y2/lbreakouthd/recipe.yaml` for 1.2.4 from `https://sourceforge.net/projects/lgames/files/lbreakouthd/lbreakouthd-1.2.4.tar.gz/download`, SHA-256 `4732c3852ba0030fecca65689591ac582c86af46b1a21b274640ffc6cd8fc826`. Use its `configure` with `--disable-nls`. For ARM also pass `--host=$HOST`. Under `app` set `id: lbreakouthd`, `name: LBreakoutHD` and `exec: bin/lbreakouthd`. Its data belongs in `share/lbreakouthd`. Make no source changes yet.
+- Do: Write `targets/y2/lbreakouthd/recipe.yaml` for 1.2.4 from `https://sourceforge.net/projects/lgames/files/lbreakouthd/lbreakouthd-1.2.4.tar.gz/download`, SHA-256 `4732c3852ba0030fecca65689591ac582c86af46b1a21b274640ffc6cd8fc826`. `needs: [sdl2, sdl2_image, sdl2_ttf, sdl2_mixer]`, `licenses: [COPYING]`. Use its `configure` with `--prefix=$PREFIX --disable-nls`, and for ARM also `--host=$HOST`: `if [ "$TARGET" = arm ]; then set -- --host="$HOST"; fi; ./configure "$@" ...`. Under `app` set `id: lbreakouthd`, `name: LBreakoutHD` and `exec: bin/lbreakouthd`. Its data belongs in `share/lbreakouthd`. Make no source changes yet.
 - Test: `uv run mogrix y2 build lbreakouthd --target host && test -x ${Y2_PREFIX:-/mnt/build/y2/prefix}/host/bin/lbreakouthd`
 
 ### L3 Find its data from the app folder
 - Kind: code
 - Who: sonnet
 - Needs: L2, E7
-- Files: `targets/y2/lbreakouthd/recipe.yaml`, `targets/y2/lbreakouthd/transform.yaml`, `tests/y2/test_lbreakouthd_start.py`
-- Red: `test_runs_from_a_moved_folder`: copy the install elsewhere, rename the original `share/lbreakouthd` in the prefix while the test runs (and restore it afterwards), set `MOGRIX_APP_DIR`, and expect a first frame within 10 seconds that is not one flat colour. `test_starts_a_level_from_a_moved_folder`. `test_writes_only_under_home`: make the app folder read-only and check that config and high scores are in `$HOME/.lbreakouthd`.
+- Files: `targets/y2/lbreakouthd/recipe.yaml`, `targets/y2/lbreakouthd/transform.yaml`, `tests/y2/lbhelpers.py`, `tests/y2/test_lbreakouthd_start.py`
+- Red: `test_runs_from_a_moved_folder`: copy `bin/`, `lib/` and `share/lbreakouthd/` elsewhere, rename the original `share/lbreakouthd` in the prefix while the test runs (and restore it afterwards), set `MOGRIX_APP_DIR`, and expect a first frame within 10 seconds that is not one flat colour. `test_starts_a_level_from_a_moved_folder`. `test_writes_only_under_home`: make the app folder read-only and check that config and high scores are in `$HOME/.lbreakouthd`.
 - Fails with: no first frame from the moved folder, because the data folder is fixed at build time and has been renamed
-- Green: Configure with `--datadir=/nonexistent --localstatedir=/nonexistent`, install with `make install DESTDIR=$STAGE`, then copy `$STAGE/nonexistent/lbreakouthd` to `$PREFIX/share/` and `$STAGE$PREFIX/bin/lbreakouthd` to `$PREFIX/bin/`. The data can then only be found through `MOGRIX_APP_DIR`. Through rules, make every use of `DATADIR` look in `$MOGRIX_APP_DIR/share/lbreakouthd`, and do the same for `SRC_DIR` in `libgame/levels.c`. It is used in `selectdlg.cpp`, `tools.cpp`, `clientgame.cpp`, `view.cpp`, `theme.cpp` and `theme.h`. `hiscores.cpp` falls back to `$HOME` by itself, because `/nonexistent` is not writable. Keep that. Keep high scores and settings under `$HOME`.
+- Green: Put what L4 to L7 will need in `lbhelpers.py`: start the game with a fresh or given `HOME`, wait for the settled menu, move to a menu item and select it, start a game and wait until it can be played, read the config file, save a picture. After every fade the game throws away all input for up to half a second, and a menu item's highlight and tooltip fade in over about a second, so before each click and each comparison wait with `wait_stable(quiet=1.5)`. A running game never stands still: there, wait for a condition instead. Configure with `--datadir=/nonexistent --localstatedir=/nonexistent`, install with `make install DESTDIR=$STAGE`, then copy `$STAGE/nonexistent/lbreakouthd` to `$PREFIX/share/` and `$STAGE$PREFIX/bin/lbreakouthd` to `$PREFIX/bin/`. The data can then only be found through `MOGRIX_APP_DIR`. Through rules, make every use of `DATADIR` look in `$MOGRIX_APP_DIR/share/lbreakouthd`, and do the same for `SRC_DIR` in `libgame/levels.c`. It is used in `selectdlg.cpp`, `tools.cpp`, `clientgame.cpp`, `view.cpp`, `theme.cpp` and `theme.h`. `hiscores.cpp` falls back to `$HOME` by itself, because `/nonexistent` is not writable. Keep that. Keep high scores and settings under `$HOME`.
 - Test: `uv run mogrix y2 build lbreakouthd --target host && uv run pytest -q tests/y2/test_lbreakouthd_start.py`
 
 ### L4 Y2 defaults
@@ -725,9 +737,9 @@ One worker at a time. All tests run the game in the pretend player. Pictures go 
 - Who: haiku
 - Needs: L3
 - Files: `targets/y2/lbreakouthd/transform.yaml`, `tests/y2/test_lbreakouthd_defaults.py`
-- Red: `test_first_run_config`: after one start and stop, the written config says Classic theme, fullscreen, relative motion, sound off and player "Player". `test_picture_fills_480x360`: no black border on any side of the menu.
+- Red: `test_first_run_config`: after one start and stop, the written config says Classic theme, fullscreen, relative motion, sound off and player "Player". `test_picture_fills_480x360`: no edge row or column of the menu is all one colour (an unused border is painted 2,2,2 and not black). `test_menu_draws_at_most_70_frames_a_second`: count frames over 2 seconds in a settled menu.
 - Fails with: the written config has the upstream defaults
-- Green: Change the defaults in the `Config` constructor in `src/config.cpp` through rules: `player_names[0]`, `rel_motion`, `sound`, `gp_enabled` and the theme.
+- Green: Change the defaults in the `Config` constructor in `src/config.cpp` through rules: `player_names[0]`, `rel_motion`, `sound`, `gp_enabled` and the theme. The values: `player_names[0] = "Player"`, `rel_motion = 1`, `sound = 0`, `gp_enabled = 0`, `theme = "Classic"`; check them all in the written config, and check that `theme_id` ends up matching. The menu loop in `View::runMenu` calls `SDL_Delay(10)` only `if (config.fps)`, because it counts on the display to slow it down. Ours does not, so make it wait 16 ms always, or the menu drains the battery.
 - Test: `uv run mogrix y2 build lbreakouthd --target host && uv run pytest -q tests/y2/test_lbreakouthd_defaults.py`
 
 ### L5 Menus and starting a game
@@ -741,14 +753,14 @@ One worker at a time. All tests run the game in the pretend player. Pictures go 
   - Main: New Game, Resume Game, Settings, Quit.
   - New Game: Start Original Levels, Difficulty, Back.
   - Settings (the old Advanced menu, now directly under Main): Paddle Style, Ball Layer, Bonus Levels, Back.
-  Never leave two separators together, or one first or last. `graphicsMenu` must still point to a real menu. List items change only on Left, Right or a mouse button, so in `MenuItemRange::handleEvent` in `src/menu.h` make Return act like Right.
+  Never leave two separators together, or one first or last. `graphicsMenu` must still point to a real menu. The Advanced menu's own Back item leads to `mOptions`, which can no longer be reached: point it at `rootMenu.get()`. Remove "Press H during game for highscores." from `renderMenu`. Buttons the player lacks must not be needed by a default: `return_on_click` 0 returns stuck balls by itself, so keep it. List items change only on Left, Right or a mouse button, so in `MenuItemRange::handleEvent` in `src/menu.h` make Return act like Right.
 - Test: `uv run mogrix y2 build lbreakouthd --target host && uv run pytest -q tests/y2/test_lbreakouthd_menu.py`
 
 ### L6 Playing with the wheel
 - Kind: check
 - Who: sonnet
 - Needs: L5
-- Do: Write `tests/y2/test_lbreakouthd_play.py`, finding the paddle by comparing pictures: `test_wheel_moves_paddle_both_ways`, `test_paddle_crosses_in_15_to_40_clicks`, `test_select_launches_the_ball`. By calculation, 16 pixels a click crosses in about 25 clicks, so these should pass at once. If the count is wrong, change the `motion_mod` default in `src/config.cpp` through a rule and commit both together.
+- Do: Write `tests/y2/test_lbreakouthd_play.py`, finding the paddle by comparing pictures, and only once the game can be played, because clicks during the opening fade are lost: `test_wheel_moves_paddle_both_ways`, `test_paddle_crosses_in_15_to_40_clicks`, `test_select_launches_the_ball`. By calculation, 16 pixels a click crosses in about 25 clicks, so these should pass at once. If the count is wrong, change the `motion_mod` default in `src/config.cpp` through a rule and commit both together.
 - Test: `uv run mogrix y2 build lbreakouthd --target host && uv run pytest -q tests/y2/test_lbreakouthd_play.py`
 
 ### L7 Pause and quit without a keyboard
@@ -756,9 +768,9 @@ One worker at a time. All tests run the game in the pretend player. Pictures go 
 - Who: sonnet
 - Needs: L6
 - Files: `targets/y2/lbreakouthd/transform.yaml`, `tests/y2/test_lbreakouthd_quit.py`
-- Red: `test_back_pauses_and_back_again_resumes`, `test_back_then_select_leaves_the_game`, `test_no_text_mentions_y_n` (read the transformed `src/view.cpp`), `test_every_waiting_screen_can_be_left` (messages, high scores and game over), `test_close_saves_and_exits_within_2_seconds`, `test_high_score_survives_restart` (first put a chart with very low scores in `$HOME`; lose every life, then press Back at "Buy Continue?", because quitting early saves the game and not the score), `test_close_works_at_every_moment` (in a menu, a fade, a message, a prompt, a held Escape and play), `test_hidden_pauses_the_game`, `test_close_during_a_prompt_is_not_a_yes`.
+- Red: `test_back_pauses_and_back_again_resumes`, `test_back_then_select_leaves_the_game`, `test_no_text_mentions_y_n` (no `_("...")` string in the transformed `src/view.cpp`), `test_every_waiting_screen_can_be_left` (messages, high scores and game over), `test_close_saves_and_exits_within_2_seconds`, `test_high_score_survives_restart` (first put a chart with very low scores in `$HOME`; lose every life, then press Back at "Buy Continue?", because quitting early saves the game and not the score), `test_close_works_at_every_moment` (in a menu, a fade, a message, a prompt, a held Escape and play), `test_hidden_pauses_the_game`, `test_close_during_a_prompt_is_not_a_yes` (at "Buy Continue?": the score is not spent and is in the high scores), `test_close_during_play_keeps_the_game` (also during a fade and at a message between lives: the save file exists afterwards and Resume Game works). Tests that lose lives park the paddle at one side and choose Hard; give them their own long time limit, share one run where possible, and never depend on where the ball goes. Pausing, resuming, leaving a game and leaving the waiting screens already work upstream: list those as guards that pass at red.
 - Fails with: "y/n" is still on screen, and a close during a prompt counts as yes
-- Green: `waitForConfirmation()` in `src/sdl.cpp` already takes Return as yes and Escape as no, so only the wording needs a rule: change "y/n" in `src/view.cpp` to "Select: quit. Back: keep playing." At "Buy Continue?" it is "Select: continue. Back: end game." Fix one bug: `waitForConfirmation()` returns -1 when the app is asked to quit, and `View::showInfo` turns that into yes. At "Buy Continue?" that spends the whole score. After Escape the same function waits only for the key to come up and ignores everything else, so a close there is lost: handle `SDL_QUIT` in that loop too. A close must mean no, set `quitReceived`, and leave the game. Make quitting stick everywhere: `waitForInputRelease` and `waitForKey` flush all events and can lose `SDL_QUIT`, and `run()` looks only at `leave`. Check for `SDL_QUIT` before flushing, leave `run()` when `quitReceived` is set, and skip fades from then on, because scores are saved only after them. On `SDL_WINDOWEVENT_HIDDEN` during play, open the Quit prompt, which pauses the game.
+- Green: `waitForConfirmation()` in `src/sdl.cpp` already takes Return as yes and Escape as no, so only the wording needs a rule: change "y/n" in `src/view.cpp` to "Select: quit. Back: keep playing." At "Buy Continue?" it is "Select: continue. Back: end game." At "Restart level?", which needs a keyboard to reach, it is "Select: restart. Back: keep playing." Fix one bug: `waitForConfirmation()` returns -1 when the app is asked to quit, and `View::showInfo` turns that into yes. At "Buy Continue?" that spends the whole score. After Escape the same function waits only for the key to come up and ignores everything else, so a close there is lost: handle `SDL_QUIT` in that loop too. A close must mean no, set `quitReceived`, and leave the game. Make quitting stick everywhere: `waitForInputRelease` and `waitForKey` flush all events and can lose `SDL_QUIT`, and `run()` looks only at `leave`. The simplest way to lose neither `SDL_QUIT` nor `SDL_WINDOWEVENT_HIDDEN` is an `SDL_AddEventWatch` callback that records them when they are posted, whatever is flushed later. Whichever way you choose, check for `SDL_QUIT` before flushing, leave `run()` when `quitReceived` is set, and skip fades from then on, because scores are saved only after them. After its loop `run()` deletes the saved game unless `resumeLater` is set, so a close that is not game over must set `resumeLater` too; a close at "Buy Continue?" is game over and must record the score. On `SDL_WINDOWEVENT_HIDDEN` during play, open the Quit prompt, which pauses the game.
 - Test: `uv run mogrix y2 build lbreakouthd --target host && uv run pytest -q tests/y2/test_lbreakouthd_quit.py`
 
 ### L8 Owner plays it (gate G1)
