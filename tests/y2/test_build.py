@@ -261,11 +261,27 @@ def test_steps_run_in_order_with_target_environment(tmp_path, prefix, monkeypatc
     assert env["HOME"] != os.environ["HOME"] and env["HOME"].startswith(str(prefix))
     assert env["TMPDIR"].startswith(str(prefix))
     assert env["STAGE"].startswith(str(prefix))
-    assert not {"CFLAGS", "PKG_CONFIG_LIBDIR", "MAKEFLAGS", "SECRET_THING"} & set(env)
+    assert "inherited" not in env.values()
+    assert not {"PKG_CONFIG_LIBDIR", "MAKEFLAGS", "SECRET_THING"} & set(env)
 
     make(tmp_path, steps=[steps[3]])  # sh -e: a failing line ends the step
     failed()
     assert not (prefix / "after-false").exists()
+
+
+def test_programs_do_not_hold_the_build_folder(tmp_path, prefix):
+    code = '#include <cstdio>\nint main(void) { std::puts(__FILE__); }\n'
+    make(tmp_path, members={**SOURCE, "pkg-1.0/a.cc": code,
+                            "pkg-1.0/a.c": code.replace("cstdio", "stdio.h")
+                                               .replace("std::", "")},
+         steps=['mkdir -p "$PREFIX/bin"',
+                '$CC $CFLAGS -g -o "$PREFIX/bin/c" "$PWD/a.c"',
+                '$CXX $CXXFLAGS -g -o "$PREFIX/bin/cxx" "$PWD/a.cc"'])
+    ok()
+    for name in ("c", "cxx"):
+        data = (prefix / "bin" / name).read_bytes()
+        assert str(prefix).encode() not in data
+        assert b"./src/demo/a.c" in data
 
 
 def test_prefix_comes_before_system_libraries(tmp_path, prefix):

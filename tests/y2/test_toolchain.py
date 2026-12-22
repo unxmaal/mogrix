@@ -117,7 +117,8 @@ def test_environment_points_at_the_arm_compiler(isolated):
 def test_flags_are_cortex_a7_hard_float(isolated):
     fake_toolchain(recipe.WORK / "toolchain")
     env = toolchain.environment("arm")
-    flags = {"-mtune=cortex-a7", "-mfpu=neon-vfpv4", "-mfloat-abi=hard"}
+    flags = {"-mtune=cortex-a7", "-mfpu=neon-vfpv4", "-mfloat-abi=hard",
+             "-ffile-prefix-map={prefix}=."}
     assert flags <= set(env["CFLAGS"].split())
     assert flags <= set(env["CXXFLAGS"].split())
     assert env["LDFLAGS"] == "-static-libgcc -static-libstdc++"
