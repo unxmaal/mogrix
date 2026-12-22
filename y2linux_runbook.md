@@ -260,8 +260,8 @@ Every task has the same fields so that `tdd_check.py` can read them. `Who` is ha
 - Kind: check
 - Who: haiku
 - Needs: O2
-- Do: Run the test command and save the summary to `docs/y2/evidence/O3.md`. On 2026-12-22 it was 472 passed and 1 failed (`test_convert_srpm_copies_compat_sources`). Do not fix that test here. Once the owner has committed `mogrix/rule_index.py`, run the same command in a fresh worktree; the result must be the same.
-- Test: `uv run pytest -q`
+- Do: Run `uv run pytest -q` in the main checkout and save the summary to `docs/y2/evidence/O3.md`. On 2026-12-22 it was 472 passed and 1 failed (`test_convert_srpm_copies_compat_sources`). Do not fix that test here. Once the owner has committed `mogrix/rule_index.py`, run the same command in a fresh worktree; the result must be the same.
+- Test: `uv run pytest -q --ignore tests/test_rule_index.py --deselect tests/test_srpm_handling.py::test_convert_srpm_copies_compat_sources`
 
 ### O4 Run unmodified Reborn's tests
 - Kind: check
@@ -274,8 +274,8 @@ Every task has the same fields so that `tdd_check.py` can read them. `Who` is ha
 - Kind: check
 - Who: sonnet
 - Needs: O1, O2
-- Do: In `$W/src/Y2Linux` run the test command with output to `$W/logs/O5.log`. Follow `docs/BUILDING.md` sections 1 to 4. Both clones must be clean. Record the time, disk use and SHA-256 of `/usr/bin/reborn` in `docs/y2/evidence/O5.md`.
-- Test: `cd /mnt/build/y2/src/Y2Linux && python3 tools/production/build.py --output out/y2-build --public`
+- Do: In `$W/src/Y2Linux` run `python3 tools/production/build.py --output out/y2-build --public` with output to `$W/logs/O5.log`. Follow `docs/BUILDING.md` sections 1 to 4. Both clones must be clean. Record the time, disk use and SHA-256 of `/usr/bin/reborn` in `docs/y2/evidence/O5.md`.
+- Test: `test -x /mnt/build/y2/src/Y2Linux/out/y2-build/buildroot/target/usr/bin/reborn && test -s docs/y2/evidence/O5.md`
 
 ### O6 Check signature support on the player's OpenSSL
 - Kind: check
@@ -405,8 +405,8 @@ All tests call `transform_project` or the CLI on small trees in `tmp_path`. The 
 - Kind: check
 - Who: haiku
 - Needs: E7
-- Do: Run the test command. The only failure allowed is the one recorded in O3. The one existing user, `rules/transforms/opencode-strip.yaml`, cannot be run here because its source tree is not on this machine. Instead confirm that all seven of its AST rules set `expected_count: 1` and that each named capture appears in its query. Save results to `docs/y2/evidence/E8.md`.
-- Test: `uv run pytest -q`
+- Do: Run the test command, which leaves out the two known problems from O3. The one existing user, `rules/transforms/opencode-strip.yaml`, cannot be run here because its source tree is not on this machine. Instead confirm that all seven of its AST rules set `expected_count: 1` and that each named capture appears in its query. Save results to `docs/y2/evidence/E8.md`.
+- Test: `uv run pytest -q --ignore tests/test_rule_index.py --deselect tests/test_srpm_handling.py::test_convert_srpm_copies_compat_sources`
 
 ## Lane H: The app host crate
 
@@ -436,9 +436,9 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Kind: code
 - Who: haiku
 - Needs: H2
-- Files: `targets/y2/apphost/src/bin/mogrix-testapp.rs`, `targets/y2/apphost/tests/testapp.rs`
+- Files: `targets/y2/apphost/src/sys.rs`, `targets/y2/apphost/src/bin/mogrix-testapp.rs`, `targets/y2/apphost/tests/testapp.rs`
 - Red: Run it with a real socket and memfd. Each mode is its first argument:
-  - `good`: `good_app_says_hello_and_draws`, `wheel_changes_the_colour`, `close_exits_0_and_saves_a_counter`.
+  - `good`: `good_app_says_hello_and_draws`, `wheel_changes_the_colour`, `each_key_down_changes_the_colour`, `close_exits_0_and_saves_a_counter`.
   - `crash`: `crash_ends_by_a_signal`.
   - `freeze`: `freeze_ignores_close_and_stops_reading`.
   - `badmsg`: `badmsg_sends_7_bytes`.
@@ -449,7 +449,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
   - `badbuffer`: `badbuffer_sends_frame_2`.
   - `badversion`: `badversion_sends_hello_2`.
 - Fails with: no HELLO arrives, because the stub exits at once
-- Green: Take the mode from its first argument. Save the counter in `$HOME/counter`.
+- Green: Put the app's side of the socket and memory mapping in `sys.rs`. Take the mode from its first argument. Save the counter in `$HOME/counter`.
 - Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test testapp`
 
 ### H4 Starting a process
@@ -496,21 +496,21 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Kind: code
 - Who: sonnet
 - Needs: H7
-- Files: `targets/y2/apphost/src/bundle.rs`, `targets/y2/apphost/tests/bundle.rs`, `targets/y2/apphost/tests/common/mod.rs`
-- Red: The test helper builds a `.run` with a fresh key. `good_bundle_verifies`, `changed_manifest_is_refused`, `changed_payload_is_refused`, `other_key_is_refused`, `short_file_is_refused`, `extra_bytes_are_refused`, `missing_openssl_is_an_error`, `stub_is_never_run` (the stub would create a marker file).
+- Files: `targets/y2/apphost/src/bundle.rs`, `targets/y2/apphost/src/testkit.rs`, `targets/y2/apphost/src/lib.rs`, `targets/y2/apphost/Cargo.toml`, `targets/y2/apphost/tests/bundle.rs`
+- Red: The module `testkit`, behind a Cargo feature of that name, makes a fresh key and builds signed `.run` files; Reborn's tests use it later. `good_bundle_verifies`, `changed_manifest_is_refused`, `changed_payload_is_refused`, `other_key_is_refused`, `short_file_is_refused`, `extra_bytes_are_refused`, `missing_openssl_is_an_error`, `stub_is_never_run` (the stub would create a marker file).
 - Fails with: `todo!()` in `Bundle::open`
-- Green: `Bundle::open(path, key)`. Check the signature, then size and hash. `Bundle::open_with(path, key, openssl)` takes the program's path for tests. Open the file once and use that handle throughout, so it cannot be swapped.
-- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test bundle`
+- Green: `Bundle::open(path, key)`. Check the signature, then size and hash. `Bundle::open_with(path, key, openssl)` takes the program's path for tests. No hash crate is available: compute SHA-256 by feeding the payload to `openssl dgst -sha256 -r` on standard input. Open the file once and use that handle throughout, so it cannot be swapped.
+- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --features testkit --test bundle`
 
 ### H9 Unpack safely
 - Kind: code
 - Who: sonnet
 - Needs: H8
 - Files: `targets/y2/apphost/src/unpack.rs`, `targets/y2/apphost/tests/unpack.rs`
-- Red: `unpacks_files_and_modes` (755 if executable, otherwise 644), `dotdot_is_refused`, `absolute_path_is_refused`, `symlink_is_refused`, `hard_link_is_refused`, `device_is_refused`, `too_many_entries_is_refused`, `too_much_data_is_refused` (with a header that states a false size), `missing_exec_is_refused`, `exec_without_execute_bit_is_refused`, `nothing_is_written_outside_the_target`.
+- Red: `unpacks_files_and_modes` (755 if executable, otherwise 644), `dotdot_is_refused`, `absolute_path_is_refused`, `symlink_is_refused`, `hard_link_is_refused`, `device_is_refused`, `too_many_entries_is_refused`, `too_much_data_is_refused`, `truncated_archive_is_refused`, `missing_exec_is_refused`, `exec_without_execute_bit_is_refused`, `nothing_is_written_outside_the_target`.
 - Fails with: `todo!()` in the unpack function
-- Green: Check each entry before writing. Count bytes while unpacking; do not trust the header.
-- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test unpack`
+- Green: Take the limits as an argument, so tests can use small ones. Check each entry before writing. Count bytes while unpacking; do not trust the header.
+- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --features testkit --test unpack`
 
 ### H10 Install, update and remove
 - Kind: code
@@ -519,8 +519,8 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Files: `targets/y2/apphost/src/fsys.rs`, `targets/y2/apphost/src/install.rs`, `targets/y2/apphost/tests/install.rs`
 - Red: `fresh_install_layout`, `folders_are_0755_under_umask_077`, `state_folder_belongs_to_the_app_user`, `update_switches_current_and_keeps_one_old`, `same_build_again_is_fine`, `failed_update_keeps_the_old_one`, `leftover_tmp_is_cleaned`, `second_installer_waits_or_fails_cleanly`, `low_space_is_refused` (free space passed in as a function), `remove_keeps_state`, `remove_with_state`, `stop_after_each_step_leaves_a_working_app` (loop over an injected failure at every step).
 - Fails with: `todo!()` in the install function
-- Green: Set modes explicitly, because Reborn runs with umask 077. Create `state/<id>`, mode 700, owned by the user passed in: 990 on the player, the current user in tests. Follow section 2.6. Replace `current` by renaming a new symlink over it.
-- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test install`
+- Green: Set modes explicitly, because Reborn runs with umask 077. Create `state/<id>`, mode 700, owned by the user passed in: 990 on the player, the current user in tests. One test passes another user's number and expects a permission error, which shows that ownership is really set. Follow section 2.6. Replace `current` by renaming a new symlink over it.
+- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --features testkit --test install`
 
 ### H11 List installed apps
 - Kind: code
@@ -530,7 +530,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Red: `lists_by_name`, `missing_folder_is_empty`, `broken_app_is_skipped_and_others_shown`, `current_pointing_outside_is_skipped`, `state_and_dot_folders_are_ignored`.
 - Fails with: `todo!()` in `installed`
 - Green: `installed(root) -> Vec<Installed>`.
-- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test catalog`
+- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --features testkit --test catalog`
 
 ### H12 The `mogrix-app` command
 - Kind: code
@@ -539,14 +539,14 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Files: `targets/y2/apphost/src/fsys.rs`, `targets/y2/apphost/src/bin/mogrix-app.rs`, `targets/y2/apphost/tests/cli.rs`
 - Red: `install_list_remove` with `--root DIR --key FILE`, `bad_file_exits_1_with_one_clear_line`, `no_arguments_prints_help_and_exits_2`.
 - Fails with: exit code 101 from the stub's `todo!()`
-- Green: Commands `install`, `list`, `remove [--with-state]`. Defaults come from Part 2.
-- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test cli`
+- Green: The app user is 990 when running as root, otherwise the current user. `--root` and `--key` may stand before or after the command. Commands `install`, `list`, `remove [--with-state]`. Defaults come from Part 2.
+- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --features testkit --test cli`
 
 ### H13 Lint and build for ARM
 - Kind: check
 - Who: haiku
 - Needs: O1, H6, H12, B2
-- Do: Run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` in the crate. Build release binaries for `armv7-unknown-linux-gnueabihf` with the B2 compiler as linker. Run `mogrix-app` and `mogrix-testapp` with no arguments under `qemu-arm-static -L /mnt/build/y2/rootfs`. Save the output to `docs/y2/evidence/H13.md`.
+- Do: Use `cargo +1.99.0` throughout. Run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` in the crate. Build release binaries for `armv7-unknown-linux-gnueabihf` with the B2 compiler as linker. Run `mogrix-app` and `mogrix-testapp` with no arguments under `qemu-arm-static -L /mnt/build/y2/rootfs`. Save the output to `docs/y2/evidence/H13.md`.
 - Test: `cargo +1.99.0 clippy --manifest-path targets/y2/apphost/Cargo.toml --all-targets -- -D warnings`
 
 ## Lane S: Pretend player and SDL2 backend
@@ -556,9 +556,9 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Who: sonnet
 - Needs: H3, B1
 - Files: `mogrix/y2/hostsim.py`, `tests/y2/test_hostsim.py`
-- Red: Against `mogrix-testapp`: `test_first_frame_arrives`, `test_wheel_changes_frame`, `test_close_returns_exit_code_0`, `test_protocol_error_is_raised`, `test_save_png` (check the size and one pixel), `test_exit_kills_a_frozen_app`.
+- Red: Against `mogrix-testapp`: `test_first_frame_arrives`, `test_wheel_changes_frame`, `test_close_returns_exit_code_0`, `test_protocol_error_is_raised`, `test_save_png` (check the size and one pixel), `test_exit_kills_a_frozen_app`, `test_release_can_be_held_back`, `test_disconnect_leaves_the_app_running`.
 - Fails with: `NotImplementedError` from `HostSim`
-- Green: `HostSim` applies all of section 2.3; `env` adds to or replaces those values. It answers every FRAME with RELEASE, also during `close()`. `tap` holds the button for 100 ms. `HostSim(argv, home, env)` as a context manager, with `wait_frame(timeout)`, `key(code, down)`, `tap(code)`, `wheel(n)`, `visible(on)`, `close()`, `save_png(path)`. Use `os.memfd_create`, `socket.socketpair` and `zlib`. Add no new dependencies.
+- Green: `wait_frame` returns the 691,200 RGBA bytes and `close()` the exit code. The app's output goes to `log_path`, which is `<home>/app.log`; later test programs report through it. With `auto_release=False` the test calls `release(buffer)` itself. `disconnect()` closes only the socket. `LD_LIBRARY_PATH` follows `MOGRIX_APP_DIR` when a test changes that. `HostSim` applies all of section 2.3; `env` adds to or replaces those values. By default it answers every FRAME with RELEASE, also during `close()`. `tap` holds the button for 100 ms. `HostSim(argv, home, env)` as a context manager, with `wait_frame(timeout)`, `key(code, down)`, `tap(code)`, `wheel(n)`, `visible(on)`, `close()`, `save_png(path)`. Use `os.memfd_create`, `socket.socketpair` and `zlib`. Add no new dependencies.
 - Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml && uv run pytest -q tests/y2/test_hostsim.py`
 
 ### S2 SDL2 recipe
@@ -615,7 +615,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Files: `mogrix/y2/play.py`, `mogrix/y2/cmd_play.py`, `tests/y2/test_play.py`
 - Red: `test_page_loads`, `test_stream_sends_png_frames`, `test_posted_wheel_and_keys_reach_the_app`, `test_listens_on_localhost_by_default`, `test_stops_the_app_on_exit`.
 - Fails with: `NotImplementedError` from the server stub
-- Green: The tests use `mogrix-testapp`. `uv run mogrix y2 play <recipe or program path>`, using only Python's `http.server`. The page shows the screen at real size and at double size. The mouse wheel is the click wheel, at most one click each 31 ms. Enter is Select and Escape is Back. For a recipe name, run its `exec` from the host prefix, with `MOGRIX_APP_DIR` set to that prefix.
+- Green: The tests use `mogrix-testapp`. `uv run mogrix y2 play <recipe or program path>`, using only Python's `http.server`. The page shows the screen at real size and at double size. The mouse wheel is the click wheel, at most one click each 31 ms. Enter is Select and Escape is Back. Arguments after a program path go to the program. For a recipe name, run its `exec` from the host prefix, with `MOGRIX_APP_DIR` set to that prefix.
 - Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml && uv run pytest -q tests/y2/test_play.py`
 
 ## Lane B: Building and bundling
@@ -625,9 +625,9 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Who: sonnet
 - Needs: J1
 - Files: `mogrix/y2/__init__.py`, `mogrix/y2/cli.py`, `mogrix/y2/cmd_build.py`, `mogrix/y2/recipe.py`, `mogrix/y2/build.py`, `mogrix/y2/toolchain.py`, `mogrix/cli.py`, `tests/y2/test_recipe.py`, `tests/y2/test_build.py`
-- Red: `test_good_recipe`, `test_each_missing_field_is_named`, `test_wrong_sha256_stops_before_unpacking`, `test_archive_cannot_write_outside`, `test_transform_is_applied`, `test_steps_run_in_order_with_target_environment`, `test_failed_step_shows_the_log_path`, `test_unchanged_recipe_is_not_rebuilt`, `test_change_in_recipe_transform_files_or_a_needed_recipe_rebuilds`, `test_new_cmd_file_becomes_a_command`. Use a tiny local archive as the source.
+- Red: `test_good_recipe`, `test_each_missing_field_is_named`, `test_wrong_sha256_stops_before_unpacking`, `test_archive_cannot_write_outside`, `test_transform_is_applied`, `test_steps_run_in_order_with_target_environment`, `test_prefix_comes_before_system_libraries`, `test_failed_step_shows_the_log_path`, `test_failed_transform_stops_the_build`, `test_unchanged_recipe_is_not_rebuilt`, `test_change_in_recipe_transform_files_or_a_needed_recipe_rebuilds`, `test_new_cmd_file_becomes_a_command`. Use a tiny local archive as the source.
 - Fails with: `NotImplementedError` from the recipe and build stubs
-- Green: The command is `uv run mogrix y2 build <name> [--target host|arm]`, with `host` as default. It reads `targets/y2/<name>/recipe.yaml`, first builds what `needs` names, and installs into `$W/prefix/<target>`. `toolchain.environment(target)` returns the step variables; here it knows only `host`. Fields: `name`, `version`, `source`, `sha256`, `steps`, `needs`, `licenses`, and for apps `app` with `id`, `name` and `exec`. `source` is a URL, which may be `file://`. `licenses` are paths inside the unpacked source, copied to `$PREFIX/share/licenses/<name>/`. Steps are shell lines given `$PREFIX`, `$TARGET`, `$CC`, `$CXX`, `$HOST` (the compiler's triplet, for `configure --host`), `$STAGE` (an empty folder), `$JOBS` and `$CMAKE_ARGS`. The rebuild key covers `recipe.yaml`, the `transform.yaml` beside it, everything in `files/`, and the keys of the needed recipes. If `Y2_PREFIX` is set, it replaces `$W/prefix`. `mogrix/y2/cli.py` loads `command` from every `mogrix/y2/cmd_*.py`, so later tasks never edit it. In `mogrix/cli.py` add only the import and `main.add_command`.
+- Green: `transform_project` does not raise: treat any entry in `stats.errors`, or a failed postcondition, as a failed build. The command is `uv run mogrix y2 build <name> [--target host|arm]`, with `host` as default. It reads `targets/y2/<name>/recipe.yaml`, first builds what `needs` names, and installs into `$W/prefix/<target>`. `toolchain.environment(target)` returns the step variables; here it knows only `host`. Fields: `name`, `version`, `source`, `sha256`, `steps`, `needs`, `licenses`, and for apps `app` with `id`, `name` and `exec`. `source` is a URL, which may be `file://`. `licenses` are paths inside the unpacked source, copied to `$PREFIX/share/licenses/<name>/`. Steps are shell lines given `$PREFIX`, `$TARGET`, `$CC`, `$CXX`, `$HOST` (the compiler's triplet, for `configure --host`), `$STAGE` (an empty folder), `$JOBS` and `$CMAKE_ARGS` (install prefix, search path and, for ARM, the cross-compiling settings). `PATH`, `PKG_CONFIG_PATH`, `CPPFLAGS` and `LDFLAGS` name `$PREFIX` first, so builds find our SDL2 and `sdl2-config`, not the system's. The rebuild key covers `recipe.yaml`, the `transform.yaml` beside it, everything in `files/`, and the keys of the needed recipes. If `Y2_PREFIX` is set, it replaces `$W/prefix`. `mogrix/y2/cli.py` loads `command` from every `mogrix/y2/cmd_*.py`, so later tasks never edit it. In `mogrix/cli.py` add only the import and `main.add_command`.
 - Test: `uv run pytest -q tests/y2/test_recipe.py tests/y2/test_build.py`
 
 ### B2 ARM compiler
@@ -706,8 +706,8 @@ One worker at a time. All tests run the game in the pretend player. Pictures go 
 - Who: sonnet
 - Needs: L2, E7
 - Files: `targets/y2/lbreakouthd/recipe.yaml`, `targets/y2/lbreakouthd/transform.yaml`, `tests/y2/test_lbreakouthd_start.py`
-- Red: `test_runs_from_a_moved_folder`: copy the install elsewhere, set `MOGRIX_APP_DIR`, and expect a first frame within 10 seconds that is not one flat colour. `test_starts_a_level_from_a_moved_folder`. `test_writes_only_under_home`: make the app folder read-only and check that config and high scores are in `$HOME/.lbreakouthd`.
-- Fails with: no first frame from the moved folder, because the data folder is fixed at build time
+- Red: `test_runs_from_a_moved_folder`: copy the install elsewhere, rename the original `share/lbreakouthd` in the prefix while the test runs (and restore it afterwards), set `MOGRIX_APP_DIR`, and expect a first frame within 10 seconds that is not one flat colour. `test_starts_a_level_from_a_moved_folder`. `test_writes_only_under_home`: make the app folder read-only and check that config and high scores are in `$HOME/.lbreakouthd`.
+- Fails with: no first frame from the moved folder, because the data folder is fixed at build time and has been renamed
 - Green: Configure with `--datadir=/nonexistent --localstatedir=/nonexistent`, install with `make install DESTDIR=$STAGE`, then copy `$STAGE/nonexistent/lbreakouthd` to `$PREFIX/share/`. The data can then only be found through `MOGRIX_APP_DIR`. Through rules, make every use of `DATADIR` look in `$MOGRIX_APP_DIR/share/lbreakouthd`, and do the same for `SRC_DIR` in `libgame/levels.c`. It is used in `selectdlg.cpp`, `tools.cpp`, `clientgame.cpp`, `view.cpp`, `theme.cpp` and `theme.h`. `hiscores.cpp` falls back to `$HOME` by itself, because `/nonexistent` is not writable. Keep that. Keep high scores and settings under `$HOME`.
 - Test: `uv run mogrix y2 build lbreakouthd --target host && uv run pytest -q tests/y2/test_lbreakouthd_start.py`
 
@@ -747,7 +747,7 @@ One worker at a time. All tests run the game in the pretend player. Pictures go 
 - Who: sonnet
 - Needs: L6
 - Files: `targets/y2/lbreakouthd/transform.yaml`, `tests/y2/test_lbreakouthd_quit.py`
-- Red: `test_back_pauses_and_back_again_resumes`, `test_back_then_select_leaves_the_game`, `test_no_text_mentions_y_n` (read the transformed `src/view.cpp`), `test_every_waiting_screen_can_be_left` (messages, high scores and game over), `test_close_saves_and_exits_within_2_seconds`, `test_high_score_survives_restart` (first put a chart with very low scores in `$HOME`), `test_close_works_at_every_moment` (in a menu, a fade, a message, a prompt and play), `test_hidden_pauses_the_game`, `test_close_during_a_prompt_is_not_a_yes`.
+- Red: `test_back_pauses_and_back_again_resumes`, `test_back_then_select_leaves_the_game`, `test_no_text_mentions_y_n` (read the transformed `src/view.cpp`), `test_every_waiting_screen_can_be_left` (messages, high scores and game over), `test_close_saves_and_exits_within_2_seconds`, `test_high_score_survives_restart` (first put a chart with very low scores in `$HOME`; lose every life, then press Back at "Buy Continue?", because quitting early saves the game and not the score), `test_close_works_at_every_moment` (in a menu, a fade, a message, a prompt and play), `test_hidden_pauses_the_game`, `test_close_during_a_prompt_is_not_a_yes`.
 - Fails with: "y/n" is still on screen, and a close during a prompt counts as yes
 - Green: `waitForConfirmation()` in `src/sdl.cpp` already takes Return as yes and Escape as no, so only the wording needs a rule: change "y/n" in `src/view.cpp` to "Select: quit. Back: keep playing." At "Buy Continue?" it is "Select: continue. Back: end game." Fix one bug: `waitForConfirmation()` returns -1 when the app is asked to quit, and `View::showInfo` turns that into yes. At "Buy Continue?" that spends the whole score. A close must mean no, set `quitReceived`, and leave the game. Make quitting stick everywhere: `waitForInputRelease` and `waitForKey` flush all events and can lose `SDL_QUIT`, and `run()` looks only at `leave`. Check for `SDL_QUIT` before flushing, leave `run()` when `quitReceived` is set, and skip fades from then on, because scores are saved only after them. On `SDL_WINDOWEVENT_HIDDEN` during play, open the Quit prompt, which pauses the game.
 - Test: `uv run mogrix y2 build lbreakouthd --target host && uv run pytest -q tests/y2/test_lbreakouthd_quit.py`
@@ -774,10 +774,10 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Kind: code
 - Who: sonnet
 - Needs: E7, O4, L8
-- Files: `mogrix/y2/reborn.py`, `mogrix/y2/cmd_reborn.py`, `targets/y2/reborn/transform.yaml`, `tests/y2/test_reborn_tree.py`
+- Files: `targets/y2/reborn/pin.yaml`, `mogrix/y2/reborn.py`, `mogrix/y2/cmd_reborn.py`, `targets/y2/reborn/transform.yaml`, `tests/y2/test_reborn_tree.py`
 - Red: With a tiny fake upstream repository: `test_exports_the_pinned_commit_only`, `test_wrong_commit_is_refused`, `test_result_is_a_clean_git_repository` (Y2Linux refuses dirty trees), `test_two_runs_have_the_same_tree_hash`, `test_failed_rule_leaves_no_tree`, `test_report_and_diff_are_saved`, `test_only_changed_files_get_a_new_date`.
 - Fails with: `NotImplementedError` from the tree stub
-- Green: `uv run mogrix y2 reborn` uses `git archive`, applies the rules and commits with a fixed date and identity. It writes `$W/reborn-report.json` and `$W/reborn.diff`. Build the tree in a temporary folder, then copy it over with `rsync -rlpc --delete --exclude .git`. Unchanged files then keep their dates, changed ones get the current time, and Cargo rebuilds exactly what changed.
+- Green: `pin.yaml` holds `commit`, the full Reborn commit id. `uv run mogrix y2 reborn` uses `git archive`, applies the rules and commits with a fixed date and identity. It writes `$W/reborn-report.json` and `$W/reborn.diff`. Build the tree in a temporary folder, then copy it over with `rsync -rlpc --delete --exclude .git`. Unchanged files then keep their dates, changed ones get the current time, and Cargo rebuilds exactly what changed.
 - Test: `uv run pytest -q tests/y2/test_reborn_tree.py`
 
 ### R2 Add the host crate
@@ -857,7 +857,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_manager_tests.rs`
 - Red: With `mogrix-testapp` and no graphics: `launch_shows_the_running_screen`, `exit_returns_to_apps`, `crash_returns_to_apps_with_a_message`, `freeze_then_close_returns`, `second_launch_is_refused`, `unknown_app_is_a_message`, `screen_off_hides_and_on_shows`, `five_idle_minutes_close_it`, `frame_asks_for_a_redraw`.
 - Fails with: `todo!()` in `AppManager`
-- Green: A test app's `exec` is a small shell script that starts `mogrix-testapp` with the mode. `AppManager` owns the `Session`. It returns simple changes for the caller to apply, and does not touch playback.
+- Green: The tests find `mogrix-testapp` two folders above their own program (`current_exe`). A test app's `exec` is a small shell script that starts `mogrix-testapp` with the mode. `AppManager` owns the `Session`. It returns simple changes for the caller to apply, and does not touch playback.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_manager`
 
 ### R10 Connect it to the main loop
@@ -881,8 +881,8 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Kind: check
 - Who: sonnet
 - Needs: R11, O5
-- Do: Y2Linux always builds the `Y2Reborn` folder beside it and its build script ignores `Y2_REBORN_SOURCE`; leave that unset. So clone `$W/src/Y2Linux` at the same commit to `$W/ours/Y2Linux`, copy `.cache` across, and build there. This is a full build. Afterwards use `--resume buildroot`. Confirm the new `/usr/bin/reborn` contains the text `Close App`. Record hashes, sizes and the build report in `docs/y2/evidence/R12.md`.
-- Test: `cd /mnt/build/y2/ours/Y2Linux && python3 tools/production/build.py --output out/y2-build --public`
+- Do: Y2Linux always builds the `Y2Reborn` folder beside it and its build script ignores `Y2_REBORN_SOURCE`; leave that unset. So clone `$W/src/Y2Linux` at the same commit to `$W/ours/Y2Linux`, copy `.cache` across, and run `python3 tools/production/build.py --output out/y2-build --public` there. This is a full build. Afterwards use `--resume buildroot`. Confirm the new `/usr/bin/reborn` contains the text `Close App`. Record hashes, sizes and the build report in `docs/y2/evidence/R12.md`.
+- Test: `grep -q 'Close App' /mnt/build/y2/ours/Y2Linux/out/y2-build/buildroot/target/usr/bin/reborn && test -s docs/y2/evidence/R12.md`
 
 ## Lane P: On the player
 
@@ -913,21 +913,21 @@ One person and one agent, one step at a time. The player is `root@10.42.0.1` ove
 - Kind: check
 - Who: sonnet
 - Needs: P3
-- Do: Copy the original `/usr/bin/reborn` to `/data/mogrix-dev/reborn.orig` and check its hash. Bind-mount that copy over `/usr/bin/reborn`, restart with `/etc/init.d/S90reborn`, then unmount and restart. Confirm that a plain restart of the player also undoes the mount.
-- Test: `ssh root@10.42.0.1 'grep -c /usr/bin/reborn /proc/mounts || true'`
+- Do: Copy the original `/usr/bin/reborn` to `/data/mogrix-dev/reborn.orig` and check its hash. Bind-mount that copy over `/usr/bin/reborn`, restart with `/etc/init.d/S90reborn`, then unmount and restart. Confirm that a plain restart of the player also undoes the mount. Save the commands, hashes and results to `docs/y2/evidence/P4.md`.
+- Test: `test -s docs/y2/evidence/P4.md`
 
 ### P5 Start our Reborn
 - Kind: check
 - Who: sonnet
 - Needs: P4
-- Do: Copy our `reborn` and `mogrix-app` to `/data/mogrix-dev`, and bind-mount `reborn` as in P4. `mogrix-app` is in `out/y2-build/buildroot/build/reborn-*/target/armv7-unknown-linux-gnueabihf/release/`. Run `mkdir -p /usr/share/mogrix`, then copy the test public key to `app-key.pub` there. If the root filesystem is read-only, stop and report. Restart Reborn. With no apps installed, Home must look like stock. Play music for five minutes.
+- Do: Copy our `reborn` and `mogrix-app` to `/data/mogrix-dev`, and bind-mount `reborn` as in P4. `mogrix-app` is in `out/y2-build/buildroot/build/reborn-*/target/armv7-unknown-linux-gnueabihf/release/`. Run `mkdir -p /usr/share/mogrix`, then copy the test public key to `app-key.pub` there. If the root filesystem is read-only, stop and report. Restart Reborn. With no apps installed, Home must look like stock. Play music for five minutes. Save the results to `docs/y2/evidence/P5.md`.
 - Test: `ssh root@10.42.0.1 'pidof reborn && tail -n 20 /data/logs/system.log'`
 
 ### P6 Test app: draw, crash and freeze
 - Kind: check
 - Who: sonnet
 - Needs: P5
-- Do: Bundle `mogrix-testapp` as an app using the script from R9 to choose the mode, and install with `PATH=/data/mogrix-dev:$PATH sh <file>.run`. For each of its modes: launch from the Apps menu with music playing, then recover. Record PASS or FAIL for: picture, wheel, Select, Back, held Back, held Power, crash, freeze, and music not stopping.
+- Do: For each mode make a folder with the ARM `bin/mogrix-testapp`, a script `bin/run` containing `exec "$MOGRIX_APP_DIR/bin/mogrix-testapp" MODE`, and `licenses/`. Bundle each with `make_run` and the test key, and install with `PATH=/data/mogrix-dev:$PATH sh <file>.run`. For each of its modes: launch from the Apps menu with music playing, then recover. Record PASS or FAIL for: picture, wheel, Select, Back, held Back, held Power, crash, freeze, and music not stopping.
 - Test: `grep -c PASS docs/y2/evidence/P6.md`
 
 ### P7 Play LBreakoutHD
@@ -963,23 +963,23 @@ Same rules as lane R: one worker at a time.
 - Red: `finds_runs_in_the_apps_folder_of_each_storage`, `ignores_other_and_hidden_files`, `unfinished_copy_is_not_offered` (size must match the manifest), `untrusted_file_is_shown_as_untrusted`, `missing_storage_is_empty`, `stops_at_50_files`.
 - Fails with: `todo!()` in `waiting`
 - Green: `waiting(roots, key) -> Vec<Waiting>`. Look in `Apps/` under `/media/internal` and `/media/sd`. Add `Bundle::header(path, key)`, which reads and checks only the first 16 KiB; hash the payload when installing.
-- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test inbox`
+- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --features testkit --test inbox`
 
 ### D2 Install in the background
 - Kind: code
 - Who: sonnet
 - Needs: D1, R10
-- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/app_installer_tests.rs`
-- Red: `install_does_not_block_the_loop`, `result_message_for_each_error`, `only_one_at_a_time`, `cannot_update_a_running_app`, `list_refreshes_after_install`, `never_runs_the_stub`.
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/app_installer_tests.rs`
+- Red: `install_does_not_block_the_loop`, `result_message_for_each_error`, `only_one_at_a_time`, `cannot_update_a_running_app`, `list_refreshes_after_install`, `waiting_files_reach_the_ui`, `never_runs_the_stub`.
 - Fails with: `todo!()` in the installer
-- Green: One worker thread that calls `mogrix-apphost`.
+- Green: One worker thread that calls `mogrix-apphost`. `Refresh` also calls `waiting()` and puts the result in `ui.apps`. Tests get their `.run` files from `testkit`: add `mogrix-apphost` with that feature to Reborn's `[dev-dependencies]`. They must not start programs themselves, because the architecture guard forbids it.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_installer`
 
 ### D3 Install, update and remove screens
 - Kind: code
 - Who: sonnet
 - Needs: D2
-- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/ui_mogrix_apps_install_tests.rs`
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/ui_mogrix_apps_install_tests.rs`
 - Red: Using only wheel, Select and Back: `waiting_file_is_listed_as_install_or_update`, `confirmation_shows_name_version_and_size`, `cancel_is_the_default`, `untrusted_cannot_be_installed`, `hold_select_offers_remove`, `remove_asks_about_saved_data`, `apps_row_shows_on_home_when_a_file_is_waiting`.
 - Fails with: no Install row for a waiting file
 - Green: Reuse Reborn's confirmation dialog and context menu.
@@ -989,7 +989,7 @@ Same rules as lane R: one worker at a time.
 - Kind: code
 - Who: sonnet
 - Needs: D3
-- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_journey_tests.rs`
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/app_journey_tests.rs`
 - Red: `install_launch_leave_update_remove`, using only simulated inputs and a real host bundle. `hundred_launches_leak_nothing`. If these pass at once, tell the coordinator and convert this to a `check` task.
 - Fails with: the journey stops at its first missing step
 - Green: Fix only what the tests show.
@@ -1008,24 +1008,24 @@ Same rules as lane R: one worker at a time.
 - Kind: owner
 - Who: owner
 - Needs: P9
-- Do: Yes or no to publishing Y2Linux images with our Reborn, key and update channel. On yes, also make the update key pair and the app-signing key pair, and keep the private halves outside the repository with a backup. Yes means rebuilding, testing and hosting one for each upstream release we follow. On no, stop this lane and document the SSH-only install.
+- Do: Yes or no to publishing Y2Linux images with our Reborn, key and update channel. On yes, also make the update key pair and the app-signing key pair, and keep the private halves outside the repository with a backup. Put both public keys and the update channel's address in `targets/y2/y2linux/files/`. Yes means rebuilding, testing and hosting one for each upstream release we follow. On no, stop this lane and document the SSH-only install.
 - Test: `test -s docs/y2/evidence/F1.md`
 
 ### F2 Our image's differences
 - Kind: code
 - Who: sonnet
 - Needs: F1, D4
-- Files: `targets/y2/y2linux/transform.yaml`, `mogrix/y2/firmware.py`, `mogrix/y2/cmd_firmware.py`, `tests/y2/test_firmware.py`
-- Red: On an unpacked image: `test_only_our_update_key_is_trusted`, `test_channel_is_ours`, `test_app_key_and_mogrix_app_are_present`, `test_user_990_exists`, `test_image_is_named_unofficial`, `test_no_private_keys_or_upstream_lastfm_key`.
-- Fails with: the image still has upstream's key and channel
-- Green: Apply rules to Y2Linux's `tools/update/trust.json`, `tools/update/channel.json`, `buildroot/package/reborn/reborn.mk` (to install `mogrix-app`) and `buildroot/board/y2/post-build-production.sh`. Use the public keys from F1. Y2Linux refuses uncommitted changes, so commit the transformed clone in `$W/ours/Y2Linux`, then build. The tests read the newest built image; at red, that is the one from R12.
+- Files: `targets/y2/y2linux/transform.yaml`, `targets/y2/y2linux/files/*`, `mogrix/y2/firmware.py`, `mogrix/y2/cmd_firmware.py`, `tests/y2/test_firmware.py`
+- Red: `check_rootfs(folder)` is tested on small fake root folders, one good and one bad for each rule: `test_good_rootfs_passes`, `test_upstream_update_key_is_refused`, `test_upstream_channel_is_refused`, `test_missing_app_key_is_refused`, `test_missing_mogrix_app_is_refused`, `test_missing_user_990_is_refused`, `test_official_name_is_refused`, `test_private_key_is_refused`, `test_upstream_lastfm_key_is_refused`. Then `test_rules_apply_to_y2linux`: transform a fresh clone of the pinned Y2Linux and check each changed file.
+- Fails with: `NotImplementedError` from `check_rootfs`
+- Green: `uv run mogrix y2 firmware prepare` transforms and commits `$W/ours/Y2Linux`, because Y2Linux refuses uncommitted changes. `uv run mogrix y2 firmware check FOLDER` runs `check_rootfs`. The rules change `tools/update/trust.json`, `tools/update/channel.json`, `buildroot/package/reborn/reborn.mk` (to install `mogrix-app`) and `buildroot/board/y2/post-build-production.sh`. The new image is built and checked in F3.
 - Test: `uv run pytest -q tests/y2/test_firmware.py`
 
 ### F3 Check the update package offline
 - Kind: check
 - Who: sonnet
 - Needs: F2
-- Do: Build the image and signed update with Y2Linux's own tools. Run its test suite and `validate.py`. Confirm that its update check accepts ours, and refuses the upstream-signed package, a changed byte, and an older version. Save to `docs/y2/evidence/F3.md`.
+- Do: Run `mogrix y2 firmware prepare`. Build the image, run `mogrix y2 firmware check` on its `buildroot/target` folder, and make the signed update with Y2Linux's own tools. Run its test suite and `validate.py`. Confirm that its update check accepts ours, and refuses the upstream-signed package, a changed byte, and an older version. Save to `docs/y2/evidence/F3.md`.
 - Test: `cd /mnt/build/y2/ours/Y2Linux && python3 tools/build/run.py --output out/y2-build -- sh /project/tools/production/tests.sh`
 
 ### F4 Update a real player
@@ -1039,7 +1039,7 @@ Same rules as lane R: one worker at a time.
 - Kind: check
 - Who: sonnet
 - Needs: R11
-- Do: Point the pin at the next upstream release (or, if there is none, the one before) and run R1 to R11 again. Record which rules needed a change. A rule that no longer matches must fail the build; never loosen its count. Save to `docs/y2/evidence/F5.md`.
+- Do: Point `targets/y2/reborn/pin.yaml` at the next upstream release (or, if there is none, the one before) and run R1 to R11 again. Record which rules needed a change. A rule that no longer matches must fail the build; never loosen its count. Save to `docs/y2/evidence/F5.md`.
 - Test: `test -s docs/y2/evidence/F5.md`
 
 ## Lane W: Publishing
@@ -1072,5 +1072,5 @@ Same rules as lane R: one worker at a time.
 - Kind: check
 - Who: coordinator
 - Needs: W3
-- Do: Upload the approved folder to `/y2/` on the package site, apart from the IRIX files. Download everything again and compare checksums. Confirm the IRIX bundle page is unchanged.
+- Do: Upload the approved folder to `/y2/` on the package site, apart from the IRIX files. Download everything again and compare checksums. Confirm the IRIX bundle page is unchanged. Save the results to `docs/y2/evidence/W4.md`.
 - Test: `curl -fsI https://packages.mogrix.unxmaal.com/y2/SHA256SUMS`
