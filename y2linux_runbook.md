@@ -692,8 +692,8 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Files: `mogrix/y2/bundle.py`, `mogrix/y2/cmd_bundle.py`, `tests/y2/test_bundle_cmd.py`
 - Red: `test_bundle_collects_program_libraries_data_and_licenses`, `test_elfcheck_failure_stops_it`, `test_host_target_uses_x86_64`, `test_unneeded_libraries_are_left_out`.
 - Fails with: `No such command 'bundle'`
-- Green: Collect `exec`, the libraries it needs from the prefix, `share/<id>/` and the licenses. `uv run mogrix y2 bundle <app> [--target host|arm]` writes `$W/out/<id>-<version>-<build>.run` and prints its SHA-256.
-- Test: `uv run pytest -q tests/y2/test_bundle_cmd.py`
+- Green: Collect `exec`, the libraries it needs from the prefix, `share/<id>/` and the licenses. `uv run mogrix y2 bundle <app> [--target host|arm]` writes `$W/out/<id>-<version>-<build>.run` (`$Y2_PREFIX/out` if that is set) and prints its SHA-256.
+- Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml && uv run pytest -q tests/y2/test_bundle_cmd.py`
 
 ## Lane L: LBreakoutHD
 
