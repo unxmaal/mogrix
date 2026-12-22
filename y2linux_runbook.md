@@ -333,7 +333,12 @@ All tests call `transform_project` or the CLI on small trees in `tmp_path`. The 
 - Kind: check
 - Who: haiku
 - Needs: O2
-- Do: Add passing tests in `tests/test_source_transform.py` for text replacement, `remove_blocks`, `remove_lines`, one Rust AST replacement, `--dry-run` writing nothing, and `--check-only`. The dry-run test must use one rule of every kind, including `ast_transforms`. Run `--dry-run` and `--check-only` through the command line (`click.testing.CliRunner`), so that the options themselves are tested. These protect existing users, so they pass from the start. One commit: `test: E1 ...`.
+- Do: Write these tests in `tests/test_source_transform.py`. They protect existing users, so they pass from the start. One commit: `test: E1 ...`.
+  - `test_text_replacement`, `test_text_replacement_all`, `test_remove_blocks`, `test_remove_blocks_without_include_end`, `test_remove_lines`, `test_rust_ast_replacement`: compare the whole file afterwards.
+  - `test_dry_run_changes_nothing`: one rule of every kind, including `ast_transforms`. Every file is unchanged.
+  - `test_check_only_changes_nothing`: rules that would match, with a postcondition that already holds. Exit code 0, and every file is unchanged.
+  - `test_check_only_reports_failure`: exit code 3.
+  - Run the last three through the command line with `click.testing.CliRunner`.
 - Test: `uv run pytest -q tests/test_source_transform.py`
 
 ### E2 AST failures stop the run
@@ -405,7 +410,7 @@ All tests call `transform_project` or the CLI on small trees in `tmp_path`. The 
 
 ## Lane H: The app host crate
 
-A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, edition 2021, with the binary `mogrix-app`. Use exactly these dependencies, because Reborn has them vendored: `libc =0.2.177`, `serde =1.0.228` with derive, `serde_json =1.0.145`, `flate2 =1.1.5` with the same features as Reborn's `Cargo.toml`, `tar =0.4.44`. Keep `unsafe` in `sys.rs` (processes, sockets, memory) and `fsys.rs` (files). No function may panic on data from an app or a file.
+A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, edition 2021, with the binary `mogrix-app`. Use exactly these dependencies, because Reborn has them vendored: `libc =0.2.177`, `serde =1.0.228` with derive, `serde_json =1.0.145`, `flate2 =1.1.5` with the same features as Reborn's `Cargo.toml`, `tar =0.4.44`. Keep `unsafe` in `sys.rs` (processes, sockets, memory) and `fsys.rs` (files). No function may panic on data from an app or a file. Before each commit run `cargo +1.99.0 fmt`; before green also `clippy --all-targets -- -D warnings`.
 
 ### H1 Messages
 - Kind: code
@@ -432,7 +437,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Who: haiku
 - Needs: H2
 - Files: `targets/y2/apphost/src/bin/mogrix-testapp.rs`, `targets/y2/apphost/tests/testapp.rs`
-- Red: Run it with a real socket and memfd: `good_app_says_hello_and_draws`, `wheel_changes_the_colour`, `close_exits_0_and_saves_a_counter`. The other modes, one test each: `crash` ends by a signal; `freeze` ignores CLOSE; `badmsg` sends 7 bytes; `nohello` sends nothing; `fork` leaves a child running; `reuse` sends FRAME twice for one buffer, back to back; `early` sends FRAME before WELCOME. `freeze` also stops reading the socket.
+- Red: Run it with a real socket and memfd: `good_app_says_hello_and_draws`, `wheel_changes_the_colour`, `close_exits_0_and_saves_a_counter`. The other modes, one test each: `crash` ends by a signal; `freeze` ignores CLOSE; `badmsg` sends 7 bytes; `nohello` sends nothing; `fork` leaves a child running; `reuse` sends FRAME twice for one buffer, back to back; `early` sends FRAME before WELCOME; `badbuffer` sends FRAME 2; `badversion` sends HELLO 2. `freeze` also stops reading the socket.
 - Fails with: no HELLO arrives, because the stub exits at once
 - Green: Take the mode from its first argument. Save the counter in `$HOME/counter`.
 - Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test testapp`
@@ -452,7 +457,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Who: sonnet
 - Needs: H4
 - Files: `targets/y2/apphost/src/sys.rs`, `targets/y2/apphost/src/session.rs`, `targets/y2/apphost/tests/session.rs`
-- Red: Using the test app: `hello_then_welcome_then_frames`, `release_follows_each_frame`, `no_hello_in_5_seconds_ends_it`, `bad_message_ends_it`, `reused_buffer_ends_it`, `frame_before_welcome_ends_it`, `crash_is_reported`, `poll_never_blocks` (under 5 ms with a frozen app).
+- Red: Using the test app: `hello_then_welcome_then_frames`, `release_follows_each_frame`, `no_hello_in_5_seconds_ends_it`, `bad_message_ends_it`, `reused_buffer_ends_it`, `frame_before_welcome_ends_it`, `buffer_2_ends_it`, `wrong_version_ends_it`, `crash_is_reported`, `poll_never_blocks` (under 5 ms with a frozen app).
 - Fails with: `todo!()` in `Session::poll`
 - Green: `Session::start(SpawnSpec, now)` and `Session::poll(now) -> Vec<Event>`, with events `Frame` and `Ended(Reason)`. After `Frame`, `frame() -> &[u8]` holds the newest pixels. `poll` reads every waiting message before it sends any RELEASE, so a reused buffer is always caught. Take the time as an argument so tests need no sleeps. Expose `fd() -> BorrowedFd<'_>` for the main loop, because Reborn forbids `unsafe`.
 - Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test session`
