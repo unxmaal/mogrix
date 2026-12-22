@@ -45,9 +45,19 @@ pub enum Reason {
     Killed(i32),
     /// The app closed its socket and did not exit within 2 seconds.
     HungUp,
+    /// The app was sent CLOSE and was killed, not having exited within 2
+    /// seconds.
+    CloseTimeout,
     /// The host could not talk to the app. `WouldBlock` means that the app
     /// stopped reading.
     Io(io::ErrorKind),
+}
+
+/// A button of the player that goes to the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Select,
+    Back,
 }
 
 /// How an app broke the protocol.
@@ -128,6 +138,22 @@ impl Session {
             events.push(Event::Ended(reason));
         }
         events
+    }
+
+    pub fn close(&mut self, _now: Instant) {
+        todo!()
+    }
+
+    pub fn send_key(&mut self, _key: Key, _down: bool, _now: Instant) {
+        todo!()
+    }
+
+    pub fn send_wheel(&mut self, _clicks: i32, _now: Instant) {
+        todo!()
+    }
+
+    pub fn set_visible(&mut self, _visible: bool, _now: Instant) {
+        todo!()
     }
 
     /// The newest picture, as 480x360 RGBA. Empty before the first one.
