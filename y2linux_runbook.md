@@ -545,7 +545,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Kind: code
 - Who: haiku
 - Needs: H11
-- Files: `targets/y2/apphost/src/fsys.rs`, `targets/y2/apphost/src/bin/mogrix-app.rs`, `targets/y2/apphost/tests/cli.rs`
+- Files: `targets/y2/apphost/src/fsys.rs`, `targets/y2/apphost/src/bundle.rs`, `targets/y2/apphost/src/manifest.rs`, `targets/y2/apphost/src/bin/mogrix-app.rs`, `targets/y2/apphost/tests/cli.rs`
 - Red: `install_list_remove` with `--root DIR --key FILE`, `bad_file_exits_1_with_one_clear_line`, `no_arguments_prints_help_and_exits_2`.
 - Fails with: exit code 101 from the stub's `todo!()`
 - Green: The app user is 990 when running as root, otherwise the current user. `--root` and `--key` may stand before or after the command. Commands `install`, `list`, `remove [--with-state]`. Defaults come from Part 2.
