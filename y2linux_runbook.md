@@ -174,7 +174,7 @@ Every message is 8 bytes, little-endian: `u16 type, u16 a, i32 b`.
 
 - The app owns both buffers at first. After FRAME it must not touch that buffer until RELEASE.
 - The host copies the frame, sets every alpha byte to 255, then sends RELEASE.
-- A wrong size, unknown type, bad buffer number, a FRAME for a buffer the host already has, or a FRAME before WELCOME is a protocol error. The host kills the app.
+- A wrong size, unknown type, bad flag, bad version or buffer number, a FRAME for a buffer the host already has, or a FRAME before WELCOME is a protocol error. The host kills the app.
 - The host never blocks on the socket. If its send would block, it kills the app.
 
 ## 2.3 Starting and stopping an app
@@ -417,9 +417,9 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Who: haiku
 - Needs: O2
 - Files: `targets/y2/apphost/Cargo.toml`, `targets/y2/apphost/Cargo.lock`, `targets/y2/apphost/.gitignore`, `targets/y2/apphost/src/*.rs`, `targets/y2/apphost/src/proto.rs`, `targets/y2/apphost/tests/proto.rs`
-- Red: `exact_bytes_of_each_message`: compare with hand-written byte arrays, for example WHEEL -3 is `68 00 00 00 fd ff ff ff`. `round_trip`, `wrong_size_is_refused` (0, 7 and 9 bytes), `unknown_type_is_refused`, `host_refuses_host_messages`.
+- Red: `exact_bytes_of_each_message`: compare with hand-written byte arrays, for example WHEEL -3 is `68 00 00 00 fd ff ff ff`. `round_trip`, `wrong_size_is_refused` (0, 7 and 9 bytes), `unknown_type_is_refused`, `bad_flag_is_refused` (a KEY or VISIBLE whose `b` is not 0 or 1), `host_refuses_host_messages`.
 - Fails with: `todo!()` in `encode` and `decode`
-- Green: In `lib.rs` declare every module now, each with an empty file: `proto`, `sys`, `surface`, `spawn`, `session`, `manifest`, `bundle`, `unpack`, `install`, `catalog`, `inbox`, `fsys`. Later tasks then never edit `lib.rs`. Then add enums `FromApp` and `ToApp` with `encode` and `decode`, as in section 2.2.
+- Green: In `lib.rs` declare every module now, each with an empty file: `proto`, `sys`, `surface`, `spawn`, `session`, `manifest`, `bundle`, `unpack`, `install`, `catalog`, `inbox`, `fsys`. Later tasks then never edit `lib.rs`. Then add enums `FromApp` and `ToApp` with `encode` and `decode`, as in section 2.2. Do not check version or buffer numbers here; H5 does.
 - Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test proto`
 
 ### H2 Shared memory
