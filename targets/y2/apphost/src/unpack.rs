@@ -3,6 +3,7 @@
 use crate::bundle::{Bundle, Hasher};
 use flate2::read::GzDecoder;
 use std::collections::HashSet;
+use std::fmt;
 use std::fs::{self, DirBuilder, Metadata, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -65,6 +66,12 @@ pub enum UnpackError {
     NotExecutable,
     /// The bytes unpacked do not have the manifest's SHA-256.
     WrongHash,
+}
+
+impl fmt::Display for UnpackError {
+    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        todo!()
+    }
 }
 
 /// Unpacks the payload of `bundle` into `target`, which must not exist. On any
