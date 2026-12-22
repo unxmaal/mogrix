@@ -5,7 +5,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -54,6 +54,7 @@ pub struct Bundle {
     file: File,
     manifest: Manifest,
     manifest_bytes: Vec<u8>,
+    openssl: PathBuf,
 }
 
 impl Bundle {
@@ -92,6 +93,7 @@ impl Bundle {
             file,
             manifest,
             manifest_bytes,
+            openssl: openssl.to_path_buf(),
         };
         let hash = sha256(openssl, bundle.payload()).map_err(BundleError::Openssl)?;
         if hash != bundle.manifest.payload_sha256 {
@@ -107,6 +109,11 @@ impl Bundle {
     /// The signed manifest bytes, padding included.
     pub fn manifest_bytes(&self) -> &[u8] {
         &self.manifest_bytes
+    }
+
+    /// Starts another hash, with the `openssl` that checked the file.
+    pub(crate) fn hasher(&self) -> io::Result<Hasher> {
+        Hasher::new(&self.openssl)
     }
 
     /// The payload, from its first byte. Each reader keeps its own place.
@@ -207,35 +214,72 @@ pub(crate) fn openssl_command(openssl: &Path) -> Command {
 }
 
 /// The SHA-256 of all that `data` gives, as 64 lower-case hex digits.
-pub(crate) fn sha256(openssl: &Path, mut data: impl Read + Send) -> io::Result<String> {
-    let mut child = openssl_command(openssl)
-        .args(["dgst", "-sha256", "-r"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let stdin = child.stdin.take();
-    // Feed and collect at once, so that neither pipe can fill and stall both.
-    let (fed, output) = std::thread::scope(|scope| {
-        let feeder = scope.spawn(move || -> io::Result<()> {
-            let mut stdin = stdin.ok_or(io::ErrorKind::BrokenPipe)?;
-            io::copy(&mut data, &mut stdin)?;
-            stdin.flush()
-        });
-        let output = child.wait_with_output();
-        (feeder.join(), output)
-    });
-    let output = output?;
-    fed.map_err(|_| io::Error::other("feeding openssl failed"))??;
-    if !output.status.success() {
-        return Err(io::Error::other(format!("openssl dgst: {}", output.status)));
+pub(crate) fn sha256(openssl: &Path, mut data: impl Read) -> io::Result<String> {
+    let mut hasher = Hasher::new(openssl)?;
+    io::copy(&mut data, &mut hasher)?;
+    hasher.finish()
+}
+
+/// A running `openssl dgst`, to be fed with what is written here. It is always
+/// waited for.
+///
+/// It prints nothing before its input ends, so feeding it cannot stall.
+pub(crate) struct Hasher(Option<Child>);
+
+impl Hasher {
+    fn new(openssl: &Path) -> io::Result<Hasher> {
+        let child = openssl_command(openssl)
+            .args(["dgst", "-sha256", "-r"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        Ok(Hasher(Some(child)))
     }
-    output
-        .stdout
-        .split(|&b| b == b' ')
-        .next()
-        .filter(|hex| hex.len() == 64 && hex.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-        .and_then(|hex| String::from_utf8(hex.to_vec()).ok())
-        .ok_or_else(|| io::Error::other("openssl dgst gave no hash"))
+
+    /// The SHA-256 of all that was written, as 64 lower-case hex digits.
+    pub(crate) fn finish(mut self) -> io::Result<String> {
+        let child = self.0.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        // This closes the input first.
+        let output = child.wait_with_output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!("openssl dgst: {}", output.status)));
+        }
+        output
+            .stdout
+            .split(|&b| b == b' ')
+            .next()
+            .filter(|hex| {
+                hex.len() == 64 && hex.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+            .and_then(|hex| String::from_utf8(hex.to_vec()).ok())
+            .ok_or_else(|| io::Error::other("openssl dgst gave no hash"))
+    }
+
+    fn input(&mut self) -> io::Result<&mut std::process::ChildStdin> {
+        self.0
+            .as_mut()
+            .and_then(|child| child.stdin.as_mut())
+            .ok_or_else(|| io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+impl Write for Hasher {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.input()?.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.input()?.flush()
+    }
+}
+
+impl Drop for Hasher {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            drop(child.stdin.take());
+            let _ = child.wait();
+        }
+    }
 }
 
 /// A new folder that only this user can enter, removed with its files when
