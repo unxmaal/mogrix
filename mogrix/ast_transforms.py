@@ -14,7 +14,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 
-from mogrix.text_transforms import PatchError, TransformStats
+from mogrix.text_transforms import Journal, PatchError, TransformStats
 
 log = logging.getLogger(__name__)
 
@@ -174,6 +174,7 @@ class ASTTransformEngine:
         stats: TransformStats,
         dry_run: bool = False,
         debug_queries: bool = False,
+        journal: Journal | None = None,
     ) -> list[ASTTransformResult]:
         """Apply a list of AST transform rules.
 
@@ -219,7 +220,8 @@ class ASTTransformEngine:
                 continue
 
             result = self._apply_single(
-                fp, target_file, transform, stats, dry_run, debug_queries
+                fp, target_file, transform, stats, dry_run, debug_queries,
+                journal,
             )
             results.append(result)
 
@@ -257,6 +259,7 @@ class ASTTransformEngine:
         stats: TransformStats,
         dry_run: bool,
         debug_queries: bool,
+        journal: Journal | None = None,
     ) -> ASTTransformResult:
         """Apply a single AST transform to one file."""
         result = ASTTransformResult(file=rel_path)
@@ -434,6 +437,8 @@ class ASTTransformEngine:
                     action, rel_path, match_count,
                 )
             else:
+                if journal:
+                    journal.save(filepath)
                 open(filepath, "wb").write(new_source)
                 log.info(
                     "  AST %s: %s (%d match(es))",

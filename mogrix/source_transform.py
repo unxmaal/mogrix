@@ -20,6 +20,7 @@ import subprocess
 import yaml
 
 from mogrix.text_transforms import (
+    Journal,
     PatchError,
     TransformStats,
     apply_remove_lines,
@@ -65,6 +66,7 @@ def delete_files(
     files: list[str],
     stats: TransformStats,
     dry_run: bool = False,
+    journal: Journal | None = None,
 ) -> None:
     """Delete files from the source tree."""
     for rel_path in files:
@@ -73,6 +75,8 @@ def delete_files(
             if dry_run:
                 log.info("  [dry-run] would delete %s", rel_path)
             else:
+                if journal:
+                    journal.save(fp)
                 os.remove(fp)
                 log.info("  deleted %s", rel_path)
             stats.files_deleted += 1
@@ -86,6 +90,7 @@ def remove_blocks(
     blocks: list[dict],
     stats: TransformStats,
     dry_run: bool = False,
+    journal: Journal | None = None,
 ) -> None:
     """Remove multi-line blocks from files by start/end markers.
 
@@ -113,6 +118,7 @@ def remove_blocks(
                         pattern=start_marker,
                         expected=expected,
                         found=0,
+                        message="File not found",
                     )
                 )
             continue
@@ -185,6 +191,8 @@ def remove_blocks(
                     target_file,
                 )
             else:
+                if journal:
+                    journal.save(fp)
                 open(fp, "w").write("\n".join(new_lines))
             stats.blocks_removed += removed_count
             stats.files_modified.add(target_file)
@@ -297,70 +305,87 @@ def transform_project(
             return stats, ok
         return stats, True
 
-    # Phase 1: Delete files
-    if "delete_files" in rules:
-        log.info("Phase: delete_files (%d files)", len(rules["delete_files"]))
-        delete_files(source_dir, rules["delete_files"], stats, dry_run)
-
-    # Phase 2: Remove blocks (before text replacements — blocks may contain
-    # text that would otherwise match replacement patterns)
-    if "remove_blocks" in rules:
-        log.info("Phase: remove_blocks (%d blocks)", len(rules["remove_blocks"]))
-        remove_blocks(source_dir, rules["remove_blocks"], stats, dry_run)
-
-    # Phase 3: AST transforms (structural, language-aware)
-    if "ast_transforms" in rules:
-        try:
-            from mogrix.ast_transforms import ASTTransformEngine
-            ast_engine = ASTTransformEngine(source_dir)
-            log.info(
-                "Phase: ast_transforms (%d rules)",
-                len(rules["ast_transforms"]),
+    # All or nothing: every write and delete below is journalled.
+    journal = Journal()
+    try:
+        # Phase 1: Delete files
+        if "delete_files" in rules:
+            log.info("Phase: delete_files (%d files)", len(rules["delete_files"]))
+            delete_files(
+                source_dir, rules["delete_files"], stats, dry_run, journal,
             )
-            ast_engine.apply_transforms(
-                rules["ast_transforms"], stats,
-                dry_run=dry_run, debug_queries=debug_queries,
+
+        # Phase 2: Remove blocks (before text replacements — blocks may contain
+        # text that would otherwise match replacement patterns)
+        if "remove_blocks" in rules:
+            log.info("Phase: remove_blocks (%d blocks)", len(rules["remove_blocks"]))
+            remove_blocks(
+                source_dir, rules["remove_blocks"], stats, dry_run, journal,
             )
-        except RuntimeError as e:
-            log.error("AST transforms unavailable: %s", e)
-            stats.errors.append(
-                PatchError(
-                    context="AST transforms unavailable",
-                    file=source_dir,
-                    pattern="",
-                    expected=0,
-                    found=0,
-                    message=str(e),
+
+        # Phase 3: AST transforms (structural, language-aware)
+        if "ast_transforms" in rules:
+            try:
+                from mogrix.ast_transforms import ASTTransformEngine
+                ast_engine = ASTTransformEngine(source_dir)
+                log.info(
+                    "Phase: ast_transforms (%d rules)",
+                    len(rules["ast_transforms"]),
                 )
+                ast_engine.apply_transforms(
+                    rules["ast_transforms"], stats,
+                    dry_run=dry_run, debug_queries=debug_queries,
+                    journal=journal,
+                )
+            except RuntimeError as e:
+                log.error("AST transforms unavailable: %s", e)
+                stats.errors.append(
+                    PatchError(
+                        context="AST transforms unavailable",
+                        file=source_dir,
+                        pattern="",
+                        expected=0,
+                        found=0,
+                        message=str(e),
+                    )
+                )
+
+        # Phase 4: Text replacements
+        if "text_replacements" in rules:
+            log.info(
+                "Phase: text_replacements (%d rules)",
+                len(rules["text_replacements"]),
+            )
+            apply_text_replacements(
+                source_dir,
+                rules["text_replacements"],
+                stats,
+                strict=True,
+                context_name=project,
+                dry_run=dry_run,
+                journal=journal,
             )
 
-    # Phase 4: Text replacements
-    if "text_replacements" in rules:
-        log.info(
-            "Phase: text_replacements (%d rules)",
-            len(rules["text_replacements"]),
-        )
-        apply_text_replacements(
-            source_dir,
-            rules["text_replacements"],
-            stats,
-            strict=True,
-            context_name=project,
-            dry_run=dry_run,
-        )
+        # Phase 4: Remove lines
+        if "remove_lines" in rules:
+            log.info("Phase: remove_lines (%d patterns)", len(rules["remove_lines"]))
+            apply_remove_lines(
+                source_dir, rules["remove_lines"], stats, dry_run, journal,
+            )
 
-    # Phase 4: Remove lines
-    if "remove_lines" in rules:
-        log.info("Phase: remove_lines (%d patterns)", len(rules["remove_lines"]))
-        apply_remove_lines(source_dir, rules["remove_lines"], stats, dry_run)
-
-    # Phase 5: Postconditions
-    postconditions = rules.get("postconditions", {})
-    postconditions_ok = True
-    if postconditions and not dry_run:
-        log.info("Phase: postconditions")
-        postconditions_ok, msgs = check_postconditions(source_dir, postconditions)
-        for msg in msgs:
-            log.info("  %s", msg)
+        # Phase 5: Postconditions
+        postconditions = rules.get("postconditions", {})
+        postconditions_ok = True
+        if stats.errors:
+            log.info("Errors: restoring the source tree")
+            journal.restore()
+        elif postconditions and not dry_run:
+            log.info("Phase: postconditions")
+            postconditions_ok, msgs = check_postconditions(source_dir, postconditions)
+            for msg in msgs:
+                log.info("  %s", msg)
+    except BaseException:
+        journal.restore()
+        raise
 
     return stats, postconditions_ok

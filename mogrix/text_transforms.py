@@ -12,6 +12,8 @@ import glob
 import logging
 import os
 import re
+import shutil
+import stat
 from dataclasses import dataclass, field
 
 log = logging.getLogger(__name__)
@@ -65,6 +67,78 @@ class TransformStats:
     ast_failed: int = 0
     errors: list[PatchError] = field(default_factory=list)
     files_modified: set[str] = field(default_factory=set)
+
+
+class Journal:
+    """Remembers what a transform changed, so that restore() can undo it.
+
+    Call save() before writing or deleting a path, and created() for a new
+    file or folder.
+    """
+
+    def __init__(self):
+        # path -> ("link", target) or ("file", bytes, mode), as first seen
+        self._saved: dict[str, tuple] = {}
+        self._created: list[str] = []
+
+    @staticmethod
+    def _key(path: str) -> str:
+        """Name a path by its real folder, keeping a final symlink as it is."""
+        folder, name = os.path.split(os.path.abspath(path))
+        return os.path.join(os.path.realpath(folder), name)
+
+    def save(self, path: str) -> None:
+        """Keep a file or symlink as it is before its first change.
+
+        A symlink to a file also keeps that file, which a write would change.
+        Folders and missing paths are ignored.
+        """
+        key = self._key(path)
+        if key in self._saved or any(
+            key == new or key.startswith(new + os.sep) for new in self._created
+        ):
+            return
+        if os.path.islink(key):
+            self._saved[key] = ("link", os.readlink(key))
+            if os.path.isfile(key):
+                self.save(os.path.realpath(key))
+        elif os.path.isfile(key):
+            with open(key, "rb") as f:
+                data = f.read()
+            self._saved[key] = ("file", data, stat.S_IMODE(os.stat(key).st_mode))
+
+    def created(self, path: str) -> None:
+        """Note a new file or folder."""
+        self._created.append(self._key(path))
+
+    def restore(self) -> None:
+        """Delete what was created, then put back what was saved."""
+        for path in reversed(self._created):
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            elif os.path.lexists(path):
+                os.remove(path)
+
+        for path, (kind, *saved) in self._saved.items():
+            if kind == "link":
+                if not os.path.islink(path):
+                    if os.path.lexists(path):
+                        os.remove(path)
+                    os.symlink(saved[0], path)
+                continue
+            data, mode = saved
+            if os.path.islink(path):
+                os.remove(path)
+            current = None
+            if os.path.isfile(path):
+                with open(path, "rb") as f:
+                    current = f.read()
+            # An unchanged file may be read-only, so only write if it differs.
+            if current != data:
+                with open(path, "wb") as f:
+                    f.write(data)
+            if stat.S_IMODE(os.stat(path).st_mode) != mode:
+                os.chmod(path, mode)
 
 
 def count_matches(content: str, pattern: str, is_regex: bool = False) -> int:
@@ -130,6 +204,7 @@ def apply_text_replacements(
     strict: bool = False,
     context_name: str = "",
     dry_run: bool = False,
+    journal: Journal | None = None,
 ):
     """Apply text replacements to files in a source directory.
 
@@ -253,6 +328,8 @@ def apply_text_replacements(
                     line = find_line_number(content, pattern_for_search)
                     log.info("  [dry-run] would patch %s:%s", rel_path, line or "?")
                 else:
+                    if journal:
+                        journal.save(fp)
                     open(fp, "w").write(new_content)
                     if strict:
                         line = find_line_number(content, pattern_for_search)
@@ -266,6 +343,7 @@ def apply_remove_lines(
     patterns: list[dict],
     stats: TransformStats,
     dry_run: bool = False,
+    journal: Journal | None = None,
 ):
     """Remove lines matching patterns from files in a source directory.
 
@@ -316,6 +394,8 @@ def apply_remove_lines(
                         rel_path,
                     )
                 else:
+                    if journal:
+                        journal.save(fp)
                     open(fp, "w").write("\n".join(new_lines))
                 stats.lines_removed += removed
                 stats.files_modified.add(rel_path)
