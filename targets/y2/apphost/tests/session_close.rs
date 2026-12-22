@@ -520,6 +520,34 @@ fn input_resets_idle() {
 }
 
 #[test]
+fn input_after_close_does_not_reach_the_app() {
+    let folder = Folder::new();
+    // It keeps reading after CLOSE, until nothing has come for a while.
+    let mut session = peer(
+        &folder,
+        r#"
+welcome()
+s.settimeout(0.3)
+log = ''
+try:
+    while True:
+        log += '%d %d %d\n' % struct.unpack('<HHi', s.recv(16))
+except TimeoutError:
+    pass
+note('log', log)
+"#,
+    );
+    greet(&mut session, Instant::now());
+    let now = Instant::now();
+    session.send_wheel(1, now);
+    session.close(now);
+    session.send_wheel(2, now);
+    session.send_key(Key::Back, true, now);
+    assert_eq!(to_the_end(&mut session), [Event::Ended(Reason::Exited(0))]);
+    assert_eq!(folder.read("log"), "104 0 1\n105 0 0\n");
+}
+
+#[test]
 fn full_socket_ends_it() {
     let full = Event::Ended(Reason::Io(io::ErrorKind::WouldBlock));
     let sends: [fn(&mut Session, u32); 3] = [
