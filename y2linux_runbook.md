@@ -419,7 +419,7 @@ All tests call `transform_project` or the CLI on small trees in `tmp_path`. The 
 
 ## Lane H: The app host crate
 
-A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, edition 2021, with the binary `mogrix-app`. Use exactly these dependencies, because Reborn has them vendored: `libc =0.2.177`, `serde =1.0.228` with derive, `serde_json =1.0.145`, `flate2 =1.1.5` with the same features as Reborn's `Cargo.toml`, `tar =0.4.44`. Keep `unsafe` in `sys.rs` (processes, sockets, memory) and `fsys.rs` (files). No function may panic on data from an app or a file. A test file that uses `testkit` starts with `#![cfg(feature = "testkit")]`, so that `Cargo.toml` needs no change. Run clippy with and without `--features testkit`. On the player `openssl` is 4.0.3; to test with it, use `/mnt/build/y2/bin/openssl-player`, which runs it in an emulator. Before each commit run `cargo +1.99.0 fmt`; before green also `clippy --all-targets -- -D warnings`.
+A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, edition 2021, with the binary `mogrix-app`. Use exactly these dependencies, because Reborn has them vendored: `libc =0.2.177`, `serde =1.0.228` with derive, `serde_json =1.0.145`, `flate2 =1.1.5` with the same features as Reborn's `Cargo.toml`, `tar =0.4.44`. Keep `unsafe` in `sys.rs` (processes, sockets, memory) and `fsys.rs` (files). No function may panic on data from an app or a file. `tests/spawn_root.rs` shows how to test as root without real root: it runs itself again in a user namespace where user 990 exists. A test file that uses `testkit` starts with `#![cfg(feature = "testkit")]`, so that `Cargo.toml` needs no change. Run clippy with and without `--features testkit`. On the player `openssl` is 4.0.3; to test with it, use `/mnt/build/y2/bin/openssl-player`, which runs it in an emulator. Before each commit run `cargo +1.99.0 fmt`; before green also `clippy --all-targets -- -D warnings`.
 
 ### H1 Messages
 - Kind: code
@@ -488,7 +488,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Files: `targets/y2/apphost/src/sys.rs`, `targets/y2/apphost/src/session.rs`, `targets/y2/apphost/tests/session_close.rs`, `targets/y2/apphost/tests/session_leaks.rs`
 - Red: `polite_close`, `frozen_app_is_killed_after_2_seconds`, `children_are_killed_too`, `no_zombie_is_left`, `idle_5_minutes_closes`, `input_resets_idle`, `full_socket_ends_it`, `drop_kills_the_app`, `hundred_sessions_leak_no_files` (count `/proc/self/fd`; put it alone in `session_leaks.rs`, because other tests also open files).
 - Fails with: `todo!()` in `close`
-- Green: Add `close(now)`, `send_key`, `send_wheel`, `set_visible` and `Drop`.
+- Green: `kill` reaches only the app's process group; a program that leaves the group with `setsid` survives. That is accepted for now, because apps are signed. Add `close(now)`, `send_key`, `send_wheel`, `set_visible` and `Drop`.
 - Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --test session_close --test session_leaks`
 
 ### H7 Manifest rules
@@ -528,7 +528,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Files: `targets/y2/apphost/src/fsys.rs`, `targets/y2/apphost/src/install.rs`, `targets/y2/apphost/tests/install.rs`
 - Red: `fresh_install_layout`, `folders_are_0755_under_umask_077`, `state_folder_belongs_to_the_app_user`, `update_switches_current_and_keeps_one_old`, `same_build_again_is_fine`, `failed_update_keeps_the_old_one`, `leftover_tmp_is_cleaned`, `second_installer_waits_or_fails_cleanly`, `low_space_is_refused` (free space passed in as a function), `remove_keeps_state`, `remove_with_state`, `stop_after_each_step_leaves_a_working_app` (loop over an injected failure at every step).
 - Fails with: `todo!()` in the install function
-- Green: To check space, read the archive once to add up the file sizes; at least 96 MiB must remain after subtracting that total. Set modes explicitly, because Reborn runs with umask 077. Create `state/<id>`, mode 700, owned by the user passed in: 990 on the player, the current user in tests. One test passes another user's number and expects a permission error, which shows that ownership is really set. Follow section 2.6. Replace `current` by renaming a new symlink over it.
+- Green: To check space, read the archive once to add up the file sizes; at least 96 MiB must remain after subtracting that total. Set modes explicitly, because Reborn runs with umask 077. Create `state/<id>`, mode 700, owned by the user passed in: 990 on the player, the current user in tests. One test passes another user's number and expects a permission error. Another, `state_folder_belongs_to_user_990_when_root`, runs as root in a user namespace, as `tests/spawn_root.rs` does. Follow section 2.6. Replace `current` by renaming a new symlink over it.
 - Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --features testkit --test install`
 
 ### H11 List installed apps
