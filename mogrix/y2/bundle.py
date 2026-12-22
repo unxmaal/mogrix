@@ -275,6 +275,74 @@ def _sign(key: str, message: bytes) -> bytes:
     return signed
 
 
+@dataclass(frozen=True)
+class BundleForTest:
+    """What `bundle_for_test` made, for the tests that need it."""
+
+    run: Path  # the signed `.run` file
+    public_key: Path  # verifies `run`
+    private_key: Path  # signs `run`, and any other bundle a test makes
+    staged: Path  # the folder that `run` was made from
+    result: RunFile  # what make_run returned for `run`
+
+
+def bundle_for_test(tmp_path) -> BundleForTest:
+    """A small signed x86_64 app, with its keys, written under `tmp_path`.
+
+    For tests only. It makes its own Ed25519 key pair with openssl. It never
+    reads the owner's key, nor MOGRIX_Y2_KEY.
+    """
+    folder = Path(tmp_path)
+    folder.mkdir(parents=True, exist_ok=True)
+    staged = folder / "staged"
+    _write_file(staged / "bin/game", b"#!/bin/sh\necho 'game started'\n", 0o755)
+    _write_file(staged / "licenses/COPYING", b"Test license text.\n")
+    _write_file(staged / "data/levels.txt", b"1 2 3\n")
+    _write_file(staged / "data/empty.dat", b"")
+    _write_file(staged / "data/hello world.txt", b"with a space\n")
+    _write_file(staged / "data/caf\u00e9.txt", b"non-ASCII name\n")
+    # Stored as a copy, not as a link.
+    os.symlink("levels.txt", staged / "data/levels-link.txt")
+    (staged / "saves").mkdir()
+    # Longer than 100 bytes, in parts that are each under 255.
+    _write_file(staged / ("m" * 90) / ("level-" + "n" * 60 + ".map"), b"map\n")
+
+    private = folder / "private.pem"
+    public = folder / "public.pem"
+    for args in (
+        ["genpkey", "-algorithm", "ed25519", "-out", str(private)],
+        ["pkey", "-in", str(private), "-pubout", "-out", str(public)],
+    ):
+        if _openssl(*args).returncode != 0:
+            raise RuntimeError("openssl could not make a test key")
+
+    result = make_run(
+        staged,
+        {
+            "id": "lbreakouthd",
+            "name": "LBreakoutHD",
+            "version": "1.2.4",
+            "arch": "x86_64",
+            "exec": "bin/game",
+        },
+        private,
+        folder / "game.run",
+    )
+    return BundleForTest(
+        run=result.path,
+        public_key=public,
+        private_key=private,
+        staged=staged,
+        result=result,
+    )
+
+
+def _write_file(path: Path, data: bytes, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    path.chmod(mode)
+
+
 def _write(entries: list[_Entry], fields, key: str, out: Path) -> RunFile:
     handle, temporary = tempfile.mkstemp(
         dir=out.parent, prefix=".mogrix-", suffix=".run.tmp"
