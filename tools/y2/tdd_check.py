@@ -338,7 +338,13 @@ def _tail(output: str) -> str:
 
 
 def _names(pattern: re.Pattern[str], output: str) -> list[str]:
-    return [first or second for first, second in pattern.findall(output)]
+    """Each name once per test binary: a test that runs itself again echoes
+    the inner result line when it fails."""
+    names: list[str] = []
+    for section in re.split(r"^ +Running ", output, flags=re.M):
+        found = [first or second for first, second in pattern.findall(section)]
+        names += dict.fromkeys(found)
+    return names
 
 
 def _check_red(status: int, output: str) -> tuple[list[str], list[str]]:
