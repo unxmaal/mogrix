@@ -419,7 +419,7 @@ All tests call `transform_project` or the CLI on small trees in `tmp_path`. The 
 
 ## Lane H: The app host crate
 
-A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, edition 2021, with the binary `mogrix-app`. Use exactly these dependencies, because Reborn has them vendored: `libc =0.2.177`, `serde =1.0.228` with derive, `serde_json =1.0.145`, `flate2 =1.1.5` with the same features as Reborn's `Cargo.toml`, `tar =0.4.44`. Keep `unsafe` in `sys.rs` (processes, sockets, memory) and `fsys.rs` (files). No function may panic on data from an app or a file. Before each commit run `cargo +1.99.0 fmt`; before green also `clippy --all-targets -- -D warnings`.
+A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, edition 2021, with the binary `mogrix-app`. Use exactly these dependencies, because Reborn has them vendored: `libc =0.2.177`, `serde =1.0.228` with derive, `serde_json =1.0.145`, `flate2 =1.1.5` with the same features as Reborn's `Cargo.toml`, `tar =0.4.44`. Keep `unsafe` in `sys.rs` (processes, sockets, memory) and `fsys.rs` (files). No function may panic on data from an app or a file. A test file that uses `testkit` starts with `#![cfg(feature = "testkit")]`, so that `Cargo.toml` needs no change. Run clippy with and without `--features testkit`. On the player `openssl` is 4.0.3; to test with it, use `/mnt/build/y2/bin/openssl-player`, which runs it in an emulator. Before each commit run `cargo +1.99.0 fmt`; before green also `clippy --all-targets -- -D warnings`.
 
 ### H1 Messages
 - Kind: code
@@ -515,10 +515,10 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Kind: code
 - Who: sonnet
 - Needs: H8
-- Files: `targets/y2/apphost/src/unpack.rs`, `targets/y2/apphost/tests/unpack.rs`
-- Red: `unpacks_files_and_modes` (755 if executable, otherwise 644), `dotdot_is_refused`, `absolute_path_is_refused`, `symlink_is_refused`, `hard_link_is_refused`, `device_is_refused`, `too_many_entries_is_refused`, `too_much_data_is_refused`, `truncated_archive_is_refused`, `missing_exec_is_refused`, `exec_without_execute_bit_is_refused`, `nothing_is_written_outside_the_target`.
+- Files: `targets/y2/apphost/src/bundle.rs`, `targets/y2/apphost/src/unpack.rs`, `targets/y2/apphost/tests/unpack.rs`
+- Red: `unpacks_files_and_modes` (755 if executable, otherwise 644), `dotdot_is_refused`, `absolute_path_is_refused`, `symlink_is_refused`, `hard_link_is_refused`, `device_is_refused`, `too_many_entries_is_refused`, `too_much_data_is_refused`, `truncated_archive_is_refused`, `payload_changed_after_the_check_is_refused` (overwrite bytes in place, same length, after `Bundle::open`), `bytes_after_the_archive_are_hashed_too`, `missing_exec_is_refused`, `exec_without_execute_bit_is_refused`, `nothing_is_written_outside_the_target`.
 - Fails with: `todo!()` in the unpack function
-- Green: Take the limits as an argument, so tests can use small ones. Check each entry before writing. Count bytes while unpacking; do not trust the header.
+- Green: The function is `unpack(bundle: &Bundle, target: &Path, limits: &Limits) -> Result<(), UnpackError>`; `target` must not exist yet, and is removed again on any error. While unpacking, pass the whole compressed stream, also what the unpacker does not consume, through a second `openssl dgst` and compare it with `payload_sha256` before returning. Take the limits as an argument, so tests can use small ones. Check each entry before writing. Count bytes while unpacking; do not trust the header.
 - Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --features testkit --test unpack`
 
 ### H10 Install, update and remove
