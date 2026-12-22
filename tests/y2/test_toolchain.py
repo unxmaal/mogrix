@@ -5,13 +5,14 @@ import io
 import os
 import subprocess
 import tarfile
+import threading
 from pathlib import Path
 
 import pytest
 import yaml
 from click.testing import CliRunner
 
-from mogrix.y2 import cli, recipe, toolchain
+from mogrix.y2 import build, cli, recipe, toolchain
 
 NAME = "armv7-eabihf--glibc--stable-2026.08-1"
 TRIPLET = "arm-buildroot-linux-gnueabihf"
@@ -42,6 +43,8 @@ def fake_toolchain(root: Path) -> Path:
     (root / "bin").mkdir(parents=True)
     fake_compiler(root / "bin" / "arm-linux-gcc")
     fake_compiler(root / "bin" / "arm-linux-g++")
+    write_config(toolchain.CONFIG, "file:///none", "a" * 64)
+    (root / toolchain.STAMP).write_text("a" * 64 + "\n")
     return root
 
 
@@ -119,6 +122,115 @@ def test_flags_are_cortex_a7_hard_float(isolated):
     assert flags <= set(env["CXXFLAGS"].split())
     assert env["LDFLAGS"] == "-static-libgcc -static-libstdc++"
     assert not {"-O0", "-O1", "-O2", "-O3", "-Os", "-Og"} & set(env["CFLAGS"].split())
+
+
+def offer(tmp_path: Path, name: str = "toolchain.tar.xz", extra: str = "") -> str:
+    """Publish a fake compiler archive in the config. Return its hash."""
+    archive = tmp_path / name
+    fake_archive(archive)
+    if extra:  # xz allows padding in fours, which changes only the hash
+        with archive.open("ab") as out:
+            out.write(b"\0" * 4)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    write_config(toolchain.CONFIG, archive.as_uri(), digest)
+    return digest
+
+
+def test_install_then_again_does_nothing(isolated, tmp_path, monkeypatch):
+    offer(tmp_path)
+    assert run_toolchain().exit_code == 0
+    assert toolchain.environment("arm")["HOST"] == TRIPLET
+
+    def never(*args):
+        raise AssertionError("unpacked again")
+
+    monkeypatch.setattr(build, "_unpack", never)
+    result = run_toolchain()
+    assert result.exit_code == 0 and "already installed" in result.output
+
+
+def test_new_hash_replaces_the_compiler_and_rebuilds(isolated, tmp_path):
+    first = offer(tmp_path)
+    assert run_toolchain().exit_code == 0
+    before = toolchain.environment("arm")
+    (recipe.WORK / "toolchain" / "old-file").touch()
+    second = offer(tmp_path, "new.tar.xz", extra="x")
+    assert first != second
+    with pytest.raises(toolchain.ToolchainError, match="mogrix y2 toolchain"):
+        toolchain.environment("arm")  # never build with the wrong compiler
+    assert run_toolchain().exit_code == 0
+    assert not (recipe.WORK / "toolchain" / "old-file").exists()
+    # These values are in the rebuild key, so apps are built again.
+    assert toolchain.environment("arm") != before
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_stopped_install_is_not_taken_for_whole(
+    isolated, tmp_path, monkeypatch, installed
+):
+    if installed:
+        offer(tmp_path)
+        assert run_toolchain().exit_code == 0
+        offer(tmp_path, "new.tar.xz", extra="x")
+
+    class Killed(BaseException):
+        pass
+
+    def die(archive, folder):
+        (folder / "bin").mkdir(parents=True)
+        fake_compiler(folder / "bin" / "arm-linux-gcc")
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(build, "_unpack", die)
+        with pytest.raises(Killed):
+            toolchain.install(say=lambda text: None)
+    assert (recipe.WORK / "toolchain").exists() == installed
+    with pytest.raises(toolchain.ToolchainError):
+        toolchain.environment("arm")
+    assert run_toolchain().exit_code == 0
+    assert toolchain.environment("arm")["HOST"] == TRIPLET
+    left = {path.name for path in recipe.WORK.iterdir()}
+    assert left == {"dl", "toolchain", "toolchain.lock"}
+
+
+def test_missing_compiler_is_one_line_with_the_command(isolated):
+    write_config(toolchain.CONFIG, "file:///none", "a" * 64)
+    with pytest.raises(toolchain.ToolchainError) as error:
+        toolchain.environment("arm")
+    assert "uv run mogrix y2 toolchain" in str(error.value)
+    assert len(str(error.value).splitlines()) == 1
+
+
+def test_two_installs_take_turns(isolated, tmp_path, monkeypatch):
+    offer(tmp_path)
+    waiting, unpacked, said, errors = threading.Event(), [], [], []
+    real = build._unpack
+
+    def slow(archive, folder):
+        unpacked.append(folder)
+        waiting.wait(10)
+        real(archive, folder)
+
+    def say(text):
+        said.append(text)
+        if "waiting" in text:
+            waiting.set()
+
+    def work():
+        try:
+            toolchain.install(say=say)
+        except BaseException as error:
+            errors.append(error)
+
+    monkeypatch.setattr(build, "_unpack", slow)
+    threads = [threading.Thread(target=work) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert errors == [] and len(unpacked) == 1
+    assert any("already installed" in text for text in said)
 
 
 @pytest.mark.slow

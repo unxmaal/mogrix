@@ -45,6 +45,7 @@ allow-direct-references = true
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
+markers = ["slow: needs the real ARM compiler and emulator"]
 
 [dependency-groups]
 dev = [
