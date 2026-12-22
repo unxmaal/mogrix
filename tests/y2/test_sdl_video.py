@@ -6,17 +6,15 @@ Needs SDL2 built first: uv run mogrix y2 build sdl2 --target host
 from __future__ import annotations
 
 import os
-import socket
 import struct
 import subprocess
 import time
 
 import pytest
 
-from mogrix.y2.hostsim import HostSim
+from tests.y2.sdlrun import finish, log, until
 
 BUFFER = 480 * 360 * 4
-LIMIT = 10.0
 
 RED = (255, 0, 0)
 GREEN = (0, 255, 0)
@@ -35,40 +33,6 @@ def colours(frame):
     return {
         (r, g, b) for r, g, b in set(zip(frame[0::4], frame[1::4], frame[2::4]))
     }
-
-
-def until(sim, what, ready):
-    end = time.monotonic() + LIMIT
-    while True:
-        if ready():
-            return
-        assert time.monotonic() < end, f"timed out waiting for {what}: {log(sim)}"
-        time.sleep(0.01)
-
-
-def log(sim):
-    return sim.log_path.read_text(errors="replace")
-
-
-def finish(sim):
-    """Wait for the program to end by itself and well. Returns what it printed."""
-    until(sim, "the program to end", lambda: sim.returncode is not None)
-    assert sim.close() == 0, log(sim)
-    return log(sim)
-
-
-@pytest.fixture
-def start(sdlapp, sdl_env, tmp_path):
-    running = []
-
-    def start(mode, **arguments):
-        sim = HostSim([sdlapp, mode], tmp_path / "home", env=sdl_env, **arguments)
-        running.append(sim)
-        return sim
-
-    yield start
-    for sim in running:
-        sim.__exit__(None, None, None)
 
 
 def test_display_is_480x360(start):
@@ -222,29 +186,6 @@ def run_directly(sdlapp, sdl_prefix):
         )
 
     return run
-
-
-@pytest.fixture
-def connection():
-    """The player's end and the app's end of the socket."""
-    host, app = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-    with host, app:
-        yield host, app
-
-
-@pytest.fixture
-def memory():
-    made = []
-
-    def make(size=2 * BUFFER):
-        number = os.memfd_create("test-fb")
-        made.append(number)
-        os.ftruncate(number, size)
-        return number
-
-    yield make
-    for number in made:
-        os.close(number)
 
 
 def assert_not_offered(done):

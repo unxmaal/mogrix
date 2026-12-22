@@ -50,6 +50,13 @@
 #define MOGRIX_SURFACE        "_SDL_MogrixSurface"
 #define MOGRIX_WELCOME_LIMIT  5000 /* ms */
 #define MOGRIX_RELEASE_LIMIT  100  /* ms */
+/* The most taps for one WHEEL message. Each is two events, and SDL's queue
+   holds 65535. */
+#define MOGRIX_WHEEL_LIMIT    100
+
+/* The buttons that KEY names. */
+#define MOGRIX_SELECT 1
+#define MOGRIX_BACK   2
 
 /* The connection to the host. The descriptors are inherited and cannot be had
    again, so it outlives SDL_VideoQuit and ends with the process. All of this
@@ -372,11 +379,57 @@ static void MOGRIX_DestroyWindowFramebuffer(_THIS, SDL_Window *window)
 
 /* Events */
 
+/* A click of the wheel is a tap of Down, or of Up when turned back. A tap goes
+   down and up in one PumpEvents, so SDL_GetKeyboardState never shows it: that
+   does for menus, which read the events. */
+static void MOGRIX_HandleWheel(Sint32 clicks)
+{
+    const SDL_Scancode scancode = clicks > 0 ? SDL_SCANCODE_DOWN : SDL_SCANCODE_UP;
+    int taps = SDL_abs(SDL_clamp(clicks, -MOGRIX_WHEEL_LIMIT, MOGRIX_WHEEL_LIMIT));
+
+    for (; taps > 0; --taps) {
+        SDL_SendKeyboardKey(SDL_PRESSED, scancode);
+        SDL_SendKeyboardKey(SDL_RELEASED, scancode);
+    }
+}
+
+/* Select is Return and Back is Escape, down and up as the button is. */
+static void MOGRIX_HandleKey(Uint16 button, Sint32 down)
+{
+    SDL_Scancode scancode;
+
+    if (button == MOGRIX_SELECT) {
+        scancode = SDL_SCANCODE_RETURN;
+    } else if (button == MOGRIX_BACK) {
+        scancode = SDL_SCANCODE_ESCAPE;
+    } else {
+        return;
+    }
+    if (down == 1) {
+        /* SDL would send a second down as a repeat, which a menu that does
+           not look at `repeat` takes for another press. */
+        if (!SDL_GetKeyboardState(NULL)[scancode]) {
+            SDL_SendKeyboardKey(SDL_PRESSED, scancode);
+        }
+    } else if (down == 0) {
+        /* SDL drops the up of a key that is not down. */
+        SDL_SendKeyboardKey(SDL_RELEASED, scancode);
+    }
+}
+
 static void MOGRIX_HandleMessage(_THIS, const MOGRIX_Message *message)
 {
-    /* No message from the host is turned into an SDL event yet. */
     (void)_this;
-    (void)message;
+    switch (message->type) {
+    case MOGRIX_WHEEL:
+        MOGRIX_HandleWheel(message->b);
+        break;
+    case MOGRIX_KEY:
+        MOGRIX_HandleKey(message->a, message->b);
+        break;
+    default:
+        break;
+    }
 }
 
 static void MOGRIX_PumpEvents(_THIS)
