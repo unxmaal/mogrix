@@ -135,6 +135,19 @@ def test_unknown_action(tmp_path):
     assert "src/lib.rs" in result.output
 
 
+def test_unreadable_file(tmp_path):
+    tree = tmp_path / "tree"
+    _write(tree, "src/lib.rs", RUST_SRC)
+    os.chmod(tree / "src/lib.rs", 0)
+    rules = _rules(tmp_path, tree, [
+        {"file": "src/lib.rs", "query": GOOD_QUERY, "action": "replace",
+         "replacement": "new_name"},
+    ])
+    result = _run(rules)
+    assert result.exit_code == 2, result.output
+    assert "src/lib.rs" in result.output
+
+
 def test_no_match_is_a_count_error(tmp_path):
     # Guard: this already passes and must keep passing.
     tree = tmp_path / "tree"
