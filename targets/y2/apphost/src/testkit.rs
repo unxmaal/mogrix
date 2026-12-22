@@ -1,0 +1,259 @@
+//! Makes keys and signed `.run` files for tests, good ones and bad ones.
+//! Only built with the `testkit` feature.
+
+use crate::bundle::{
+    openssl_command, sha256, PrivateDir, HEADER_LEN, MANIFEST_LEN, OPENSSL, SIGNATURE_LEN, STUB_LEN,
+};
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+/// The stub a real `.run` file starts with.
+const STUB: &str = "#!/bin/sh\n\
+command -v mogrix-app >/dev/null || { echo \"This player needs the mogrix app host.\" >&2; exit 1; }\n\
+exec mogrix-app install \"$0\"\n";
+
+/// A fresh Ed25519 key pair, removed when dropped.
+#[derive(Debug)]
+pub struct TestKey {
+    dir: PrivateDir,
+    public: PathBuf,
+}
+
+impl TestKey {
+    pub fn new() -> io::Result<TestKey> {
+        let dir = PrivateDir::new()?;
+        let private = dir.path("private.pem");
+        let public = dir.path("app-key.pub");
+        run(&["genpkey", "-algorithm", "ed25519", "-out"], &[&private])?;
+        run(
+            &["pkey", "-pubout", "-in"],
+            &[&private, Path::new("-out"), &public],
+        )?;
+        Ok(TestKey { dir, public })
+    }
+
+    /// The public key file, to give to `Bundle::open`.
+    pub fn public(&self) -> &Path {
+        &self.public
+    }
+
+    fn sign(&self, message: &[u8]) -> io::Result<Vec<u8>> {
+        let work = PrivateDir::new()?;
+        let input = work.write("message", message)?;
+        let signature = work.path("signature");
+        run(
+            &["pkeyutl", "-sign", "-rawin", "-inkey"],
+            &[
+                &self.dir.path("private.pem"),
+                Path::new("-in"),
+                &input,
+                Path::new("-out"),
+                &signature,
+            ],
+        )?;
+        fs::read(signature)
+    }
+}
+
+fn run(args: &[&str], paths: &[&Path]) -> io::Result<()> {
+    let status = openssl_command(Path::new(OPENSSL))
+        .args(args)
+        .args(paths)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("openssl {args:?}: {status}")))
+    }
+}
+
+/// Describes a `.run` file. What is not set is that of a good bundle.
+#[derive(Debug, Clone)]
+pub struct Builder {
+    id: String,
+    name: String,
+    version: String,
+    arch: String,
+    exec: String,
+    files: Vec<(String, Vec<u8>)>,
+    stub: Vec<u8>,
+    tar: Option<Vec<u8>>,
+    payload: Option<Vec<u8>>,
+    payload_size: Option<u64>,
+    payload_sha256: Option<String>,
+    trailing: Vec<u8>,
+}
+
+impl Default for Builder {
+    fn default() -> Builder {
+        let arch = if cfg!(target_arch = "x86_64") {
+            "x86_64"
+        } else {
+            "armv7hf"
+        };
+        Builder {
+            id: "testapp".into(),
+            name: "Test App".into(),
+            version: "1.0.0".into(),
+            arch: arch.into(),
+            exec: "bin/testapp".into(),
+            files: Vec::new(),
+            stub: STUB.into(),
+            tar: None,
+            payload: None,
+            payload_size: None,
+            payload_sha256: None,
+            trailing: Vec::new(),
+        }
+    }
+}
+
+impl Builder {
+    pub fn new() -> Builder {
+        Builder::default()
+    }
+
+    pub fn id(mut self, id: &str) -> Builder {
+        self.id = id.into();
+        self
+    }
+
+    pub fn name(mut self, name: &str) -> Builder {
+        self.name = name.into();
+        self
+    }
+
+    pub fn version(mut self, version: &str) -> Builder {
+        self.version = version.into();
+        self
+    }
+
+    pub fn arch(mut self, arch: &str) -> Builder {
+        self.arch = arch.into();
+        self
+    }
+
+    pub fn exec(mut self, exec: &str) -> Builder {
+        self.exec = exec.into();
+        self
+    }
+
+    /// Adds a regular file. It has mode 755 if its path is `exec`, else 644.
+    pub fn file(mut self, path: &str, contents: &[u8]) -> Builder {
+        self.files.push((path.into(), contents.to_vec()));
+        self
+    }
+
+    /// Replaces the `sh` stub.
+    pub fn stub(mut self, stub: &[u8]) -> Builder {
+        self.stub = stub.to_vec();
+        self
+    }
+
+    /// Uses these bytes as the tar stream, which is then compressed, in place of
+    /// the files. For entries `file` cannot make, such as links.
+    pub fn tar(mut self, tar: &[u8]) -> Builder {
+        self.tar = Some(tar.to_vec());
+        self
+    }
+
+    /// Uses these bytes as the payload itself, in place of the `tar.gz`.
+    pub fn payload(mut self, payload: &[u8]) -> Builder {
+        self.payload = Some(payload.to_vec());
+        self
+    }
+
+    /// Signs this size instead of the payload's.
+    pub fn payload_size(mut self, size: u64) -> Builder {
+        self.payload_size = Some(size);
+        self
+    }
+
+    /// Signs this hash instead of the payload's. `build` follows it.
+    pub fn payload_sha256(mut self, sha256: &str) -> Builder {
+        self.payload_sha256 = Some(sha256.into());
+        self
+    }
+
+    /// Adds bytes after the payload.
+    pub fn trailing(mut self, bytes: &[u8]) -> Builder {
+        self.trailing = bytes.to_vec();
+        self
+    }
+
+    /// The bytes of the `.run` file, signed with `key`.
+    pub fn build(&self, key: &TestKey) -> io::Result<Vec<u8>> {
+        let payload = match &self.payload {
+            Some(payload) => payload.clone(),
+            None => self.tar_gz()?,
+        };
+        let hash = match &self.payload_sha256 {
+            Some(hash) => hash.clone(),
+            None => sha256(Path::new(OPENSSL), payload.as_slice())?,
+        };
+        let manifest = serde_json::json!({
+            "schema": 1,
+            "id": self.id,
+            "name": self.name,
+            "version": self.version,
+            "build": hash.get(..8).unwrap_or(&hash),
+            "abi": 1,
+            "arch": self.arch,
+            "exec": self.exec,
+            "payload_size": self.payload_size.unwrap_or(payload.len() as u64),
+            "payload_sha256": hash,
+        });
+        let manifest = padded(&serde_json::to_vec(&manifest)?, MANIFEST_LEN)?;
+        let signature = key.sign(&manifest)?;
+        if signature.len() != SIGNATURE_LEN {
+            return Err(io::Error::other("the signature is not 64 bytes"));
+        }
+
+        let mut run = Vec::with_capacity(HEADER_LEN + payload.len() + self.trailing.len());
+        run.extend(padded(&self.stub, STUB_LEN)?);
+        run.extend(signature);
+        run.extend(manifest);
+        run.extend(payload);
+        run.extend(&self.trailing);
+        Ok(run)
+    }
+
+    /// Writes the `.run` file to `path`.
+    pub fn write(&self, key: &TestKey, path: &Path) -> io::Result<()> {
+        fs::write(path, self.build(key)?)
+    }
+
+    fn tar_gz(&self) -> io::Result<Vec<u8>> {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        match &self.tar {
+            Some(tar) => gz.write_all(tar)?,
+            None => {
+                let mut tar = tar::Builder::new(&mut gz);
+                for (path, contents) in &self.files {
+                    let mut header = tar::Header::new_gnu();
+                    header.set_size(contents.len() as u64);
+                    header.set_mode(if *path == self.exec { 0o755 } else { 0o644 });
+                    tar.append_data(&mut header, path, contents.as_slice())?;
+                }
+                tar.finish()?;
+            }
+        }
+        gz.finish()
+    }
+}
+
+/// `bytes`, then newlines up to `len`.
+fn padded(bytes: &[u8], len: usize) -> io::Result<Vec<u8>> {
+    if bytes.len() > len {
+        return Err(io::Error::other(format!(
+            "{} bytes do not fit in {len}",
+            bytes.len()
+        )));
+    }
+    let mut out = bytes.to_vec();
+    out.resize(len, b'\n');
+    Ok(out)
+}

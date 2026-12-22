@@ -9,4 +9,6 @@ pub mod session;
 pub mod spawn;
 pub mod surface;
 pub mod sys;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 pub mod unpack;
