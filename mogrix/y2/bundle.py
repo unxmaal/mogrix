@@ -1,11 +1,303 @@
-"""Write a `.run` file: an `sh` stub, a signature, a manifest and a tar.gz."""
+"""Write a `.run` file: an `sh` stub, a signature, a manifest and a tar.gz.
+
+The player's installer (targets/y2/apphost) decides what is accepted. All it
+would refuse is refused here, so that such a file is never written.
+
+The private key is only ever read by `openssl`. No message repeats the key's
+path or what openssl says, in case the key itself was given as the path.
+"""
 
 from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import tarfile
+import tempfile
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+
+_STUB_LEN = 8192
+_SIGNATURE_LEN = 64
+_MANIFEST_LEN = 8128
+_HEADER_LEN = _STUB_LEN + _SIGNATURE_LEN + _MANIFEST_LEN
+
+_STUB = (
+    b"#!/bin/sh\n"
+    b"command -v mogrix-app >/dev/null || "
+    b'{ echo "This player needs the mogrix app host." >&2; exit 1; }\n'
+    b'exec mogrix-app install "$0"\n'
+).ljust(_STUB_LEN, b"\n")
+
+# What the installer unpacks at most.
+_MAX_ENTRIES = 10_000
+_MAX_BYTES = 256 << 20
+
+_FIELDS = ("id", "name", "version", "arch", "exec")
+_ARCHES = ("armv7hf", "x86_64")
+
+_OPENSSL = "/usr/bin/openssl"
+_TIMEOUT = 60
+# An Ed25519 public key in DER is this, then its 32 bytes.
+_ED25519_PUBLIC = bytes.fromhex("302a300506032b6570032100")
 
 
 class BundleError(Exception):
     """A bundle that cannot be written. The message is one line."""
 
 
-def make_run(staged_dir, manifest, key, out):
-    raise NotImplementedError
+@dataclass(frozen=True)
+class RunFile:
+    path: Path  # `out`
+    build: str  # the manifest's build, for a file name
+    sha256: str  # of the whole file, for checksums
+
+
+@dataclass(frozen=True)
+class _Entry:
+    name: str  # in the archive
+    source: str | None  # the file to read; None for a folder
+    size: int
+    mode: int
+
+
+def make_run(staged_dir, manifest, key, out) -> RunFile:
+    """Write the app in `staged_dir` to `out`, signed with `key`.
+
+    `manifest` has id, name, version, arch and exec. `key` is the path of a
+    private Ed25519 key, or None for the path in MOGRIX_Y2_KEY. `out` appears
+    whole or not at all: after an error, what was there before is left as it
+    was.
+    """
+    fields = _check_fields(manifest)
+    key = _check_key(key)
+    try:
+        entries = _collect(Path(staged_dir))
+    except OSError as error:
+        raise BundleError(f"cannot read the staged folder: {error}") from error
+    _check_contents(entries, fields["exec"])
+    try:
+        return _write(entries, fields, key, Path(out))
+    except OSError as error:
+        raise BundleError(f"cannot write {str(out)!r}: {error}") from error
+
+
+def _check_fields(manifest) -> dict[str, str]:
+    for field in manifest:
+        if field not in _FIELDS:
+            raise BundleError(f"manifest has an unknown field {field!r}")
+    for field in _FIELDS:
+        if field not in manifest:
+            raise BundleError(f"manifest is missing the field '{field}'")
+    fields = {field: manifest[field] for field in _FIELDS}
+
+    def bad(field: str, why: str):
+        raise BundleError(f"manifest '{field}' {why}: {fields[field]!r}")
+
+    for field, value in fields.items():
+        if not isinstance(value, str):
+            bad(field, "must be text")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", fields["id"]):
+        bad("id", "is not allowed")
+    if fields["id"] in ("state", "y2player"):
+        bad("id", "is reserved")
+    # Cc is what the installer calls a control character; Cs is not text.
+    if not 1 <= len(fields["name"]) <= 32 or any(
+        unicodedata.category(c) in ("Cc", "Cs") for c in fields["name"]
+    ):
+        bad("name", "must be 1 to 32 characters with no control characters")
+    if not re.fullmatch(r"[0-9A-Za-z.+-]{1,32}", fields["version"]):
+        bad("version", "must be 1 to 32 of 0-9 A-Z a-z . + -")
+    if fields["arch"] not in _ARCHES:
+        bad("arch", f"must be one of {', '.join(_ARCHES)}")
+    if any(part in ("", ".", "..") for part in fields["exec"].split("/")):
+        bad("exec", "must be a plain relative path")
+
+    # With the longest values that make_run itself could add.
+    longest = _manifest_bytes(fields, 10**10, "0" * 64)
+    if len(longest) > _MANIFEST_LEN:
+        raise BundleError(f"manifest is longer than {_MANIFEST_LEN} bytes")
+    return fields
+
+
+def _manifest_bytes(fields: dict[str, str], size: int, sha256: str) -> bytes:
+    return json.dumps(
+        {
+            "schema": 1,
+            "id": fields["id"],
+            "name": fields["name"],
+            "version": fields["version"],
+            "build": sha256[:8],
+            "abi": 1,
+            "arch": fields["arch"],
+            "exec": fields["exec"],
+            "payload_size": size,
+            "payload_sha256": sha256,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8", "surrogatepass")  # a bad exec is reported as missing
+
+
+def _openssl(*args: str) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            [_OPENSSL, *args],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin"},
+            start_new_session=True,  # no terminal to ask for a passphrase on
+            timeout=_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BundleError(f"cannot run {_OPENSSL}: {type(error).__name__}") from None
+
+
+def _check_key(key) -> str:
+    if key is None:
+        key = os.environ.get("MOGRIX_Y2_KEY") or None
+    if key is None:
+        raise BundleError("no signing key: give one or set MOGRIX_Y2_KEY")
+    path = os.fspath(key)
+    if not os.path.isfile(path):  # False, too, for a "path" too long to be one
+        raise BundleError("the signing key is not a file that can be found")
+    public = _openssl(
+        "pkey", "-in", path, "-passin", "pass:", "-pubout", "-outform", "DER"
+    )
+    if public.returncode != 0 or not public.stdout.startswith(_ED25519_PUBLIC):
+        raise BundleError(
+            "the signing key is not an Ed25519 private key without a passphrase"
+        )
+    return path
+
+
+def _collect(staged: Path) -> list[_Entry]:
+    """All in the staged folder, links followed, sorted by name in bytes."""
+    root = os.path.realpath(staged, strict=True)
+    entries: list[_Entry] = []
+    total = 0
+    # Each folder to read, its name, and the real folders it is inside of,
+    # itself included: a link to one of those would never end.
+    pending = [("", root, frozenset([root]))]
+    while pending:
+        prefix, folder, above = pending.pop()
+        with os.scandir(folder) as found:
+            for item in found:
+                name = prefix + item.name
+                try:
+                    name.encode()
+                except UnicodeEncodeError:
+                    raise BundleError(f"file name is not UTF-8: {name!r}") from None
+                if name == "app.json":
+                    raise BundleError(
+                        "the staged folder has an app.json, which only the "
+                        "installer writes"
+                    )
+                real = item.path
+                if item.is_symlink():
+                    try:
+                        real = os.path.realpath(real, strict=True)
+                    except OSError:
+                        raise BundleError(f"link {name!r} is broken or loops") from None
+                    if os.path.commonpath([root, real]) != root:
+                        raise BundleError(
+                            f"link {name!r} leads outside the staged folder"
+                        )
+                info = os.stat(real)
+                if stat.S_ISDIR(info.st_mode):
+                    if real in above:
+                        raise BundleError(f"link {name!r} makes a loop of folders")
+                    pending.append((name + "/", real, above | {real}))
+                    entries.append(_Entry(name, None, 0, 0o755))
+                elif stat.S_ISREG(info.st_mode):
+                    total += info.st_size
+                    mode = 0o755 if info.st_mode & 0o111 else 0o644
+                    entries.append(_Entry(name, real, info.st_size, mode))
+                else:
+                    raise BundleError(f"{name!r} is not a file or a folder")
+                if len(entries) > _MAX_ENTRIES:
+                    raise BundleError(
+                        f"more than {_MAX_ENTRIES} files and folders to bundle"
+                    )
+                if total > _MAX_BYTES:
+                    raise BundleError(
+                        f"more than {_MAX_BYTES >> 20} MiB of files to bundle"
+                    )
+    return sorted(entries, key=lambda entry: entry.name.encode())
+
+
+def _check_contents(entries: list[_Entry], exec_: str) -> None:
+    program = next((e for e in entries if e.name == exec_), None)
+    if program is None or program.source is None:
+        raise BundleError(f"exec {exec_!r} is not a file in the staged folder")
+    if program.mode != 0o755:
+        raise BundleError(f"exec {exec_!r} may not be run: it has no execute bit")
+    if not any(e.source and e.name.startswith("licenses/") for e in entries):
+        raise BundleError("the staged folder has no license file in licenses/")
+
+
+def _write_payload(entries: list[_Entry], out) -> None:
+    """The tar.gz, the same for the same names, contents and execute bits."""
+    with gzip.GzipFile(filename="", mode="wb", fileobj=out, mtime=0) as packed:
+        # GNU long names are read by the installer. TarInfo starts with time 0,
+        # owner 0 and no owner names.
+        with tarfile.open(fileobj=packed, mode="w", format=tarfile.GNU_FORMAT) as tar:
+            for entry in entries:
+                info = tarfile.TarInfo(entry.name)
+                info.mode = entry.mode
+                if entry.source is None:
+                    info.type = tarfile.DIRTYPE
+                    tar.addfile(info)
+                    continue
+                info.size = entry.size
+                with open(entry.source, "rb") as data:
+                    tar.addfile(info, data)
+
+
+def _sign(key: str, message: bytes) -> bytes:
+    # Ed25519 needs the whole message in a file of known size.
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder, "message")
+        source.write_bytes(message)
+        signature = Path(folder, "signature")
+        done = _openssl(
+            "pkeyutl", "-sign", "-rawin", "-inkey", key, "-passin", "pass:",
+            "-in", str(source), "-out", str(signature),
+        )
+        signed = signature.read_bytes() if done.returncode == 0 else b""
+    if len(signed) != _SIGNATURE_LEN:
+        raise BundleError("openssl could not sign with the signing key")
+    return signed
+
+
+def _write(entries: list[_Entry], fields, key: str, out: Path) -> RunFile:
+    handle, temporary = tempfile.mkstemp(
+        dir=out.parent, prefix=".mogrix-", suffix=".run.tmp"
+    )
+    try:
+        with open(handle, "w+b") as file:
+            file.seek(_HEADER_LEN)
+            _write_payload(entries, file)
+            size = file.tell() - _HEADER_LEN
+            file.seek(_HEADER_LEN)
+            sha256 = hashlib.file_digest(file, "sha256").hexdigest()
+
+            section = _manifest_bytes(fields, size, sha256).ljust(_MANIFEST_LEN, b"\n")
+            file.seek(0)
+            file.write(_STUB + _sign(key, section) + section)
+            file.seek(0)
+            whole = hashlib.file_digest(file, "sha256").hexdigest()
+
+            os.fchmod(file.fileno(), 0o755)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, out)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+    return RunFile(out, sha256[:8], whole)
