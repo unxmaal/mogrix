@@ -288,6 +288,17 @@ fn lists_by_name() {
 }
 
 #[test]
+fn apps_with_one_name_are_sorted_by_id() {
+    let t = Test::new();
+    // Enough that the disk's own order is not this one by chance.
+    let ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    for id in ids.iter().rev() {
+        t.install(id, "Same");
+    }
+    assert_eq!(listed(&t.root()), ids);
+}
+
+#[test]
 fn missing_folder_is_empty() {
     let t = Test::new();
     assert!(installed(&t.dir.join("nowhere")).is_empty());

@@ -154,7 +154,18 @@ fn bad_version_is_refused() {
 
 #[test]
 fn bad_exec_is_refused() {
-    for exec in ["", "/bin/lbreakouthd", "bin/../lbreakouthd", "../x"] {
+    // The last few name a file, but not in the one way that is compared.
+    for exec in [
+        "",
+        "/bin/lbreakouthd",
+        "bin/../lbreakouthd",
+        "../x",
+        "./bin/x",
+        "bin/./x",
+        "bin//x",
+        "bin/x/",
+        ".",
+    ] {
         assert_eq!(
             refused(&with("exec", json!(exec))),
             ManifestError::BadExec,
