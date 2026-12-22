@@ -1,0 +1,703 @@
+"""The pretend player, against mogrix-testapp and small apps written here.
+
+Build the test app first:
+cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import struct
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+import zlib
+from pathlib import Path
+
+import pytest
+
+from mogrix.y2.hostsim import BACK, SELECT, AppEnded, HostSim, ProtocolError
+
+REPO = Path(__file__).resolve().parents[2]
+TESTAPP = REPO / "targets/y2/apphost/target/debug/mogrix-testapp"
+
+BUFFER = 480 * 360 * 4
+LIMIT = 10.0
+
+# What every small app starts with.
+PRELUDE = """
+import fcntl, mmap, os, signal, socket, struct, sys, time
+
+sock = socket.socket(fileno=int(os.environ["MOGRIX_HOST_FD"]))
+memory = mmap.mmap(int(os.environ["MOGRIX_FB_FD"]), 1382400)
+
+def send(kind, a=0, b=0):
+    sock.send(struct.pack("<HHi", kind, a, b))
+
+def receive():
+    data = sock.recv(16)
+    return struct.unpack("<HHi", data) if data else None
+
+def wait_for(kind):
+    while True:
+        message = receive()
+        if message is None:
+            sys.exit(0)
+        if message[0] == kind:
+            return message
+
+def draw(buffer, colour):
+    start = buffer * 691200
+    memory[start:start + 691200] = bytes(colour) * 172800
+    send(2, buffer)
+
+def hello():
+    send(1, 1)
+    wait_for(101)
+"""
+
+
+def testapp(mode):
+    return [TESTAPP, mode]
+
+
+def script(tmp_path, body):
+    """An app of our own, in Python."""
+    path = tmp_path / "app" / "bin" / "fake"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!{sys.executable} -I\n{PRELUDE}\n{textwrap.dedent(body)}")
+    path.chmod(0o755)
+    return [path]
+
+
+def until(what, ready):
+    end = time.monotonic() + LIMIT
+    while True:
+        value = ready()
+        if value:
+            return value
+        assert time.monotonic() < end, f"timed out waiting for {what}"
+        time.sleep(0.005)
+
+
+def first_frame(sim):
+    return until("the first frame", sim.latest_frame)
+
+
+def is_dead(pid):
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    return stat.rpartition(") ")[2][0] in "ZX"
+
+
+def open_files():
+    return sorted(os.listdir("/proc/self/fd"), key=int)
+
+
+def pixel(frame, x=0, y=0):
+    start = (y * 480 + x) * 4
+    return tuple(frame[start : start + 4])
+
+
+@pytest.fixture
+def home(tmp_path):
+    path = tmp_path / "home"
+    path.mkdir()
+    return path
+
+
+def test_first_frame_arrives(home):
+    with HostSim(testapp("good"), home) as sim:
+        frame = first_frame(sim)
+        assert len(frame) == BUFFER
+        assert pixel(frame) == (0, 0, 128, 255)
+        assert frame == bytes(pixel(frame)) * (480 * 360)
+        assert sim.frames == 1
+
+
+def test_wait_frame_returns_the_next_frame_with_alpha_255(tmp_path, home):
+    app = script(
+        tmp_path,
+        """
+        hello()
+        number = 0
+        while True:
+            draw(number % 2, (number % 250, 7, 9, 0))
+            number += 1
+            wait_for(102)
+        """,
+    )
+    with HostSim(app, home) as sim:
+        first_frame(sim)
+        before = sim.frames
+        frame = sim.wait_frame()
+        assert sim.frames > before
+        assert len(frame) == BUFFER
+        assert pixel(frame)[1:] == (7, 9, 255)
+
+
+def test_wheel_changes_frame(home):
+    with HostSim(testapp("good"), home) as sim:
+        first = first_frame(sim)
+        sim.wheel(1)
+        until("a new picture", lambda: sim.latest_frame() != first)
+
+
+def test_keys_visibility_and_tap_reach_the_app(home):
+    assert (SELECT, BACK) == (1, 2)
+    with HostSim(testapp("good"), home) as sim:
+        sim.key(SELECT, True)
+        sim.key(SELECT, False)
+        started = time.monotonic()
+        sim.tap(BACK)
+        assert time.monotonic() - started >= 0.1
+        sim.visible(False)
+        sim.visible(False)
+        sim.visible(True)
+        sim.wheel(-3)
+        assert sim.close() == 0
+    messages = [
+        line
+        for line in (home / "messages").read_text().splitlines()
+        if not line.startswith("RELEASE")
+    ]
+    assert messages == [
+        "WELCOME 1",
+        "KEY 1 1",
+        "KEY 1 0",
+        "KEY 2 1",
+        "KEY 2 0",
+        "VISIBLE 0",
+        "VISIBLE 1",
+        "WHEEL -3",
+        "CLOSE",
+    ]
+
+
+def test_close_returns_exit_code_0(home):
+    with HostSim(testapp("good"), home) as sim:
+        first_frame(sim)
+        assert sim.close() == 0
+        assert sim.close() == 0
+    assert (home / "counter").read_text() == "1"
+
+
+def test_close_at_once_still_reaches_the_app(home):
+    with HostSim(testapp("good"), home) as sim:
+        assert sim.close() == 0
+    assert (home / "counter").read_text() == "1"
+
+
+def test_frames_are_still_released_during_close(tmp_path, home):
+    app = script(
+        tmp_path,
+        """
+        hello()
+        wait_for(105)
+        for number in range(5):
+            draw(0, (number, 0, 0, 255))
+            wait_for(102)
+        sys.exit(4)
+        """,
+    )
+    with HostSim(app, home) as sim:
+        assert sim.close() == 4
+        assert sim.frames == 5
+
+
+def protocol_error(sim, match):
+    with pytest.raises(ProtocolError, match=match):
+        sim.wait_frame(LIMIT)
+        sim.wait_frame(LIMIT)
+    until("the app to be killed", lambda: is_dead(sim.pid))
+
+
+@pytest.mark.parametrize(
+    "mode, auto_release, match",
+    [
+        ("badmsg", True, "size"),
+        ("badbuffer", True, "buffer 2"),
+        ("badversion", True, "version 2"),
+        # Held, so that the second FRAME cannot arrive after a RELEASE.
+        ("reuse", False, "not released"),
+    ],
+)
+def test_protocol_error_is_raised(home, mode, auto_release, match):
+    with HostSim(testapp(mode), home, auto_release=auto_release) as sim:
+        protocol_error(sim, match)
+        with pytest.raises(ProtocolError, match=match):
+            sim.wheel(1)
+
+
+@pytest.mark.parametrize(
+    "body, match",
+    [
+        ("send(2, 0)", "before WELCOME"),
+        ("hello(); send(1, 1)", "second HELLO"),
+        ("hello(); send(7)", "unknown type 7"),
+        ("hello(); sock.send(bytes(9))", "size"),
+        ("hello(); sock.send(b'')", "size"),
+    ],
+)
+def test_other_broken_messages_are_protocol_errors(tmp_path, home, body, match):
+    app = script(tmp_path, f"{body}\ntime.sleep(30)")
+    with HostSim(app, home) as sim:
+        protocol_error(sim, match)
+
+
+def test_no_hello_within_5_seconds_is_a_protocol_error(home, monkeypatch):
+    assert HostSim.HELLO_LIMIT == 5.0
+    monkeypatch.setattr(HostSim, "HELLO_LIMIT", 0.5)
+    with HostSim(testapp("nohello"), home) as sim:
+        protocol_error(sim, "HELLO")
+
+
+def test_hanging_up_without_exiting_is_a_protocol_error(tmp_path, home):
+    app = script(tmp_path, "hello(); sock.close(); time.sleep(30)")
+    with HostSim(app, home) as sim:
+        protocol_error(sim, "closed its socket")
+
+
+def test_an_app_that_stops_reading_is_killed(home):
+    with HostSim(testapp("freeze"), home) as sim:
+        with pytest.raises(ProtocolError, match="stopped reading"):
+            for _ in range(100_000):
+                sim.wheel(1)
+        until("the app to be killed", lambda: is_dead(sim.pid))
+
+
+def test_an_unreported_protocol_error_is_raised_on_leaving(tmp_path, home):
+    app = script(tmp_path, "hello(); send(7); time.sleep(30)")
+    with pytest.raises(ProtocolError):
+        with HostSim(app, home) as sim:
+            until("the app to be killed", lambda: is_dead(sim.pid))
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda sim: sim.wait_frame(),
+        lambda sim: sim.wait_stable(),
+        lambda sim: sim.latest_frame(),
+        lambda sim: sim.buffer(0),
+        lambda sim: sim.wheel(1),
+        lambda sim: sim.key(SELECT, True),
+        lambda sim: sim.tap(SELECT),
+        lambda sim: sim.visible(False),
+        lambda sim: sim.release(0),
+        lambda sim: sim.disconnect(),
+    ],
+)
+def test_an_app_that_ended_raises_app_ended_with_its_log(tmp_path, home, call):
+    app = script(tmp_path, "hello(); print('one'); print('boom'); sys.exit(3)")
+    with HostSim(app, home) as sim:
+        until("the app to exit", lambda: is_dead(sim.pid))
+        with pytest.raises(AppEnded) as error:
+            call(sim)
+        assert error.value.returncode == 3
+        assert "exit code 3" in str(error.value)
+        assert "one\nboom" in str(error.value)
+        with pytest.raises(AppEnded):
+            sim.wheel(1)
+        assert sim.close() == 3
+
+
+def test_a_signal_gives_a_negative_exit_code(home):
+    with HostSim(testapp("crash"), home) as sim:
+        with pytest.raises(AppEnded) as error:
+            sim.wait_frame(LIMIT)
+        assert error.value.returncode == -signal.SIGABRT
+
+
+def test_the_last_picture_can_be_saved_after_the_app_ended(tmp_path, home):
+    app = script(tmp_path, "hello(); draw(0, (1, 2, 3, 0)); wait_for(102)")
+    with HostSim(app, home) as sim:
+        with pytest.raises(AppEnded):
+            sim.wait_frame(LIMIT)
+            sim.wait_frame(LIMIT)
+        assert pixel(sim.latest_frame()) == (1, 2, 3, 255)
+        assert pixel(sim.buffer(0)) == (1, 2, 3, 0)
+        sim.save_png(tmp_path / "last.png")
+    assert (tmp_path / "last.png").is_file()
+
+
+def read_png(path):
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    chunks, at = [], 8
+    while at < len(data):
+        (length,) = struct.unpack_from(">I", data, at)
+        body = data[at + 4 : at + 8 + length]
+        (crc,) = struct.unpack_from(">I", data, at + 8 + length)
+        assert crc == zlib.crc32(body)
+        chunks.append((body[:4], body[4:]))
+        at += 12 + length
+    assert [kind for kind, _ in chunks] == [b"IHDR", b"IDAT", b"IEND"]
+    width, height, *rest = struct.unpack(">IIBBBBB", chunks[0][1])
+    assert rest == [8, 6, 0, 0, 0]
+    raw = zlib.decompress(chunks[1][1])
+    stride = width * 4 + 1
+    assert len(raw) == stride * height
+    assert raw[::stride] == bytes(height), "every row is unfiltered"
+    pixels = b"".join(raw[y * stride + 1 : (y + 1) * stride] for y in range(height))
+    return width, height, pixels
+
+
+def test_save_png(tmp_path, home):
+    with HostSim(testapp("good"), home) as sim:
+        frame = first_frame(sim)
+        sim.save_png(tmp_path / "new" / "shot.png")
+        other = bytearray(frame)
+        other[(3 * 480 + 5) * 4 : (3 * 480 + 5) * 4 + 4] = bytes((9, 8, 7, 255))
+        sim.save_png(tmp_path / "given.png", bytes(other))
+    width, height, pixels = read_png(tmp_path / "new" / "shot.png")
+    assert (width, height) == (480, 360)
+    assert pixel(pixels, 479, 359) == (0, 0, 128, 255)
+    assert pixel(read_png(tmp_path / "given.png")[2], 5, 3) == (9, 8, 7, 255)
+
+
+def test_exit_kills_a_frozen_app(home):
+    started = time.monotonic()
+    with HostSim(testapp("freeze"), home) as sim:
+        pid = sim.pid
+        assert not is_dead(pid)
+    assert is_dead(pid)
+    assert time.monotonic() - started >= 2.0
+    assert sim.close() == -signal.SIGKILL
+
+
+def test_exit_kills_the_whole_group(home):
+    with HostSim(testapp("fork"), home) as sim:
+        path = home / "child"
+        child = int(until("the child", lambda: path.exists() and path.read_text()))
+        assert not is_dead(child)
+    until("the child to die", lambda: is_dead(child))
+
+
+def test_release_can_be_held_back(home):
+    with HostSim(testapp("good"), home, auto_release=False) as sim:
+        first = first_frame(sim)
+        sim.wheel(1)
+        until("the second frame", lambda: sim.frames == 2)
+        second = sim.latest_frame()
+        sim.wheel(1)
+        with pytest.raises(TimeoutError):
+            sim.wait_frame(0.5)
+        assert sim.buffer(0) == first
+        assert sim.buffer(1) == second
+        sim.release(0)
+        until("the third frame", lambda: sim.frames == 3)
+        assert sim.buffer(0) == sim.latest_frame() != first
+        assert sim.buffer(1) == second
+        sim.release(1)
+        with pytest.raises(ValueError):
+            sim.release(1)
+        with pytest.raises(ValueError):
+            sim.release(2)
+
+
+def test_disconnect_leaves_the_app_running(home):
+    with HostSim(testapp("freeze"), home) as sim:
+        sim.disconnect()
+        sim.disconnect()
+        time.sleep(0.3)
+        assert not is_dead(sim.pid)
+        with pytest.raises(RuntimeError, match="disconnected"):
+            sim.wheel(1)
+
+
+def test_close_after_disconnect_collects_an_app_that_quits(home):
+    with HostSim(testapp("good"), home) as sim:
+        first_frame(sim)
+        sim.disconnect()
+        assert sim.close() == 0
+
+
+def report_of(home, **options):
+    with HostSim(testapp("report"), home, **options) as sim:
+        until("the app to exit", lambda: is_dead(sim.pid))
+        pid = sim.pid
+        assert sim.close() == 0, sim.log_path.read_text()
+    lines = (home / "report").read_text().splitlines()
+    values = {}
+    for line in lines:
+        key, _, value = line.partition(" ")
+        values.setdefault(key, []).append(value)
+    return pid, values
+
+
+def test_app_starts_as_the_contract_says(home, monkeypatch):
+    monkeypatch.setenv("NOT_FOR_THE_APP", "1")
+    leaked = os.open("/dev/zero", os.O_RDONLY)
+    os.dup2(leaked, 700, inheritable=True)
+    try:
+        pid, report = report_of(home)
+    finally:
+        os.close(leaked)
+        os.close(700)
+    app_dir = TESTAPP.parent.parent
+    assert sorted(report["env"]) == sorted(
+        [
+            "MOGRIX_HOST_FD=3",
+            "MOGRIX_FB_FD=4",
+            f"MOGRIX_APP_DIR={app_dir}",
+            f"HOME={home}",
+            "PATH=/usr/bin:/bin",
+            f"LD_LIBRARY_PATH={app_dir}/lib",
+            "SDL_VIDEODRIVER=mogrix",
+            "SDL_RENDER_DRIVER=software",
+            "SDL_AUDIODRIVER=dummy",
+        ]
+    )
+    files = dict(line.split(" ", 1) for line in report["fd"])
+    assert sorted(files) == ["0", "1", "2", "3", "4"]
+    assert files["0"] == "/dev/null"
+    assert files["1"].startswith("pipe:") and files["2"] == files["1"]
+    assert files["3"].startswith("socket:")
+    assert "memfd:" in files["4"]
+    assert report["pid"] == report["group"] == [str(pid)]
+    assert str(os.getpgrp()) != str(pid)
+    limits = sorted(report["limit"])
+    assert "nofile 64 64" in limits and "core 0 0" in limits
+    ours = Path("/proc/self/limits").read_text().split("Max processes")[1].split()
+    assert f"nproc {ours[0]} {ours[1]}" in limits
+    assert report["NoNewPrivs"] == ["1"]
+
+
+def test_the_app_starts_with_no_signal_ignored_or_blocked(home):
+    # Not the test app: a Rust program ignores SIGPIPE by itself.
+    with HostSim(["/bin/sh", "-c", "exec cat /proc/self/status"], home) as sim:
+        until("the app to exit", lambda: is_dead(sim.pid))
+        assert sim.close() == 0
+    status = sim.log_path.read_text()
+    assert "SigIgn:\t0000000000000000" in status
+    assert "SigBlk:\t0000000000000000" in status
+
+
+def test_env_adds_and_replaces_and_libraries_follow_the_app_dir(tmp_path, home):
+    other = tmp_path / "other"
+    _, report = report_of(home, env={"MOGRIX_APP_DIR": str(other), "EXTRA": "a b"})
+    assert f"MOGRIX_APP_DIR={other}" in report["env"]
+    assert f"LD_LIBRARY_PATH={other}/lib" in report["env"]
+    assert "EXTRA=a b" in report["env"]
+    _, report = report_of(home, env={"LD_LIBRARY_PATH": "/x", "PATH": "/y"})
+    assert "LD_LIBRARY_PATH=/x" in report["env"]
+    assert "PATH=/y" in report["env"]
+
+
+def test_the_frame_memory_is_sealed(tmp_path, home):
+    app = script(
+        tmp_path,
+        """
+        fd = int(os.environ["MOGRIX_FB_FD"])
+        print(os.fstat(fd).st_size, fcntl.fcntl(fd, fcntl.F_GET_SEALS))
+        """,
+    )
+    with HostSim(app, home) as sim:
+        until("the app to exit", lambda: is_dead(sim.pid))
+        with pytest.raises(AppEnded):
+            sim.wheel(1)
+    # F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW
+    assert sim.log_path.read_text().split() == ["1382400", "7"]
+
+
+def test_the_log_stops_at_256_kib(tmp_path, home):
+    app = script(
+        tmp_path,
+        """
+        hello()
+        for stream in (1, 2):
+            for _ in range(1024):
+                os.write(stream, b"x" * 1024)
+        sys.exit(5)
+        """,
+    )
+    (tmp_path / "victim").write_text("precious")
+    (home / "app.log").symlink_to(tmp_path / "victim")
+    with HostSim(app, home) as sim:
+        with pytest.raises(AppEnded) as error:
+            sim.wait_frame(LIMIT)
+        assert error.value.returncode == 5
+    assert sim.log_path == home / "app.log"
+    assert sim.log_path.stat().st_size == 256 * 1024
+    assert (tmp_path / "victim").read_text() == "precious"
+
+
+def test_a_program_that_cannot_start_is_an_error(tmp_path, home):
+    before = open_files(), threading.active_count()
+    with pytest.raises(OSError, match="no/such/program"):
+        HostSim(["/no/such/program"], home)
+    assert (open_files(), threading.active_count()) == before
+
+
+def test_wait_frame_times_out(home):
+    with HostSim(testapp("good"), home) as sim:
+        first_frame(sim)
+        started = time.monotonic()
+        # The one frame there is came before the call.
+        with pytest.raises(TimeoutError):
+            sim.wait_frame(0.3)
+        assert time.monotonic() - started >= 0.3
+
+
+def test_latest_frame_is_not_an_old_one(tmp_path, home):
+    app = script(
+        tmp_path,
+        """
+        hello()
+        for number in range(1, 201):
+            draw(number % 2, (number, 0, 0, 255))
+            wait_for(102)
+        time.sleep(30)
+        """,
+    )
+    with HostSim(app, home) as sim:
+        # Nobody reads them as they come.
+        until("all the frames", lambda: sim.frames == 200)
+        assert pixel(sim.latest_frame()) == (200, 0, 0, 255)
+
+
+def test_latest_frame_is_none_before_the_first(home):
+    with HostSim(testapp("freeze"), home) as sim:
+        assert sim.latest_frame() is None
+        with pytest.raises(RuntimeError, match="no frame"):
+            sim.save_png(home / "none.png")
+
+
+def test_wait_stable_returns_the_settled_picture(tmp_path, home):
+    app = script(
+        tmp_path,
+        """
+        hello()
+        number = 0
+        while True:
+            draw(number % 2, (min(number, 8), 0, 0, 255))
+            number += 1
+            wait_for(102)
+            time.sleep(0.05)
+        """,
+    )
+    with HostSim(app, home) as sim:
+        # Equal frames keep coming after the eighth.
+        started = time.monotonic()
+        frame = sim.wait_stable(quiet=1.0)
+        assert pixel(frame) == (8, 0, 0, 255)
+        assert time.monotonic() - started >= 1.0
+        count = sim.frames
+        until("more frames", lambda: sim.frames > count)
+
+
+def test_wait_stable_works_when_no_more_frames_come(home):
+    with HostSim(testapp("good"), home) as sim:
+        first = sim.wait_stable(quiet=0.3)
+        assert sim.frames == 1
+        # None since the call: the quiet time still counts from the call.
+        started = time.monotonic()
+        assert sim.wait_stable(quiet=0.3) == first
+        assert time.monotonic() - started >= 0.3
+
+
+def test_wait_stable_times_out(home):
+    with HostSim(testapp("freeze"), home) as sim:
+        with pytest.raises(TimeoutError):
+            sim.wait_stable(quiet=0.1, timeout=0.3)
+
+
+def test_methods_work_from_any_thread(home):
+    with HostSim(testapp("good"), home) as sim:
+        first_frame(sim)
+        errors = []
+
+        def turn():
+            try:
+                for _ in range(20):
+                    sim.wheel(1)
+                    sim.latest_frame()
+                    time.sleep(0.001)
+            except BaseException as error:  # reported below
+                errors.append(error)
+
+        threads = [threading.Thread(target=turn) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(LIMIT)
+        assert not errors
+        assert sim.close() == 0
+
+
+def test_five_minutes_without_input_closes_the_app(home, monkeypatch):
+    assert HostSim.IDLE_LIMIT == 300.0
+    monkeypatch.setattr(HostSim, "IDLE_LIMIT", 0.5)
+    with HostSim(testapp("good"), home) as sim:
+        with pytest.raises(AppEnded) as error:
+            sim.wait_frame(LIMIT)
+            sim.wait_frame(LIMIT)
+        assert error.value.returncode == 0
+    assert (home / "counter").read_text() == "1"
+
+
+def test_no_descriptors_threads_or_processes_are_left(tmp_path):
+    def state():
+        return open_files(), threading.active_count()
+
+    before = state()
+    apps, pids = [], []
+    for run in range(20):
+        home = tmp_path / str(run)
+        home.mkdir()
+        try:
+            with HostSim(testapp("fork" if run % 5 == 4 else "good"), home) as sim:
+                apps.append(sim.pid)
+                first = run % 5 != 4 and first_frame(sim)
+                if run % 5 == 4:
+                    child = home / "child"
+                    until("the child", lambda: child.exists() and child.read_text())
+                    pids.append(int(child.read_text()))
+                    sim.disconnect()
+                if run % 2:
+                    raise KeyError("the test failed")
+                assert first is not None
+        except KeyError:
+            pass
+    assert state() == before
+    for pid in apps + pids:
+        until(f"{pid} to die", lambda: is_dead(pid))
+    # Each app was reaped, so not even a zombie of it is left.
+    assert not [pid for pid in apps if Path(f"/proc/{pid}").exists()]
+
+
+def test_the_app_dies_with_the_process_that_uses_hostsim(tmp_path, home):
+    helper = textwrap.dedent(
+        """
+        import sys, time
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        from mogrix.y2.hostsim import HostSim
+
+        with HostSim([sys.argv[2], "freeze"], sys.argv[3]) as sim:
+            Path(sys.argv[4]).write_text(str(sim.pid))
+            time.sleep(60)
+        """
+    )
+    told = tmp_path / "pid"
+    with subprocess.Popen(
+        [sys.executable, "-c", helper, str(REPO), str(TESTAPP), str(home), str(told)],
+        stderr=subprocess.PIPE,
+    ) as process:
+        try:
+            def ready():
+                assert process.poll() is None, process.stderr.read().decode()
+                return told.exists() and told.read_text()
+
+            pid = int(until("the helper to start the app", ready))
+            time.sleep(0.2)
+            assert not is_dead(pid)
+        finally:
+            process.kill()
+    until("the app to die", lambda: is_dead(pid))
