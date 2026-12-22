@@ -511,3 +511,95 @@ pub fn readable(files: [BorrowedFd<'_>; 2], wait: bool) -> io::Result<[bool; 2]>
         }
     }
 }
+
+/// Sends one message without waiting. A full socket is `WouldBlock`.
+pub fn send_now(socket: BorrowedFd<'_>, message: &[u8]) -> io::Result<()> {
+    // SAFETY: the buffer is valid for its length.
+    retry(|| unsafe {
+        libc::send(
+            socket.as_raw_fd(),
+            message.as_ptr().cast(),
+            message.len(),
+            libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+        )
+    })?;
+    Ok(())
+}
+
+/// Takes one waiting message and returns its real length, even if that is more
+/// than `out` holds. No message waiting is `WouldBlock`. `None` means that the
+/// other end has closed.
+pub fn receive_now(socket: BorrowedFd<'_>, out: &mut [u8]) -> io::Result<Option<usize>> {
+    // SAFETY: the buffer is valid for its length.
+    let length = retry(|| unsafe {
+        libc::recv(
+            socket.as_raw_fd(),
+            out.as_mut_ptr().cast(),
+            out.len(),
+            libc::MSG_DONTWAIT | libc::MSG_TRUNC,
+        )
+    })?;
+    // An empty message and the end both have length 0.
+    Ok((length > 0 || !hung_up(socket)?).then_some(length))
+}
+
+/// Whether the other end of a socket has stopped sending.
+fn hung_up(socket: BorrowedFd<'_>) -> io::Result<bool> {
+    let mut polled = libc::pollfd {
+        fd: socket.as_raw_fd(),
+        events: libc::POLLRDHUP,
+        revents: 0,
+    };
+    // SAFETY: one valid entry.
+    check(unsafe { libc::poll(&mut polled, 1, 0) })?;
+    Ok(polled.revents & (libc::POLLRDHUP | libc::POLLHUP) != 0)
+}
+
+/// A file that can be read once the process has ended.
+pub fn process_fd(pid: libc::pid_t) -> io::Result<OwnedFd> {
+    // SAFETY: pidfd_open takes two integers.
+    let result = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    let raw = libc::c_int::try_from(result).map_err(|_| io::ErrorKind::InvalidData)?;
+    check(raw)?;
+    // SAFETY: pidfd_open returned a new descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+/// A set of files that is itself readable while any of them is.
+#[derive(Debug)]
+pub struct ReadSet {
+    fd: OwnedFd,
+}
+
+impl ReadSet {
+    pub fn new() -> io::Result<ReadSet> {
+        // SAFETY: epoll_create1 takes a flag.
+        let raw = check(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
+        // SAFETY: epoll_create1 returned a new descriptor that nothing else owns.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        Ok(ReadSet { fd })
+    }
+
+    pub fn add(&self, file: BorrowedFd<'_>) -> io::Result<()> {
+        self.control(libc::EPOLL_CTL_ADD, file)
+    }
+
+    pub fn remove(&self, file: BorrowedFd<'_>) -> io::Result<()> {
+        self.control(libc::EPOLL_CTL_DEL, file)
+    }
+
+    fn control(&self, operation: libc::c_int, file: BorrowedFd<'_>) -> io::Result<()> {
+        let mut event = libc::epoll_event {
+            events: libc::EPOLLIN as u32,
+            u64: 0,
+        };
+        let set = self.fd.as_raw_fd();
+        // SAFETY: event is valid, and both files are open.
+        check(unsafe { libc::epoll_ctl(set, operation, file.as_raw_fd(), &mut event) })?;
+        Ok(())
+    }
+
+    pub fn fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+}
