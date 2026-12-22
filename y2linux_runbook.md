@@ -1,7 +1,7 @@
 # Runbook: LBreakoutHD on the Y2, hosted by Reborn
 
 **Implements:** `y2linux_reborn.md`. If the two disagree, stop and ask the coordinator.
-**Status:** 2026-12-22. J1, J2, E1, E2, H1 and O2 are done and merged into `y2_initial`. The owner approved the rest of lanes J, E and H, with local commits and the exception in section 1.4. `br` 0.7.6 is installed since 2026-12-22, so J3 is on; until its tasks are loaded, progress is in `tmp/y2/status.tsv`. The owner wants testing done in an emulator wherever that can replace waiting for the player.
+**Status:** 2026-12-22. Lanes J, E and H are done and merged into `y2_initial`, except H13, which needs the ARM compiler (B2). O2 is done too. `br` has the state of every task; `tmp/y2/status.tsv` is no longer kept. No other lane is approved yet. The owner wants testing done in an emulator wherever that can replace waiting for the player.
 
 Part 1 is for everyone. Part 2 is the contract that all code must match. Part 3 is the task list. Workers read Parts 1 and 2 and their own task, nothing else.
 
