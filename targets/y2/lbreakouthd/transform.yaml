@@ -1,0 +1,85 @@
+# The game finds its data in the app folder, wherever that is put:
+# files/mogrix_datadir.h replaces the folder that configure fixes at build time.
+project: lbreakouthd
+
+add_files:
+  - from: files
+    to: libgame/mogrix
+
+text_replacements:
+  # Stop at once without the app folder, before anything is written.
+  - file: src/main.cpp
+    match: |
+      	srand(time(NULL));
+    replace: |
+      	mogrix_data_dir();
+      	srand(time(NULL));
+    expected_count: 1
+
+  - file: src/tools.h
+    match: |
+      #include "config.h"
+    replace: |
+      #include "config.h"
+      #include "../libgame/mogrix/mogrix_datadir.h"
+    expected_count: 1
+
+  - file: src/theme.h
+    match: |
+      #define SRC_THEME_H_
+    replace: |
+      #define SRC_THEME_H_
+
+      #include "../libgame/mogrix/mogrix_datadir.h"
+    expected_count: 1
+
+  - file: src/theme.h
+    match: string(DATADIR)
+    replace: string(mogrix_data_dir())
+    expected_count: 1
+
+  - file: src/theme.cpp
+    match: string(DATADIR)
+    replace: string(mogrix_data_dir())
+    all: true
+    expected_count: 4
+
+  - file: src/tools.cpp
+    match: string(DATADIR)
+    replace: string(mogrix_data_dir())
+    expected_count: 1
+
+  - file: src/clientgame.cpp
+    match: string(DATADIR)
+    replace: string(mogrix_data_dir())
+    expected_count: 1
+
+  - file: src/view.cpp
+    match: string(DATADIR)
+    replace: string(mogrix_data_dir())
+    expected_count: 1
+
+  - file: src/selectdlg.cpp
+    match: string(DATADIR)
+    replace: string(mogrix_data_dir())
+    expected_count: 1
+
+  - file: libgame/levels.c
+    match: |
+      #include "levels.h"
+    replace: |
+      #include "levels.h"
+      #include "mogrix/mogrix_datadir.h"
+    expected_count: 1
+
+  - file: libgame/levels.c
+    match: SRC_DIR, fname
+    replace: mogrix_data_dir(), fname
+    expected_count: 1
+
+  # A path in a deeply placed app folder must not be cut off.
+  - file: libgame/levels.c
+    match: char path[512];
+    replace: char path[4096];
+    all: true
+    expected_count: 2

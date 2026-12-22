@@ -9,9 +9,17 @@ steps:
     # Setting CFLAGS turns off configure's own -O2.
     export CFLAGS="$CFLAGS -O2" CXXFLAGS="$CXXFLAGS -O2"
     if [ "$TARGET" = arm ]; then set -- --host="$HOST"; fi
-    ./configure "$@" --prefix="$PREFIX" --disable-nls
+    # The data is found through MOGRIX_APP_DIR, and high scores go to HOME:
+    # these folders must not exist where the game runs.
+    ./configure "$@" --prefix="$PREFIX" --disable-nls \
+      --datadir=/nonexistent --localstatedir=/nonexistent
   - make -j "$JOBS"
-  - make install
+  - |
+    # Only the program and its data: no desktop file, icons or var folder.
+    make install DESTDIR="$STAGE"
+    mkdir -p "$PREFIX/bin" "$PREFIX/share"
+    cp "$STAGE$PREFIX/bin/lbreakouthd" "$PREFIX/bin/"
+    cp -R "$STAGE/nonexistent/lbreakouthd" "$PREFIX/share/"
 app:
   id: lbreakouthd
   name: LBreakoutHD
