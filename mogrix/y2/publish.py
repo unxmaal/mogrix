@@ -352,6 +352,7 @@ def _build_script(fields: dict, wanted: list) -> str:
     """A shell script that does what `mogrix y2 build --target arm` does."""
     # As mogrix/y2/toolchain.py and build.py set them; a test compares the two.
     cross = "$TOOLCHAIN/bin/arm-linux"
+    flags = f"{toolchain.ARM_FLAGS} {toolchain.PATH_FLAGS}".replace("{prefix}", "$PREFIX")
     cmake = " ".join([
         "-DCMAKE_INSTALL_PREFIX=$PREFIX",
         "-DCMAKE_INSTALL_LIBDIR=lib",
@@ -372,8 +373,8 @@ def _build_script(fields: dict, wanted: list) -> str:
         "CXX": f"{cross}-g++",
         "HOST": "$HOST",
         "TOOLCHAIN_SHA256": toolchain._config()["sha256"],
-        "CFLAGS": toolchain.ARM_FLAGS,
-        "CXXFLAGS": toolchain.ARM_FLAGS,
+        "CFLAGS": flags,
+        "CXXFLAGS": flags,
         "CPPFLAGS": "-I$PREFIX/include",
         "LDFLAGS": "-L$PREFIX/lib -static-libgcc -static-libstdc++",
         "AR": f"{cross}-ar",

@@ -33,6 +33,9 @@ CONFIG = Path(__file__).resolve().parents[2] / "targets" / "y2" / "toolchain.yam
 STAMP = ".y2-archive-sha256"
 # The flags for the Cortex-A7 and its hard-float NEON, as the Y2 runs them.
 ARM_FLAGS = "-mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard"
+# Keeps this computer's folders out of programs, which would otherwise hold
+# them in __FILE__. Setting CFLAGS turns off configure's own -O2.
+PATH_FLAGS = "-ffile-prefix-map={prefix}=."
 
 
 class ToolchainError(Exception):
@@ -137,7 +140,10 @@ def install(say=print) -> Path:
 
 def environment(target: str) -> dict[str, str]:
     if target == "host":
-        return {"CC": "gcc", "CXX": "g++", "HOST": _triplet("gcc")}
+        return {
+            "CC": "gcc", "CXX": "g++", "HOST": _triplet("gcc"),
+            "CFLAGS": PATH_FLAGS, "CXXFLAGS": PATH_FLAGS,
+        }
     if target == "arm":
         root = _root()
         bin_dir = root / "bin"
@@ -164,8 +170,8 @@ def environment(target: str) -> dict[str, str]:
             "HOST": triplet,
             # Not used by any step: it makes a new compiler rebuild everything.
             "TOOLCHAIN_SHA256": sha256,
-            "CFLAGS": ARM_FLAGS,
-            "CXXFLAGS": ARM_FLAGS,
+            "CFLAGS": f"{ARM_FLAGS} {PATH_FLAGS}",
+            "CXXFLAGS": f"{ARM_FLAGS} {PATH_FLAGS}",
             "LDFLAGS": "-static-libgcc -static-libstdc++",
             "AR": str(bin_dir / "arm-linux-ar"),
             "RANLIB": str(bin_dir / "arm-linux-ranlib"),
