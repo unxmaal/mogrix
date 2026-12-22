@@ -67,6 +67,7 @@ class ASTTransformResult:
     file: str
     applied: int = 0
     failed: int = 0
+    matches: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -193,6 +194,11 @@ class ASTTransformEngine:
 
         for position, transform in enumerate(transforms):
             target_file = transform.get("file", "")
+            entry = stats.add_entry(
+                "ast_transforms",
+                target_file or None,
+                transform.get("expected_count"),
+            )
             if not target_file:
                 label = f"ast_transforms[{position}]"
                 result = ASTTransformResult(file=label)
@@ -200,6 +206,7 @@ class ASTTransformEngine:
                     stats, result, label, "Rule has no 'file' field",
                     transform,
                 )
+                entry["found"] = 0
                 results.append(result)
                 continue
 
@@ -216,6 +223,7 @@ class ASTTransformEngine:
                     self._record_failure(
                         stats, result, target_file, message, transform,
                     )
+                entry["found"] = 0
                 results.append(result)
                 continue
 
@@ -223,6 +231,7 @@ class ASTTransformEngine:
                 fp, target_file, transform, stats, dry_run, debug_queries,
                 journal,
             )
+            entry["found"] = result.matches
             results.append(result)
 
         return results
@@ -378,6 +387,7 @@ class ASTTransformEngine:
         # Validate match count
         expected = transform.get("expected_count", -1)
         match_count = len(nodes)
+        result.matches = match_count
 
         if expected > 0 and match_count == 0:
             err = PatchError(

@@ -73,6 +73,7 @@ def delete_files(
 ) -> None:
     """Delete files from the source tree."""
     for rel_path in files:
+        entry = stats.add_entry("delete_files", rel_path)
         fp = os.path.join(source_dir, rel_path)
         if os.path.exists(fp):
             if dry_run:
@@ -82,9 +83,11 @@ def delete_files(
                     journal.save(fp)
                 os.remove(fp)
                 log.info("  deleted %s", rel_path)
+            entry["found"] = 1
             stats.files_deleted += 1
             stats.files_modified.add(rel_path)
         else:
+            entry["found"] = 0
             log.debug("  skip delete (not found): %s", rel_path)
 
 
@@ -206,12 +209,20 @@ def add_files(
 
     added = 0
     for entry in entries:
+        to = entry.get("to") if isinstance(entry, dict) else None
+        record = stats.add_entry(
+            "add_files",
+            to if isinstance(to, str) else None,
+            entry.get("expected_count") if isinstance(entry, dict) else None,
+        )
         if not isinstance(entry, dict):
+            record["found"] = 0
             _add_error(stats, None, None, "entry must have from and to")
             continue
         try:
             steps = _plan_add(source_dir, base_dir, entry)
         except _AddRefused as e:
+            record["found"] = 0
             _add_error(stats, entry.get("to"), entry.get("from"), str(e))
             continue
 
@@ -233,6 +244,7 @@ def add_files(
                         journal.created(dst_path)
                     shutil.copyfile(src_path, dst_path)
                     os.chmod(dst_path, mode)
+        record["found"] = sum(step[0] == "file" for step in steps)
         stats.files_modified.add(entry["to"])
 
     log.info("  add_files: %d file(s) added", added)
@@ -255,6 +267,9 @@ def remove_blocks(
       - include_end: whether to include the end marker line in removal (default True)
     """
     for block in blocks:
+        entry = stats.add_entry(
+            "remove_blocks", block.get("file"), block.get("expected_count", 1),
+        )
         target_file = block["file"]
         start_marker = block["start"]
         end_marker = block["end"]
@@ -263,6 +278,7 @@ def remove_blocks(
 
         fp = os.path.join(source_dir, target_file)
         if not os.path.isfile(fp):
+            entry["found"] = 0
             if expected > 0:
                 stats.errors.append(
                     PatchError(
@@ -279,6 +295,7 @@ def remove_blocks(
         try:
             content = open(fp).read()
         except (IOError, UnicodeDecodeError) as e:
+            entry["found"] = 0
             stats.errors.append(
                 PatchError(
                     context="remove_blocks",
@@ -311,6 +328,8 @@ def remove_blocks(
                     # block complete
                 else:
                     pass  # skip lines inside block
+
+        entry["found"] = removed_count
 
         if in_block:
             stats.errors.append(
@@ -430,10 +449,12 @@ def transform_project(
     dry_run: bool = False,
     check_only: bool = False,
     debug_queries: bool = False,
+    stats: TransformStats | None = None,
 ) -> tuple[TransformStats, bool]:
     """Main orchestrator: load rules and apply all transforms.
 
-    Returns (stats, postconditions_passed).
+    Returns (stats, postconditions_passed). Pass stats to keep what was
+    collected when the run raises.
     """
     rules_path = _resolve_rules_path(rules_arg)
     with open(rules_path) as f:
@@ -448,7 +469,8 @@ def transform_project(
 
     log.info("Transform: project=%s source=%s rules=%s", project, source_dir, rules_path)
 
-    stats = TransformStats()
+    if stats is None:
+        stats = TransformStats()
 
     if check_only:
         # Only run postconditions
@@ -486,6 +508,7 @@ def transform_project(
 
         # Phase 3: AST transforms (structural, language-aware)
         if "ast_transforms" in rules:
+            listed = len(stats.report)
             try:
                 from mogrix.ast_transforms import ASTTransformEngine
                 ast_engine = ASTTransformEngine(source_dir)
@@ -500,6 +523,13 @@ def transform_project(
                 )
             except RuntimeError as e:
                 log.error("AST transforms unavailable: %s", e)
+                # List the rules that did not get to run.
+                for rule in rules["ast_transforms"][len(stats.report) - listed:]:
+                    stats.add_entry(
+                        "ast_transforms",
+                        rule.get("file") or None,
+                        rule.get("expected_count"),
+                    )
                 stats.errors.append(
                     PatchError(
                         context="AST transforms unavailable",
@@ -540,6 +570,7 @@ def transform_project(
         if stats.errors:
             log.info("Errors: restoring the source tree")
             journal.restore()
+            stats.restored = True
         elif postconditions and not dry_run:
             log.info("Phase: postconditions")
             postconditions_ok, msgs = check_postconditions(source_dir, postconditions)
@@ -547,6 +578,7 @@ def transform_project(
                 log.info("  %s", msg)
     except BaseException:
         journal.restore()
+        stats.restored = True
         raise
 
     return stats, postconditions_ok
