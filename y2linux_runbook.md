@@ -1,7 +1,7 @@
 # Runbook: LBreakoutHD on the Y2, hosted by Reborn
 
 **Implements:** `y2linux_reborn.md`. If the two disagree, stop and ask the coordinator.
-**Status:** 2026-12-22. J1, J2, E1, E2, H1 and O2 are done and merged into `y2_initial`. The owner approved the rest of lanes J, E and H, with local commits and the exception in section 1.4. `br` is not used for now, so J3 is skipped and progress is in `tmp/y2/status.tsv`. The owner wants testing done in an emulator wherever that can replace waiting for the player.
+**Status:** 2026-12-22. J1, J2, E1, E2, H1 and O2 are done and merged into `y2_initial`. The owner approved the rest of lanes J, E and H, with local commits and the exception in section 1.4. `br` 0.7.6 is installed since 2026-12-22, so J3 is on; until its tasks are loaded, progress is in `tmp/y2/status.tsv`. The owner wants testing done in an emulator wherever that can replace waiting for the player.
 
 Part 1 is for everyone. Part 2 is the contract that all code must match. Part 3 is the task list. Workers read Parts 1 and 2 and their own task, nothing else.
 
@@ -100,7 +100,7 @@ Paste these two points into each worker's instructions, or it may rightly refuse
 
 ## 1.5 Tracking with `br`
 
-`br` (beads_rust 0.7.6 on the owner's Mac) is a good fit, but is not installed on this Linux machine and we have no confirmed Linux install. Task O1 settles that. Learn it from `br --help`; do not read its source.
+`br` (beads_rust 0.7.6) is at `~/.local/bin/br`, from the project's Linux release, as on the owner's Mac. Learn it from `br --help`.
 
 **With `br`:** run everything from the main checkout, so all worktrees share one database.
 
@@ -238,7 +238,7 @@ While the Quick Menu or any other Reborn dialog, alert or pairing question is op
 /data/apps/state/<id>/
 ```
 
-`app.json` is the manifest, written by the installer. Installing goes: lock, check, unpack to `/data/apps/.tmp-<id>`, sync, rename, switch `current` atomically, then keep only the current and previous release. It is refused if less than 96 MiB would stay free.
+`app.json` is the manifest, written by the installer; a payload that has its own is refused. Names in `<id>/` that start with a dot are the installer's own. Installing goes: lock, check, unpack to `/data/apps/.tmp-<id>`, sync, rename, switch `current` atomically, then keep only the current and previous release. It is refused if less than 96 MiB would stay free.
 
 ---
 
