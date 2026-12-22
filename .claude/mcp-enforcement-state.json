@@ -1,1 +1,29 @@
-{"c415719f-842e-4cb6-9b3d-f1a7639244fc": {"builtin_calls": 124, "mcp_search_called": true, "last_warning_at": 0, "ts": 1785696173.197539}}
+{
+  "c415719f-842e-4cb6-9b3d-f1a7639244fc": {
+    "builtin_calls": 124,
+    "last_warning_at": 0,
+    "mcp_search_called": true,
+    "ts": 1785696173.197539
+  },
+  "probe-1": {
+    "builtin_calls": 1,
+    "covered_topics": {
+      "btop": 1797952890.352875
+    },
+    "edited_files": {
+      "rules/packages/btop.yaml": 1
+    },
+    "first_seen_at": "2026-12-22T15:21:30.352893+00:00",
+    "fixation_locus": "rules/packages/btop.yaml",
+    "fixation_run": 1,
+    "last_reset_at": 1797952890.352875,
+    "metrics": {
+      "code_lines_added": 1,
+      "comment_lines_added": 0,
+      "edit_cycles_max": 1,
+      "loc_added": 1,
+      "loc_removed": 1
+    },
+    "mutator_calls": 1
+  }
+}

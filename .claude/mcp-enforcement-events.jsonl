@@ -1,0 +1,6 @@
+{"action":"prepare","asked":2,"counts":[19,0],"deferred":[],"entries":19,"found":[["k10266","k10269","k10270","k10336","k10272","k10268","k10264","k10326","n10013","n10015","n10008","e10118","e10113","e10116","r10782","r10891","r10781","r10783","r10791"],[]],"fresh":[0,1],"ms":1605,"queries":["ld.lld-irix-22","libfoo"],"session_id":"probe-1","src":["call","call"],"status":"ok","ts":1797952900.673687}
+{"action":"triggers","count":7,"ms":644,"session_id":"probe-1","status":"ok","ts":1797952900.676003}
+{"action":"deny","pattern":"tmp-working-file","session_id":"probe-2","tool":"Write","ts":1797952982.544508}
+{"action":"deny","pattern":"tmp-working-file","session_id":"probe-3","tool":"Write","ts":1797952994.573444}
+{"action":"deny","pattern":"tmp-working-file-bash","session_id":"probe-3","tool":"Bash","ts":1797952994.592043}
+{"action":"failure_lookup","query":"","session_id":"probe-4","status":"no_error","tool":"Bash","ts":1797953059.396121}

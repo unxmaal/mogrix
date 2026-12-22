@@ -1,30 +1,27 @@
+# mcm-engine config for mogrix.
+#
+# NOTE (2026-12-22): the knowledge MCP server is no longer started from this
+# repo. `.mcp.json` points the `knowledge` server at the shared engine on
+# http://192.168.8.88:8080/mcp, which uses ITS OWN config from the container.
+# What remains here applies only if someone runs `mcm-engine` locally against
+# .claude/knowledge.db (now a historical archive, schema v13).
+#
+# Deliberately removed, because mcm-engine 4.0.1 (#233) deleted the file-sync
+# layer and the remote server would ignore them anyway:
+#   plugins:    tools.mcm_mogrix:MogrixPlugin — the in-process plugin is retired.
+#               Its check_compat now lives on the mogrix-test MCP server and its
+#               YAML rule indexing is now `mogrix sync-rules`.
+#   rules_path: rule files are no longer read; the engine logs
+#               "rules_path is ignored: rule files are no longer read (#233)".
+#   nudges:     enforcement thresholds come from the remote server's config.
+
 project_name: mogrix
 
 db_path: .claude/knowledge.db
 log_path: /tmp/mogrix-mcm.log
 
-rules_path:
-  - rules/packages/
-  - rules/methods/
-  - rules/
 
-plugins:
-  - tools.mcm_mogrix:MogrixPlugin
 
-nudges:
-  # Tuned for 1M context (Opus 4.6) — sessions can safely run 400+ turns.
-  # Compaction/handoff thresholds are relaxed; enforcement thresholds are tightened.
-  store_reminder_turns: 6        # was 4 — less aggressive, sessions are longer
-  checkpoint_turns: 20            # was 10 — 1M context, no rush to checkpoint
-  mandatory_stop_turns: 40        # was 20 — allows much longer sessions
-  hyper_focus_threshold: 5        # was 3 — slight increase for longer sessions
-  rules_check_interval: 4         # was 5 — less frequent but still periodic
-  # Block tool calls (return error) after mandatory_stop + grace without checkpoint.
-  mandatory_stop_blocking: true
-  mandatory_stop_grace: 5       # was 5 — more grace for long sessions
-  # After N ignored nudges of the same type, escalate to blocking.
-  # TIGHTER than before — escalate faster when agent ignores nudges.
-  nudge_escalation_threshold: 2   # was 3
 
 server_name: mogrix-knowledge
 
