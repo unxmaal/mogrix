@@ -50,9 +50,13 @@
 #define MOGRIX_SURFACE        "_SDL_MogrixSurface"
 #define MOGRIX_WELCOME_LIMIT  5000 /* ms */
 #define MOGRIX_RELEASE_LIMIT  100  /* ms */
-/* The most taps for one WHEEL message. Each is two events, and SDL's queue
-   holds 65535. */
+/* The most clicks that one WHEEL message counts for. In a menu each is two
+   events, and SDL's queue holds 65535. */
 #define MOGRIX_WHEEL_LIMIT    100
+/* In relative mouse mode, the pixels that a click moves the mouse:
+   MOGRIX_WHEEL_PIXELS, from 1 to the most, or else the default. */
+#define MOGRIX_PIXELS_DEFAULT 16
+#define MOGRIX_PIXELS_MOST    480
 
 /* The buttons that KEY names. */
 #define MOGRIX_SELECT 1
@@ -69,6 +73,16 @@ static struct
     SDL_bool welcomed;
     SDL_bool gone;      /* nothing more can be sent or will come */
     SDL_bool held[2];   /* the buffers that are the host's */
+
+    int wheel_pixels;
+    /* What the down of Select was delivered as, so that the up is the same
+       though the mode may have changed. */
+    enum
+    {
+        MOGRIX_SELECT_UP,
+        MOGRIX_SELECT_RETURN,
+        MOGRIX_SELECT_BUTTON
+    } select;
 
     /* Messages read and not yet handled by PumpEvents. */
     MOGRIX_Message *queue;
@@ -239,6 +253,26 @@ static SDL_bool MOGRIX_FindHost(int *sock, int *memory)
     return SDL_TRUE;
 }
 
+static int MOGRIX_WheelPixels(void)
+{
+    const char *text = SDL_getenv("MOGRIX_WHEEL_PIXELS");
+    int number = 0;
+
+    if (!text) {
+        return MOGRIX_PIXELS_DEFAULT;
+    }
+    for (; *text; ++text) {
+        if (*text < '0' || *text > '9') {
+            return MOGRIX_PIXELS_DEFAULT;
+        }
+        number = number * 10 + (*text - '0');
+        if (number > MOGRIX_PIXELS_MOST) {
+            return MOGRIX_PIXELS_DEFAULT;
+        }
+    }
+    return number ? number : MOGRIX_PIXELS_DEFAULT;
+}
+
 /* Map the memory, send HELLO and wait for WELCOME. */
 static int MOGRIX_Connect(void)
 {
@@ -262,6 +296,7 @@ static int MOGRIX_Connect(void)
     }
     mogrix.memory = (Uint8 *)mapped;
     mogrix.sock = sock;
+    mogrix.wheel_pixels = MOGRIX_WheelPixels();
 
     MOGRIX_Send(MOGRIX_HELLO, MOGRIX_PROTOCOL_VERSION);
     MOGRIX_WaitFor(MOGRIX_IsWelcomed, MOGRIX_WELCOME_LIMIT);
@@ -379,41 +414,78 @@ static void MOGRIX_DestroyWindowFramebuffer(_THIS, SDL_Window *window)
 
 /* Events */
 
-/* A click of the wheel is a tap of Down, or of Up when turned back. A tap goes
-   down and up in one PumpEvents, so SDL_GetKeyboardState never shows it: that
-   does for menus, which read the events. */
+/* In relative mouse mode, which is how a game is played, the wheel moves the
+   mouse sideways and Select is its left button. Otherwise they are keys, for
+   menus. */
+
+/* In relative mode, a message is one movement. In a menu, a click is a tap of
+   Down, or of Up when turned back: a tap goes down and up in one PumpEvents,
+   so SDL_GetKeyboardState never shows it, which does for menus, that read the
+   events. */
 static void MOGRIX_HandleWheel(Sint32 clicks)
 {
-    const SDL_Scancode scancode = clicks > 0 ? SDL_SCANCODE_DOWN : SDL_SCANCODE_UP;
-    int taps = SDL_abs(SDL_clamp(clicks, -MOGRIX_WHEEL_LIMIT, MOGRIX_WHEEL_LIMIT));
+    const int limited = SDL_clamp(clicks, -MOGRIX_WHEEL_LIMIT, MOGRIX_WHEEL_LIMIT);
+    const SDL_Scancode scancode = limited > 0 ? SDL_SCANCODE_DOWN : SDL_SCANCODE_UP;
+    int taps;
 
-    for (; taps > 0; --taps) {
+    if (SDL_GetRelativeMouseMode()) {
+        /* SDL may post an event for no movement. */
+        if (limited) {
+            SDL_SendMouseMotion(SDL_GetMouseFocus(), 0, 1,
+                                limited * mogrix.wheel_pixels, 0);
+        }
+        return;
+    }
+    for (taps = SDL_abs(limited); taps > 0; --taps) {
         SDL_SendKeyboardKey(SDL_PRESSED, scancode);
         SDL_SendKeyboardKey(SDL_RELEASED, scancode);
     }
 }
 
-/* Select is Return and Back is Escape, down and up as the button is. */
-static void MOGRIX_HandleKey(Uint16 button, Sint32 down)
+/* A second down is ignored: SDL would send a key again as a repeat, which a
+   menu that does not look at `repeat` takes for another press. */
+static void MOGRIX_HandleSelect(Sint32 down)
 {
-    SDL_Scancode scancode;
-
-    if (button == MOGRIX_SELECT) {
-        scancode = SDL_SCANCODE_RETURN;
-    } else if (button == MOGRIX_BACK) {
-        scancode = SDL_SCANCODE_ESCAPE;
-    } else {
-        return;
+    /* The button is sent with no window, or SDL would take the mouse away from
+       a window that it takes the pointer to be outside of. */
+    if (down == 1 && mogrix.select == MOGRIX_SELECT_UP) {
+        if (SDL_GetRelativeMouseMode()) {
+            mogrix.select = MOGRIX_SELECT_BUTTON;
+            SDL_SendMouseButton(NULL, 0, SDL_PRESSED, SDL_BUTTON_LEFT);
+        } else {
+            mogrix.select = MOGRIX_SELECT_RETURN;
+            SDL_SendKeyboardKey(SDL_PRESSED, SDL_SCANCODE_RETURN);
+        }
+    } else if (down == 0) {
+        if (mogrix.select == MOGRIX_SELECT_BUTTON) {
+            SDL_SendMouseButton(NULL, 0, SDL_RELEASED, SDL_BUTTON_LEFT);
+        } else if (mogrix.select == MOGRIX_SELECT_RETURN) {
+            SDL_SendKeyboardKey(SDL_RELEASED, SDL_SCANCODE_RETURN);
+        }
+        mogrix.select = MOGRIX_SELECT_UP;
     }
+}
+
+/* Back is Escape, down and up as the button is. */
+static void MOGRIX_HandleBack(Sint32 down)
+{
     if (down == 1) {
-        /* SDL would send a second down as a repeat, which a menu that does
-           not look at `repeat` takes for another press. */
-        if (!SDL_GetKeyboardState(NULL)[scancode]) {
-            SDL_SendKeyboardKey(SDL_PRESSED, scancode);
+        /* As for Select. */
+        if (!SDL_GetKeyboardState(NULL)[SDL_SCANCODE_ESCAPE]) {
+            SDL_SendKeyboardKey(SDL_PRESSED, SDL_SCANCODE_ESCAPE);
         }
     } else if (down == 0) {
         /* SDL drops the up of a key that is not down. */
-        SDL_SendKeyboardKey(SDL_RELEASED, scancode);
+        SDL_SendKeyboardKey(SDL_RELEASED, SDL_SCANCODE_ESCAPE);
+    }
+}
+
+static void MOGRIX_HandleKey(Uint16 button, Sint32 down)
+{
+    if (button == MOGRIX_SELECT) {
+        MOGRIX_HandleSelect(down);
+    } else if (button == MOGRIX_BACK) {
+        MOGRIX_HandleBack(down);
     }
 }
 
@@ -447,6 +519,14 @@ static void MOGRIX_PumpEvents(_THIS)
 
 /* The device */
 
+/* With this, SDL offers relative mouse mode. There is nothing to do for it: a
+   WarpMouse instead would make SDL take the warp hint, and warp. */
+static int MOGRIX_SetRelativeMouseMode(SDL_bool enabled)
+{
+    (void)enabled;
+    return 0;
+}
+
 static int MOGRIX_VideoInit(_THIS)
 {
     SDL_DisplayMode mode;
@@ -463,6 +543,8 @@ static int MOGRIX_VideoInit(_THIS)
         return -1;
     }
     SDL_AddDisplayMode(&_this->displays[0], &mode);
+    /* SDL clears its mouse before each VideoInit. */
+    SDL_GetMouse()->SetRelativeMouseMode = MOGRIX_SetRelativeMouseMode;
     return 0;
 }
 
