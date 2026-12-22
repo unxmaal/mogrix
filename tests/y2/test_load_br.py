@@ -278,6 +278,17 @@ def test_stopped_run_is_finished_by_the_next(world, monkeypatch, capsys):
     ]
 
 
+def test_stop_between_two_creates_makes_no_duplicate(world, monkeypatch):
+    monkeypatch.setenv("FAKE_BR_FAIL_WHEN", TITLES["B1"])
+    assert world.run() == 1
+    assert world.stored_ids() == {"A1": "y2-001"}
+
+    monkeypatch.delenv("FAKE_BR_FAIL_WHEN")
+    assert world.run() == 0
+    issues = json.loads(world.state.read_text())["issues"].values()
+    assert sorted(i["title"] for i in issues) == sorted(TITLES.values())
+
+
 def test_br_failure_names_the_task(world, monkeypatch, capsys):
     monkeypatch.setenv("FAKE_BR_FAIL_WHEN", TITLES["B1"])
     monkeypatch.setenv("FAKE_BR_FAIL_MESSAGE", "database is locked")
