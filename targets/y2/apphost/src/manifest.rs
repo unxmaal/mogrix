@@ -203,5 +203,5 @@ fn valid_sha256(s: &str) -> bool {
 
 /// Relative, non-empty, and without `..` components.
 fn valid_exec(s: &str) -> bool {
-    !s.is_empty() && !s.starts_with('/') && !s.split('/').any(|c| c == "..")
+    !s.split('/').any(|part| matches!(part, "" | "." | ".."))
 }

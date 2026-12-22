@@ -224,7 +224,7 @@ While the Quick Menu or any other Reborn dialog, alert or pairing question is op
 ```
 
 - `id`: `[a-z0-9][a-z0-9-]{0,31}`, but not `state` or `y2player`. `name`: 1 to 32 characters, no control characters. `version`: `[0-9A-Za-z.+-]{1,32}`.
-- `payload_sha256` is exactly 64 lower-case hex digits. `build` is its first 8 characters. `exec` is relative, without `..`.
+- `payload_sha256` is exactly 64 lower-case hex digits. `build` is its first 8 characters. `exec` is relative and plain: no `.`, `..`, empty part or slash at the end.
 - `arch` is `armv7hf` on the player and `x86_64` in host tests. It must match the installer's own.
 - The payload holds only regular files and folders: no links or devices, no absolute paths or `..`, at most 10,000 entries and 256 MiB unpacked.
 - The stub contains: `command -v mogrix-app >/dev/null || { echo "This player needs the mogrix app host." >&2; exit 1; }`, then `exec mogrix-app install "$0"`.
