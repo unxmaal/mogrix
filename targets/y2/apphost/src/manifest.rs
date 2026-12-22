@@ -52,6 +52,36 @@ pub enum ManifestError {
     BadSha256,
 }
 
+impl std::fmt::Display for ManifestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use ManifestError::*;
+        match self {
+            TooLarge => f.write_str("the app's manifest is too large"),
+            NotJson | NotObject => f.write_str("the app's manifest is damaged"),
+            // Quoted and escaped, as the name comes from the file.
+            UnknownField(key) => write!(
+                f,
+                "the app's manifest has an unknown field \"{}\"",
+                key.escape_debug()
+            ),
+            MissingField(key) => write!(f, "the app's manifest has no {key}"),
+            WrongType(key) => write!(f, "the app's manifest has a bad {key}"),
+            WrongSchema(n) => write!(f, "the app uses an unknown format (schema {n})"),
+            BadId => f.write_str("the app's id is not valid"),
+            ReservedId => f.write_str("the app's id is reserved"),
+            BadName => f.write_str("the app's name is not valid"),
+            BadVersion => f.write_str("the app's version is not valid"),
+            BadExec => f.write_str("the app's program path is not valid"),
+            WrongArch => f.write_str("this app is for another kind of device"),
+            WrongAbi(n) => write!(f, "this app needs another version of the app host ({n})"),
+            BuildMismatch => f.write_str("the app's build does not match its hash"),
+            BadSha256 => f.write_str("the app's hash is not valid"),
+        }
+    }
+}
+
+impl std::error::Error for ManifestError {}
+
 const MAX_BYTES: usize = 8128;
 
 const REQUIRED: [&str; 10] = [

@@ -44,6 +44,30 @@ pub enum BundleError {
     Openssl(io::Error),
 }
 
+impl std::fmt::Display for BundleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BundleError::Io(e) => write!(f, "cannot read the app file: {e}"),
+            BundleError::Key(e) => write!(f, "cannot read the signing key: {e}"),
+            BundleError::NotRegular => f.write_str("that is not a plain file"),
+            BundleError::TooShort => f.write_str("that is not a complete app file"),
+            BundleError::BadSignature => {
+                f.write_str("the app is not signed with this player's key, or it was changed")
+            }
+            BundleError::Manifest(e) => e.fmt(f),
+            BundleError::WrongSize { .. } => {
+                f.write_str("the app file is damaged: its size is wrong")
+            }
+            BundleError::WrongHash => {
+                f.write_str("the app file is damaged: its contents were changed")
+            }
+            BundleError::Openssl(e) => write!(f, "cannot check the app file: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for BundleError {}
+
 /// A `.run` file that has passed every check.
 ///
 /// The file is opened once, so what is done to its path afterwards has no
