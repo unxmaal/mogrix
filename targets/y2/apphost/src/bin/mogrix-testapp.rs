@@ -1,0 +1,251 @@
+//! A test app that misbehaves on request. The first argument is the mode.
+//!
+//! `good` draws one colour, changes it for each WHEEL and KEY down, and on CLOSE
+//! adds 1 to `$HOME/counter`. `crash` aborts on WELCOME. `freeze` never reads.
+//! `badmsg`, `reuse` and `badbuffer` misbehave on WELCOME; `early` and
+//! `badversion` misbehave at once. `nohello` sends nothing. `fork` leaves a
+//! sleeping child, whose id is in `$HOME/child`.
+//!
+//! Every mode but `freeze` appends each host message to `$HOME/messages`. All
+//! but `freeze` and `crash` exit 0 on CLOSE; all but `freeze`, `crash` and
+//! `fork` also exit 0 when the socket closes.
+
+use mogrix_apphost::proto::{FromApp, ToApp};
+use mogrix_apphost::sys::{fork_sleeper, inherited_fd, AppSocket, SharedMemory};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::thread;
+
+const BUFFER_BYTES: usize = 480 * 360 * 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Good,
+    Crash,
+    Freeze,
+    BadMessage,
+    NoHello,
+    Fork,
+    Reuse,
+    Early,
+    BadBuffer,
+    BadVersion,
+}
+
+impl Mode {
+    fn parse(name: &str) -> Option<Mode> {
+        Some(match name {
+            "good" => Mode::Good,
+            "crash" => Mode::Crash,
+            "freeze" => Mode::Freeze,
+            "badmsg" => Mode::BadMessage,
+            "nohello" => Mode::NoHello,
+            "fork" => Mode::Fork,
+            "reuse" => Mode::Reuse,
+            "early" => Mode::Early,
+            "badbuffer" => Mode::BadBuffer,
+            "badversion" => Mode::BadVersion,
+            _ => return None,
+        })
+    }
+}
+
+/// The screen of the `good` mode.
+struct Screen {
+    memory: SharedMemory,
+    /// Which buffers the app may draw in.
+    owned: [bool; 2],
+    welcomed: bool,
+    visible: bool,
+    /// The colour has changed since the last frame.
+    dirty: bool,
+    shade: i32,
+}
+
+impl Screen {
+    fn new(memory: SharedMemory) -> Screen {
+        Screen {
+            memory,
+            owned: [true; 2],
+            welcomed: false,
+            visible: true,
+            dirty: true,
+            shade: 0,
+        }
+    }
+
+    fn change(&mut self, by: i32) {
+        self.shade = self.shade.wrapping_add(by);
+        self.dirty = true;
+    }
+
+    /// Sends a frame if there is something to show and a buffer to draw it in.
+    fn draw(&mut self, socket: &AppSocket) -> io::Result<()> {
+        if !(self.welcomed && self.visible && self.dirty) {
+            return Ok(());
+        }
+        let Some(buffer) = self.owned.iter().position(|&owned| owned) else {
+            return Ok(());
+        };
+        // Odd factors, so that each of 256 shades has its own colour.
+        let low = self.shade.to_le_bytes()[0];
+        let colour = [low.wrapping_mul(53), low.wrapping_mul(97), 128, 255];
+        let pixels = colour.repeat(BUFFER_BYTES / 4);
+        self.memory.copy_in(buffer * BUFFER_BYTES, &pixels)?;
+        self.owned[buffer] = false;
+        self.dirty = false;
+        let buffer = u16::from(buffer != 0);
+        socket.send(&FromApp::Frame { buffer }.encode())
+    }
+}
+
+fn log_line(message: ToApp) -> String {
+    match message {
+        ToApp::Welcome => "WELCOME 1".to_owned(),
+        ToApp::Release { buffer } => format!("RELEASE {buffer}"),
+        ToApp::Key { key, down } => format!("KEY {key} {}", u8::from(down)),
+        ToApp::Wheel { clicks } => format!("WHEEL {clicks}"),
+        ToApp::Close => "CLOSE".to_owned(),
+        ToApp::Visible { visible } => format!("VISIBLE {}", u8::from(visible)),
+    }
+}
+
+/// Adds 1 to the number in `$HOME/counter`, which is 0 if there is no file.
+fn count_a_close(home: &Path) -> io::Result<()> {
+    let path = home.join("counter");
+    let old = match fs::read_to_string(&path) {
+        Ok(text) => text.parse::<u64>().map_err(io::Error::other)?,
+        Err(error) if error.kind() == ErrorKind::NotFound => 0,
+        Err(error) => return Err(error),
+    };
+    let new = old
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("the counter is full"))?;
+    fs::write(path, new.to_string())
+}
+
+fn sleep_for_ever() -> ! {
+    loop {
+        thread::park();
+    }
+}
+
+/// Reads host messages until CLOSE or until the host hangs up.
+fn serve(
+    mode: Mode,
+    socket: &AppSocket,
+    screen: &mut Screen,
+    home: &Path,
+    log: &mut File,
+) -> io::Result<()> {
+    let send = |message: FromApp| socket.send(&message.encode());
+    loop {
+        let mut bytes = [0u8; 8];
+        let length = socket.receive(&mut bytes)?;
+        if length == 0 {
+            if mode == Mode::Fork {
+                sleep_for_ever();
+            }
+            return Ok(());
+        }
+        let message = bytes
+            .get(..length)
+            .and_then(|bytes| ToApp::decode(bytes).ok())
+            .ok_or_else(|| io::Error::other("a bad message from the host"))?;
+        writeln!(log, "{}", log_line(message))?;
+
+        match message {
+            ToApp::Welcome => match mode {
+                Mode::Crash => std::process::abort(),
+                Mode::BadMessage => socket.send(&[0; 7])?,
+                Mode::BadBuffer => send(FromApp::Frame { buffer: 2 })?,
+                Mode::Reuse => {
+                    send(FromApp::Frame { buffer: 0 })?;
+                    send(FromApp::Frame { buffer: 0 })?;
+                }
+                Mode::Good => screen.welcomed = true,
+                _ => {}
+            },
+            ToApp::Release { buffer } => {
+                *screen
+                    .owned
+                    .get_mut(usize::from(buffer))
+                    .ok_or_else(|| io::Error::other("RELEASE of no buffer"))? = true;
+            }
+            ToApp::Key { down: true, .. } => screen.change(1),
+            ToApp::Key { down: false, .. } => {}
+            ToApp::Wheel { clicks } => screen.change(clicks),
+            ToApp::Visible { visible } => {
+                // Draw again on coming back, whatever changed meanwhile.
+                screen.dirty |= visible && !screen.visible;
+                screen.visible = visible;
+            }
+            ToApp::Close => {
+                if mode == Mode::Good {
+                    count_a_close(home)?;
+                }
+                return Ok(());
+            }
+        }
+        screen.draw(socket)?;
+    }
+}
+
+fn run(mode: Mode) -> io::Result<()> {
+    let socket = AppSocket::new(inherited_fd("MOGRIX_HOST_FD")?);
+    let memory = SharedMemory::open(inherited_fd("MOGRIX_FB_FD")?, 2 * BUFFER_BYTES)?;
+    let home =
+        PathBuf::from(std::env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is not set"))?);
+
+    if mode == Mode::Fork {
+        let child = fork_sleeper()?;
+        // Written before HELLO, so the host can read it once that arrives.
+        fs::write(home.join("child"), child.to_string())?;
+    }
+    if mode != Mode::NoHello {
+        let version = if mode == Mode::BadVersion { 2 } else { 1 };
+        socket.send(&FromApp::Hello { version }.encode())?;
+    }
+    if mode == Mode::Early {
+        socket.send(&FromApp::Frame { buffer: 0 }.encode())?;
+    }
+    if mode == Mode::Freeze {
+        sleep_for_ever();
+    }
+
+    let mut log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home.join("messages"))?;
+    serve(mode, &socket, &mut Screen::new(memory), &home, &mut log)
+}
+
+fn main() -> ExitCode {
+    let Some(mode) = std::env::args().nth(1).and_then(|name| Mode::parse(&name)) else {
+        eprintln!(
+            "usage: mogrix-testapp good|crash|freeze|badmsg|nohello|fork|reuse|early|badbuffer|badversion"
+        );
+        return ExitCode::from(2);
+    };
+    match run(mode) {
+        Ok(()) => ExitCode::SUCCESS,
+        // The host hanging up with messages still unread is also a closed socket.
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::BrokenPipe | ErrorKind::ConnectionReset
+            ) =>
+        {
+            if mode == Mode::Fork {
+                sleep_for_ever();
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("mogrix-testapp: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
