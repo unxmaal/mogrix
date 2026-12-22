@@ -52,6 +52,12 @@ pub enum ManifestError {
     BadSha256,
 }
 
+impl std::fmt::Display for ManifestError {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        todo!()
+    }
+}
+
 const MAX_BYTES: usize = 8128;
 
 const REQUIRED: [&str; 10] = [

@@ -44,6 +44,12 @@ pub enum BundleError {
     Openssl(io::Error),
 }
 
+impl std::fmt::Display for BundleError {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        todo!()
+    }
+}
+
 /// A `.run` file that has passed every check.
 ///
 /// The file is opened once, so what is done to its path afterwards has no
