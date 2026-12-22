@@ -17,7 +17,7 @@ Part 1 is for everyone. Part 2 is the contract that all code must match. Part 3 
 | **Coordinator** (one Opus or Sonnet session) | Hands out tasks, runs `tdd-check`, merges, closes | Closes a task without running the check itself |
 | **Worker** (Haiku or Sonnet subagent) | One task at a time, in its own worktree | Closes tasks, merges, pushes, edits this file |
 
-Each task names the smallest suitable model. A Haiku task that gets stuck goes to Sonnet, then to the coordinator.
+Each task names the smallest suitable model. A Haiku task that gets stuck or is returned twice goes to Sonnet, then to the coordinator. The coordinator must not be a Haiku session.
 
 ## 1.2 Red, green, refactor
 
@@ -71,6 +71,7 @@ For lanes S and L also `export Y2_PREFIX=/mnt/build/y2/wt/$ID-prefix`, so that w
 - After two failed attempts at green on the same error, stop and report `STOPPED` with the error. Do not keep trying.
 - If a test you did not write fails, stop and report it. Do not edit it.
 - A task that builds a checker needs one bad input for each rule and one good input that passes.
+- Never use `git stash`: all worktrees share it with the owner's own stashes. To see old behaviour, use `git worktree add --detach /mnt/build/y2/wt/$ID-old <commit>` and remove it afterwards.
 - Stage files by name. Never use `git add -A` or `git add .`.
 - Stop only processes you started, by process id, and leave none running.
 - Run mogrix only as `uv run mogrix`. Do not write under `/tmp`; use `/mnt/build/y2` or the project's `tmp/`.
@@ -84,7 +85,7 @@ For lanes S and L also `export Y2_PREFIX=/mnt/build/y2/wt/$ID-prefix`, so that w
 1. Pick tasks whose **Needs** are all closed. Run at most three workers at once, from different lanes, and never two whose **Files** overlap. Lanes **R** and **L** take one worker at a time, because their tasks edit the same files.
 2. Give each worker sections 1.2 and 1.3, Part 2, the introduction of its lane and the full text of its task.
 3. When it reports, run `uv run python tools/y2/tdd_check.py $ID`. Never accept the worker's word for test results. Before J1 and J2 exist, do the same checks by hand.
-4. In lanes S and L, build again from the merged branch, because the shared `$W/prefix` holds whatever was built last. Read the diff. Is each test real? Would it fail if the feature broke? Break the feature by hand once and see. Is each test named as already passing really a guard?
+4. In lanes S and L, build again from the merged branch, because the shared `$W/prefix` holds whatever was built last. Read the diff. Is each test real? Would it fail if the feature broke? Break each new behaviour by hand, in a copy, and see a test fail. In the trial this found most of the faults that the green runs hid. Is each test named as already passing really a guard?
 5. Merge with `git merge --no-ff y2/$ID` into `y2_initial`, then run `uv run pytest -q tests/y2`. If it fails, undo the merge and return the task.
    To return a task, tell the worker exactly what is wrong. The worker goes back to the starting commit on its own branch and makes both commits again, so there are still only two.
 6. Close the task and remove the worktree.
@@ -345,7 +346,7 @@ All tests call `transform_project` or the CLI on small trees in `tmp_path`. The 
 - Who: haiku
 - Needs: E1
 - Files: `mogrix/ast_transforms.py`, `tests/test_transform_ast_errors.py`
-- Red: Each of these must make the CLI exit 2 and name the file (or, when the `file` field is missing, the rule's position in the list): `test_missing_file`, `test_missing_file_field`, `test_invalid_query`, `test_no_grammar_for_extension`, `test_unknown_template`, `test_no_query_or_template`, `test_named_capture_not_found`, `test_unknown_action`. All of them exit 0 today. Two guards pass already and must keep passing: `test_no_match_is_a_count_error` (`expected_count: 1`, nothing matches: exit 2) and `test_expected_count_zero_allows_a_missing_file` (exit 0). Run every test through `mogrix transform` with `click.testing.CliRunner`.
+- Red: Each of these must make the CLI exit 2 and name the file (or, when the `file` field is missing, the rule's position in the list): `test_missing_file`, `test_missing_file_field`, `test_invalid_query`, `test_no_grammar_for_extension`, `test_unknown_template`, `test_no_query_or_template`, `test_named_capture_not_found`, `test_unknown_action`, `test_unreadable_file` (mode 000). All of them exit 0 today. Two guards pass already and must keep passing: `test_no_match_is_a_count_error` (`expected_count: 1`, nothing matches: exit 2) and `test_expected_count_zero_allows_a_missing_file` (exit 0). Run every test through `mogrix transform` with `click.testing.CliRunner`.
 - Fails with: exit code 0 where 2 is expected
 - Green: At each of those places also append a `PatchError` to `stats.errors`. Do not fall back to another capture. Two limits: a query with no matches at all is a count problem, not a missing capture; and `expected_count: 0` means "may be absent", so with it a missing file stays allowed.
 - Test: `uv run pytest -q tests/test_transform_ast_errors.py tests/test_source_transform.py`
