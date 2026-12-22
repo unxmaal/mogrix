@@ -1,0 +1,337 @@
+/* A small SDL program for the tests of the mogrix video driver.
+ *
+ * The first argument chooses a mode; each mode is a function in `modes` below.
+ * It reports on standard output, one fact per line, and exits with 0 when all
+ * its SDL calls worked. A failure prints a line that starts with "error:".
+ */
+#include <SDL.h>
+
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The mark is this many pixels square. */
+#define MARK 40
+
+static void fail(const char *what)
+{
+    printf("error: %s: %s\n", what, SDL_GetError());
+    exit(1);
+}
+
+static void start_video(void)
+{
+    if (SDL_Init(SDL_INIT_VIDEO) < 0) {
+        fail("SDL_Init");
+    }
+    printf("driver %s\n", SDL_GetCurrentVideoDriver());
+}
+
+static SDL_Window *open_window(int w, int h, Uint32 flags)
+{
+    SDL_Window *window = SDL_CreateWindow("sdlapp", SDL_WINDOWPOS_CENTERED,
+                                          SDL_WINDOWPOS_CENTERED, w, h, flags);
+    if (!window) {
+        fail("SDL_CreateWindow");
+    }
+    return window;
+}
+
+static SDL_Surface *surface_of(SDL_Window *window)
+{
+    SDL_Surface *surface = SDL_GetWindowSurface(window);
+    if (!surface) {
+        fail("SDL_GetWindowSurface");
+    }
+    return surface;
+}
+
+static void fill(SDL_Surface *surface, int x, int y, int w, int h,
+                 Uint8 r, Uint8 g, Uint8 b)
+{
+    SDL_Rect rect;
+
+    rect.x = x;
+    rect.y = y;
+    rect.w = w;
+    rect.h = h;
+    if (SDL_FillRect(surface, &rect, SDL_MapRGB(surface->format, r, g, b)) < 0) {
+        fail("SDL_FillRect");
+    }
+}
+
+static void fill_all(SDL_Surface *surface, Uint8 r, Uint8 g, Uint8 b)
+{
+    fill(surface, 0, 0, surface->w, surface->h, r, g, b);
+}
+
+static void present(SDL_Window *window)
+{
+    if (SDL_UpdateWindowSurface(window) < 0) {
+        fail("SDL_UpdateWindowSurface");
+    }
+}
+
+/* Take events for this long, so that the driver can do its work. */
+static void pump_for(Uint32 ms)
+{
+    Uint32 start = SDL_GetTicks();
+    SDL_Event event;
+
+    while (SDL_GetTicks() - start < ms) {
+        while (SDL_PollEvent(&event)) {
+            /* A mode that reports events prints them here. */
+        }
+        SDL_Delay(5);
+    }
+}
+
+static void mode_display(void)
+{
+    SDL_DisplayMode mode;
+    SDL_Window *window;
+    int w, h;
+
+    start_video();
+    if (SDL_GetCurrentDisplayMode(0, &mode) < 0) {
+        fail("SDL_GetCurrentDisplayMode");
+    }
+    printf("displays %d modes %d\n", SDL_GetNumVideoDisplays(),
+           SDL_GetNumDisplayModes(0));
+    printf("display %dx%d bits %d\n", mode.w, mode.h,
+           (int)SDL_BITSPERPIXEL(mode.format) == 24 ? 32 : (int)SDL_BITSPERPIXEL(mode.format));
+    printf("bytes per pixel %d\n", (int)SDL_BYTESPERPIXEL(mode.format));
+    printf("close on exec %d %d\n",
+           fcntl(atoi(getenv("MOGRIX_HOST_FD")), F_GETFD) & FD_CLOEXEC,
+           fcntl(atoi(getenv("MOGRIX_FB_FD")), F_GETFD) & FD_CLOEXEC);
+
+    /* As LBreakoutHD makes a fullscreen window. */
+    window = SDL_CreateWindow("sdlapp", 0, 0, 0, 0, 0);
+    if (!window || SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP) < 0) {
+        fail("fullscreen window");
+    }
+    SDL_GetWindowSize(window, &w, &h);
+    printf("fullscreen %dx%d\n", w, h);
+    printf("keyboard focus %d mouse focus %d\n",
+           SDL_GetKeyboardFocus() == window, SDL_GetMouseFocus() == window);
+    SDL_Quit();
+}
+
+/* Red, green and blue in three corners of a grey picture. */
+static void mode_corners(void)
+{
+    SDL_Window *window;
+    SDL_Surface *surface;
+
+    start_video();
+    window = open_window(480, 360, 0);
+    surface = surface_of(window);
+    fill_all(surface, 10, 20, 30);
+    fill(surface, 0, 0, MARK, MARK, 255, 0, 0);
+    fill(surface, surface->w - MARK, 0, MARK, MARK, 0, 255, 0);
+    fill(surface, 0, surface->h - MARK, MARK, MARK, 0, 0, 255);
+    present(window);
+    SDL_Quit();
+}
+
+/* A window of the size given, grey with a red mark at its top left and a
+   green one at its bottom right. */
+static void mode_size(int w, int h)
+{
+    SDL_Window *window;
+    SDL_Surface *surface;
+
+    start_video();
+    window = open_window(w, h, 0);
+    surface = surface_of(window);
+    printf("surface %dx%d\n", surface->w, surface->h);
+    fill_all(surface, 10, 20, 30);
+    fill(surface, 0, 0, MARK, MARK, 255, 0, 0);
+    fill(surface, w - MARK, h - MARK, MARK, MARK, 0, 255, 0);
+    present(window);
+    SDL_Quit();
+}
+
+static void mode_small(void)
+{
+    mode_size(200, 100);
+}
+
+static void mode_large(void)
+{
+    mode_size(640, 480);
+}
+
+/* The corners again, drawn as LBreakoutHD draws: an accelerated renderer is
+   asked for, and the picture goes through a target texture. */
+static void mode_renderer(void)
+{
+    SDL_Window *window;
+    SDL_Renderer *renderer;
+    SDL_RendererInfo info;
+    SDL_Texture *texture;
+    SDL_Rect red = { 0, 0, MARK, MARK };
+    SDL_Rect green = { 480 - MARK, 0, MARK, MARK };
+    SDL_Rect blue = { 0, 360 - MARK, MARK, MARK };
+
+    start_video();
+    window = open_window(480, 360, 0);
+    renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+    if (!renderer || SDL_GetRendererInfo(renderer, &info) < 0) {
+        fail("SDL_CreateRenderer");
+    }
+    printf("renderer %s\n", info.name);
+    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
+                                SDL_TEXTUREACCESS_TARGET, 480, 360);
+    if (!texture || SDL_SetRenderTarget(renderer, texture) < 0) {
+        fail("target texture");
+    }
+    SDL_SetRenderDrawColor(renderer, 10, 20, 30, 255);
+    SDL_RenderClear(renderer);
+    SDL_SetRenderDrawColor(renderer, 255, 0, 0, 255);
+    SDL_RenderFillRect(renderer, &red);
+    SDL_SetRenderDrawColor(renderer, 0, 255, 0, 255);
+    SDL_RenderFillRect(renderer, &green);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 255, 255);
+    SDL_RenderFillRect(renderer, &blue);
+    if (SDL_SetRenderTarget(renderer, NULL) < 0 ||
+        SDL_RenderCopy(renderer, texture, NULL, NULL) < 0) {
+        fail("SDL_RenderCopy");
+    }
+    SDL_RenderPresent(renderer);
+    SDL_Quit();
+}
+
+/* A new colour all the time, for 3 seconds. */
+static void mode_animate(void)
+{
+    SDL_Window *window;
+    Uint32 start;
+    int n = 0;
+
+    start_video();
+    window = open_window(480, 360, 0);
+    start = SDL_GetTicks();
+    while (SDL_GetTicks() - start < 3000) {
+        n++;
+        fill_all(surface_of(window), (Uint8)n, (Uint8)(n >> 8), 77);
+        present(window);
+        printf("drew %d\n", n);
+        pump_for(20);
+    }
+    SDL_Quit();
+}
+
+/* A full picture, and then an update of one small rectangle of it. */
+static void mode_partial(void)
+{
+    SDL_Window *window;
+    SDL_Surface *surface;
+    SDL_Rect rect = { 100, 100, 10, 10 };
+
+    start_video();
+    window = open_window(480, 360, 0);
+    surface = surface_of(window);
+    fill_all(surface, 10, 20, 30);
+    present(window);
+    fill(surface, rect.x, rect.y, rect.w, rect.h, 255, 0, 0);
+    if (SDL_UpdateWindowSurfaceRects(window, &rect, 1) < 0) {
+        fail("SDL_UpdateWindowSurfaceRects");
+    }
+    SDL_Quit();
+}
+
+/* Red, green, blue, and then no more drawing. */
+static void mode_stops(void)
+{
+    SDL_Window *window;
+    SDL_Surface *surface;
+
+    start_video();
+    window = open_window(480, 360, 0);
+    surface = surface_of(window);
+    fill_all(surface, 255, 0, 0);
+    present(window);
+    fill_all(surface, 0, 255, 0);
+    present(window);
+    fill_all(surface, 0, 0, 255);
+    present(window);
+    /* Drawn but never presented, so never to be seen. */
+    fill_all(surface, 255, 255, 0);
+    printf("stopped\n");
+    pump_for(3000);
+    SDL_Quit();
+}
+
+/* A new window, and then the video system quit and started again, as a game
+   that changes its mode may do. Each picture has a colour of its own. */
+static void mode_reinit(void)
+{
+    SDL_Window *window;
+
+    start_video();
+    window = open_window(480, 360, 0);
+    fill_all(surface_of(window), 255, 0, 0);
+    present(window);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+
+    start_video();
+    window = open_window(480, 360, 0);
+    fill_all(surface_of(window), 0, 255, 0);
+    present(window);
+    SDL_Quit();
+}
+
+/* Draws on after the test has closed the player's end of the socket. */
+static void mode_hostgone(void)
+{
+    SDL_Window *window;
+    int n;
+
+    start_video();
+    window = open_window(480, 360, 0);
+    fill_all(surface_of(window), 255, 0, 0);
+    present(window);
+    printf("presented\n");
+    for (n = 0; n < 40; n++) {
+        pump_for(20);
+        fill_all(surface_of(window), 0, (Uint8)n, 0);
+        present(window);
+    }
+    printf("still here\n");
+    SDL_Quit();
+}
+
+static const struct
+{
+    const char *name;
+    void (*run)(void);
+} modes[] = {
+    { "display", mode_display },
+    { "corners", mode_corners },
+    { "small", mode_small },
+    { "large", mode_large },
+    { "renderer", mode_renderer },
+    { "animate", mode_animate },
+    { "partial", mode_partial },
+    { "stops", mode_stops },
+    { "reinit", mode_reinit },
+    { "hostgone", mode_hostgone },
+};
+
+int main(int argc, char **argv)
+{
+    size_t i;
+
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    for (i = 0; argc > 1 && i < sizeof(modes) / sizeof(modes[0]); i++) {
+        if (strcmp(argv[1], modes[i].name) == 0) {
+            modes[i].run();
+            return 0;
+        }
+    }
+    printf("error: no such mode\n");
+    return 2;
+}

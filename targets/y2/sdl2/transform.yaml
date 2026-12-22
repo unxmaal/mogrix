@@ -1,0 +1,58 @@
+# SDL2 gets the "mogrix" video driver: files/SDL_mogrixvideo.[ch], registered
+# wherever the dummy driver is, and tried before it.
+project: sdl2
+
+add_files:
+  - from: files
+    to: src/video/mogrix
+
+text_replacements:
+  - file: CMakeLists.txt
+    match: |
+      set_option(SDL_DUMMYVIDEO          "Use dummy video driver" ON)
+    replace: |
+      set_option(SDL_DUMMYVIDEO          "Use dummy video driver" ON)
+      set_option(SDL_MOGRIXVIDEO         "Use the mogrix player video driver" OFF)
+    expected_count: 1
+
+  - file: CMakeLists.txt
+    match: |2
+        if(SDL_DUMMYVIDEO)
+    replace: |2
+        if(SDL_MOGRIXVIDEO)
+          set(SDL_VIDEO_DRIVER_MOGRIX 1)
+          file(GLOB VIDEO_MOGRIX_SOURCES ${SDL2_SOURCE_DIR}/src/video/mogrix/*.c)
+          list(APPEND SOURCE_FILES ${VIDEO_MOGRIX_SOURCES})
+        set(HAVE_MOGRIXVIDEO TRUE)
+          set(HAVE_SDL_VIDEO TRUE)
+        endif()
+        if(SDL_DUMMYVIDEO)
+    expected_count: 1
+
+  - file: include/SDL_config.h.cmake
+    match: |
+      #cmakedefine SDL_VIDEO_DRIVER_DUMMY @SDL_VIDEO_DRIVER_DUMMY@
+    replace: |
+      #cmakedefine SDL_VIDEO_DRIVER_MOGRIX @SDL_VIDEO_DRIVER_MOGRIX@
+      #cmakedefine SDL_VIDEO_DRIVER_DUMMY @SDL_VIDEO_DRIVER_DUMMY@
+    expected_count: 1
+
+  - file: src/video/SDL_sysvideo.h
+    match: |
+      extern VideoBootStrap DUMMY_bootstrap;
+    replace: |
+      extern VideoBootStrap MOGRIX_bootstrap;
+      extern VideoBootStrap DUMMY_bootstrap;
+    expected_count: 1
+
+  - file: src/video/SDL_video.c
+    match: |
+      #ifdef SDL_VIDEO_DRIVER_DUMMY
+          &DUMMY_bootstrap,
+    replace: |
+      #ifdef SDL_VIDEO_DRIVER_MOGRIX
+          &MOGRIX_bootstrap,
+      #endif
+      #ifdef SDL_VIDEO_DRIVER_DUMMY
+          &DUMMY_bootstrap,
+    expected_count: 1
