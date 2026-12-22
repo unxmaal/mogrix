@@ -5,9 +5,10 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Where the signature starts: the length of the `sh` stub.
 pub(crate) const STUB_LEN: usize = 8192;
@@ -20,6 +21,8 @@ pub(crate) const HEADER_LEN: usize = STUB_LEN + SIGNATURE_LEN + MANIFEST_LEN;
 
 /// The `openssl` used on the player and by `Bundle::open`.
 pub(crate) const OPENSSL: &str = "/usr/bin/openssl";
+/// How long `openssl` may take to check a signature.
+const VERIFY_LIMIT: Duration = Duration::from_secs(5);
 
 /// Why a `.run` file was refused.
 #[derive(Debug)]
@@ -90,8 +93,7 @@ impl Bundle {
     /// Checks what `open` checks except the payload's hash, reading only the
     /// first 16384 bytes. What it gives cannot be installed.
     pub fn header(path: &Path, key: &Path) -> Result<Manifest, BundleError> {
-        let _ = (path, key);
-        todo!()
+        check_header(path, key, Path::new(OPENSSL)).map(|header| header.manifest)
     }
 
     /// `open` with another `openssl` program, for tests.
@@ -100,26 +102,11 @@ impl Bundle {
     /// before the signature has verified: length, signature, manifest, payload
     /// size, payload hash. The stub is never looked at.
     pub fn open_with(path: &Path, key: &Path, openssl: &Path) -> Result<Bundle, BundleError> {
-        let (file, len) = open_regular(path)?;
-        let payload_len = len
-            .checked_sub(HEADER_LEN as u64)
-            .ok_or(BundleError::TooShort)?;
-
-        let mut header = vec![0; HEADER_LEN];
-        file.read_exact_at(&mut header, 0)
-            .map_err(BundleError::Io)?;
-        let manifest_bytes = header.split_off(STUB_LEN + SIGNATURE_LEN);
-        let signature = header.split_off(STUB_LEN);
-        verify(openssl, key, &signature, &manifest_bytes)?;
-
-        let manifest = Manifest::parse(&manifest_bytes).map_err(BundleError::Manifest)?;
-        if manifest.payload_size != payload_len {
-            return Err(BundleError::WrongSize {
-                expected: manifest.payload_size,
-                actual: payload_len,
-            });
-        }
-
+        let Header {
+            file,
+            manifest,
+            manifest_bytes,
+        } = check_header(path, key, openssl)?;
         let bundle = Bundle {
             file,
             manifest,
@@ -158,6 +145,41 @@ impl Bundle {
             remaining: self.manifest.payload_size,
         }
     }
+}
+
+/// A file whose first `HEADER_LEN` bytes and length have passed every check.
+struct Header {
+    file: File,
+    manifest: Manifest,
+    manifest_bytes: Vec<u8>,
+}
+
+/// Every check but that of the payload's hash. Nothing of the payload is read.
+fn check_header(path: &Path, key: &Path, openssl: &Path) -> Result<Header, BundleError> {
+    let (file, len) = open_regular(path)?;
+    let payload_len = len
+        .checked_sub(HEADER_LEN as u64)
+        .ok_or(BundleError::TooShort)?;
+
+    let mut header = vec![0; HEADER_LEN];
+    file.read_exact_at(&mut header, 0)
+        .map_err(BundleError::Io)?;
+    let manifest_bytes = header.split_off(STUB_LEN + SIGNATURE_LEN);
+    let signature = header.split_off(STUB_LEN);
+    verify(openssl, key, &signature, &manifest_bytes)?;
+
+    let manifest = Manifest::parse(&manifest_bytes).map_err(BundleError::Manifest)?;
+    if manifest.payload_size != payload_len {
+        return Err(BundleError::WrongSize {
+            expected: manifest.payload_size,
+            actual: payload_len,
+        });
+    }
+    Ok(Header {
+        file,
+        manifest,
+        manifest_bytes,
+    })
 }
 
 /// Reads by position, so that the file's own position is never used.
@@ -213,21 +235,40 @@ fn verify(openssl: &Path, key: &Path, signature: &[u8], message: &[u8]) -> Resul
     let message = dir
         .write("message", message)
         .map_err(BundleError::Openssl)?;
-    let status = openssl_command(openssl)
+    let mut command = openssl_command(openssl);
+    command
         .args(["pkeyutl", "-verify", "-pubin", "-rawin", "-inkey"])
         .arg(key)
         .arg("-in")
         .arg(message)
         .arg("-sigfile")
-        .arg(signature)
-        .status()
-        .map_err(BundleError::Openssl)?;
+        .arg(signature);
+    let status = status_within(command, VERIFY_LIMIT).map_err(BundleError::Openssl)?;
     match status.code() {
         Some(0) => Ok(()),
         Some(_) => Err(BundleError::BadSignature),
         None => Err(BundleError::Openssl(io::Error::other(format!(
             "openssl pkeyutl: {status}"
         )))),
+    }
+}
+
+/// The exit status of `command`, which is killed if it runs longer than `limit`.
+fn status_within(mut command: Command, limit: Duration) -> io::Result<ExitStatus> {
+    let mut child = command.spawn()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if start.elapsed() < limit => thread::sleep(Duration::from_millis(2)),
+            other => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(other
+                    .err()
+                    .unwrap_or_else(|| io::ErrorKind::TimedOut.into()));
+            }
+        }
     }
 }
 
