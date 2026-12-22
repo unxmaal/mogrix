@@ -119,7 +119,17 @@ def remove_blocks(
 
         try:
             content = open(fp).read()
-        except (IOError, UnicodeDecodeError):
+        except (IOError, UnicodeDecodeError) as e:
+            stats.errors.append(
+                PatchError(
+                    context="remove_blocks",
+                    file=target_file,
+                    pattern=start_marker,
+                    expected=expected,
+                    found=0,
+                    message=f"cannot read block file ({e})",
+                )
+            )
             continue
 
         lines = content.split("\n")
@@ -142,6 +152,19 @@ def remove_blocks(
                     # block complete
                 else:
                     pass  # skip lines inside block
+
+        if in_block:
+            stats.errors.append(
+                PatchError(
+                    context="remove_blocks",
+                    file=target_file,
+                    pattern=start_marker,
+                    expected=expected,
+                    found=removed_count,
+                    message=f"block starting at {start_marker!r} has no end marker {end_marker!r}",
+                )
+            )
+            continue
 
         if expected > 0 and removed_count != expected:
             stats.errors.append(
@@ -302,11 +325,12 @@ def transform_project(
             log.error("AST transforms unavailable: %s", e)
             stats.errors.append(
                 PatchError(
-                    context=f"AST transforms unavailable: {e}",
+                    context="AST transforms unavailable",
                     file=source_dir,
                     pattern="",
                     expected=0,
                     found=0,
+                    message=str(e),
                 )
             )
 

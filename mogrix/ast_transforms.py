@@ -244,6 +244,7 @@ class ASTTransformEngine:
                 pattern=(transform.get("query") or message)[:120],
                 expected=transform.get("expected_count", -1),
                 found=0,
+                message=message,
             )
         )
         log.warning("AST ERROR: %s (%s)", message, label)

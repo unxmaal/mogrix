@@ -28,6 +28,7 @@ class PatchError:
         expected: int,
         found: int,
         rule_file: str = "",
+        message: str = "",
     ):
         self.context = context
         self.file = file
@@ -35,8 +36,14 @@ class PatchError:
         self.expected = expected
         self.found = found
         self.rule_file = rule_file
+        self.message = message
 
     def __str__(self):
+        if self.message:
+            return (
+                f"  {self.context}: {self.message} in {self.file}"
+                f"{f'  [rule: {self.rule_file}]' if self.rule_file else ''}"
+            )
         return (
             f"  {self.context}: pattern not "
             f"{'found' if self.found == 0 else 'matched correctly'} "
