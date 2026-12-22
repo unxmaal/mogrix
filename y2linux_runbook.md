@@ -289,7 +289,7 @@ Every task has the same fields so that `tdd_check.py` can read them. `Who` is ha
 ### O6 Check signature support on the player's OpenSSL
 - Kind: check
 - Who: haiku
-- Needs: O1, O2
+- Needs: O2
 - Do: This passed by hand on 2026-12-22 with OpenSSL 4.0.3. Repeat it for the record. With the ARM `openssl` from the release rootfs (`/mnt/build/y2/rootfs`) under `qemu-arm-static -L /mnt/build/y2/rootfs`, make an Ed25519 key, sign a file and verify it with `pkeyutl -rawin`. Change one byte and confirm it is refused. Save the output to `docs/y2/evidence/O6.md`. If `-rawin` is missing, stop: the contract must change.
 - Test: `grep -q "Signature Verified Successfully" docs/y2/evidence/O6.md`
 
