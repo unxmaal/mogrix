@@ -2,9 +2,9 @@
 
 use crate::bundle::{Bundle, Hasher};
 use flate2::read::GzDecoder;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::fs::{self, DirBuilder, Metadata, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,8 @@ const MAX_RECORD: u64 = 4096;
 /// The most there may be after the end of the archive, once decompressed. `tar`
 /// pads to 10 KiB.
 const MAX_PADDING: u64 = 1 << 20;
+/// The unit of disk space that `measure` counts in.
+const BLOCK: u64 = 4096;
 
 /// How much an archive may unpack to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,9 +71,42 @@ pub enum UnpackError {
 }
 
 impl fmt::Display for UnpackError {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use UnpackError::*;
+        match self {
+            Exists => f.write_str("the folder to unpack into is already there"),
+            Io(e) => write!(f, "cannot write the app's files: {e}"),
+            Openssl(e) => write!(f, "openssl failed: {e}"),
+            // The crate's messages can quote the archive.
+            Archive(e) => write!(
+                f,
+                "the app's files cannot be read: {}",
+                e.to_string().escape_debug()
+            ),
+            Truncated => f.write_str("the app's files are cut short"),
+            BadName => f.write_str("the archive has a file name that is not allowed"),
+            BadType(kind) => write!(f, "the archive has an entry of type {kind}, not allowed"),
+            BadRecord => f.write_str("the archive has a record that is not allowed"),
+            Duplicate => f.write_str("the archive has one name twice"),
+            NotAFolder => f.write_str("the archive has an entry inside a file"),
+            TooManyEntries => f.write_str("the app has too many files"),
+            TooMuchData => f.write_str("the app's files are too large"),
+            MissingExec => f.write_str("the app's program is not in the archive"),
+            NotExecutable => f.write_str("the app's program may not be run"),
+            WrongHash => f.write_str("the app's files do not match its signature"),
+        }
     }
+}
+
+impl std::error::Error for UnpackError {}
+
+/// The disk space that unpacking `bundle` takes: each file rounded up to whole
+/// blocks, and a block for each file and folder. Writes nothing.
+///
+/// The archive is held to the same rules as by `unpack`, except that neither its
+/// hash nor the manifest's `exec` is looked at.
+pub fn measure(bundle: &Bundle, limits: &Limits) -> Result<u64, UnpackError> {
+    extract(bundle.payload(), None, limits)
 }
 
 /// Unpacks the payload of `bundle` into `target`, which must not exist. On any
@@ -103,7 +138,7 @@ fn fill(bundle: &Bundle, target: &Path, limits: &Limits) -> Result<(), UnpackErr
         hasher: bundle.hasher().map_err(UnpackError::Openssl)?,
         failed: None,
     };
-    let unpacked = extract(&mut payload, target, limits).and_then(|()| {
+    let unpacked = extract(&mut payload, Some(target), limits).and_then(|_| {
         // Hash what the unpacker did not ask for.
         io::copy(&mut payload, &mut io::sink()).map_err(UnpackError::Archive)
     });
@@ -151,13 +186,14 @@ impl<R: Read> Read for Watch<R> {
     }
 }
 
-/// Unpacks the `tar.gz` that `payload` gives.
-fn extract(payload: impl Read, target: &Path, limits: &Limits) -> Result<(), UnpackError> {
+/// Goes through the `tar.gz` that `payload` gives, unpacking it if there is a
+/// target. Gives the space it takes.
+fn extract(payload: impl Read, target: Option<&Path>, limits: &Limits) -> Result<u64, UnpackError> {
     let mut stream = Watch {
         data: GzDecoder::new(payload),
         ended: false,
     };
-    write_entries(&mut stream, target, limits)?;
+    let space = write_entries(&mut stream, target, limits)?;
     // The crate also stops, without a word, where a cut archive ends.
     if stream.ended {
         return Err(UnpackError::Truncated);
@@ -170,15 +206,21 @@ fn extract(payload: impl Read, target: &Path, limits: &Limits) -> Result<(), Unp
             "too much after the end of the archive",
         )));
     }
-    Ok(())
+    Ok(space)
 }
 
-fn write_entries(stream: impl Read, target: &Path, limits: &Limits) -> Result<(), UnpackError> {
+fn write_entries(
+    stream: impl Read,
+    target: Option<&Path>,
+    limits: &Limits,
+) -> Result<u64, UnpackError> {
     let mut tree = Tree {
         target,
         limits,
         entries: 0,
         bytes: 0,
+        blocks: 0,
+        made: HashMap::new(),
         listed: HashSet::new(),
     };
     // What a long-name or PAX record said of the entry after it.
@@ -214,7 +256,7 @@ fn write_entries(stream: impl Read, target: &Path, limits: &Limits) -> Result<()
     if record.is_some() {
         return Err(UnpackError::BadRecord);
     }
-    Ok(())
+    Ok((tree.entries + tree.blocks).saturating_mul(BLOCK))
 }
 
 /// The name that a GNU long-name or a PAX record gives, if it gives one.
@@ -268,13 +310,17 @@ fn relative(name: &[u8], folder: bool) -> Result<PathBuf, UnpackError> {
     Ok(PathBuf::from(name))
 }
 
-/// What has been made below the target. Only folders and regular files are, so
-/// no path below it leads elsewhere.
+/// What has been made below the target, or would be if there is none. Only
+/// folders and regular files are, so no path below it leads elsewhere.
 struct Tree<'a> {
-    target: &'a Path,
+    target: Option<&'a Path>,
     limits: &'a Limits,
     entries: u64,
     bytes: u64,
+    /// The blocks that the files' contents take.
+    blocks: u64,
+    /// Every path made, and whether it is a folder.
+    made: HashMap<PathBuf, bool>,
     /// The folders that have had their own entry.
     listed: HashSet<PathBuf>,
 }
@@ -284,10 +330,10 @@ impl Tree<'_> {
     fn folder(&mut self, path: PathBuf) -> Result<(), UnpackError> {
         if !path.as_os_str().is_empty() {
             self.parents(&path)?;
-            match self.look(&path)? {
+            match self.made.get(&path) {
                 None => self.make_folder(&path)?,
-                Some(found) if found.is_dir() => {}
-                Some(_) => return Err(UnpackError::Duplicate),
+                Some(true) => {}
+                Some(false) => return Err(UnpackError::Duplicate),
             }
         }
         if !self.listed.insert(path) {
@@ -306,19 +352,21 @@ impl Tree<'_> {
     ) -> Result<(), UnpackError> {
         self.parents(path)?;
         self.count()?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(self.target.join(path))
-            .map_err(|e| {
-                if e.kind() == io::ErrorKind::AlreadyExists {
-                    UnpackError::Duplicate
-                } else {
-                    UnpackError::Io(e)
-                }
-            })?;
+        if self.made.insert(path.to_path_buf(), false).is_some() {
+            return Err(UnpackError::Duplicate);
+        }
+        let mut file = match self.target {
+            Some(target) => Some(
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(target.join(path))
+                    .map_err(UnpackError::Io)?,
+            ),
+            None => None,
+        };
         let mut buffer = [0; 16 * 1024];
         let mut written = 0;
         loop {
@@ -331,16 +379,21 @@ impl Tree<'_> {
             if got as u64 > self.limits.bytes - self.bytes {
                 return Err(UnpackError::TooMuchData);
             }
-            file.write_all(&buffer[..got]).map_err(UnpackError::Io)?;
+            if let Some(file) = &mut file {
+                file.write_all(&buffer[..got]).map_err(UnpackError::Io)?;
+            }
             self.bytes += got as u64;
             written += got as u64;
         }
         if written != size {
             return Err(UnpackError::Truncated);
         }
+        self.blocks += written.div_ceil(BLOCK);
         let mode = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
-        file.set_permissions(Permissions::from_mode(mode))
-            .map_err(UnpackError::Io)
+        file.map_or(Ok(()), |file| {
+            file.set_permissions(Permissions::from_mode(mode))
+                .map_err(UnpackError::Io)
+        })
     }
 
     /// Makes the folders that `path` is in, where they are not there yet.
@@ -348,26 +401,22 @@ impl Tree<'_> {
         let mut parent = PathBuf::new();
         for part in path.parent().into_iter().flatten() {
             parent.push(part);
-            match self.look(&parent)? {
+            match self.made.get(&parent) {
                 None => self.make_folder(&parent)?,
-                Some(found) if found.is_dir() => {}
-                Some(_) => return Err(UnpackError::NotAFolder),
+                Some(true) => {}
+                Some(false) => return Err(UnpackError::NotAFolder),
             }
         }
         Ok(())
     }
 
-    fn look(&self, path: &Path) -> Result<Option<Metadata>, UnpackError> {
-        match fs::symlink_metadata(self.target.join(path)) {
-            Ok(found) => Ok(Some(found)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(UnpackError::Io(e)),
-        }
-    }
-
     fn make_folder(&mut self, path: &Path) -> Result<(), UnpackError> {
         self.count()?;
-        let path = self.target.join(path);
+        self.made.insert(path.to_path_buf(), true);
+        let Some(target) = self.target else {
+            return Ok(());
+        };
+        let path = target.join(path);
         DirBuilder::new().create(&path).map_err(UnpackError::Io)?;
         set_mode(&path, 0o755)
     }
