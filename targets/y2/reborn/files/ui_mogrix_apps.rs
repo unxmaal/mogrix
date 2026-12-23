@@ -1,4 +1,4 @@
-//! Apps on Home: what Ui knows about the installed apps and the running one (mogrix).
+//! Apps on Home and the Apps screen: what Ui knows about the installed apps and the running one (mogrix).
 use crate::*;
 
 /// One installed app, as the Apps screen lists it.
@@ -17,6 +17,8 @@ pub struct AppsView {
     pub running: Option<String>,
     /// The running app has sent a picture.
     pub has_frame: bool,
+    /// Home or Apps was just entered: the list should be read again.
+    pub refresh_wanted: bool,
 }
 
 /// Home's rows with Apps just before Settings, the last row, once anything is installed.
@@ -25,6 +27,30 @@ pub(crate) fn with_apps(mut rows: Vec<Item>, has_apps: bool) -> Vec<Item> {
         rows.insert(rows.len() - 1, pages::row("Apps", "apps", ""));
     }
     rows
+}
+
+/// The Apps screen: a row for each app, or a line saying there is none.
+pub(crate) fn page(apps: &AppsView) -> pages::Page {
+    if apps.list.is_empty() {
+        return pages::Page::hero("No Apps", "Installed apps show up here.");
+    }
+    let row = |a: &AppRow| pages::row(&a.name, &format!("app:{}", a.id), a.version.clone());
+    pages::Page::rows(apps.list.iter().map(row).collect())
+}
+
+/// What Select asks for on an app's row. Asked before `route`, whose names an app may share.
+pub(crate) fn select(key: &str) -> Option<Effect> {
+    let id = key.strip_prefix("app:")?;
+    Some(Effect::Apps(reborn_core::AppsRequest::Launch(id.into())))
+}
+
+impl AppsView {
+    /// An app installed over SSH shows up on the next visit to Home or Apps.
+    pub(crate) fn screen_changed(&mut self, before: Screen, after: Screen) {
+        if before != after && matches!(after, Screen::Home | Screen::Apps) {
+            self.refresh_wanted = true;
+        }
+    }
 }
 
 impl Ui {
@@ -39,6 +65,12 @@ impl Ui {
     pub fn leave_app(&mut self, m: &mut AppModel, message: Option<&str>) {
         self.apps.running = None;
         self.apps.has_frame = false;
+        // No way back to an ended app, also when another screen has covered it.
+        let navigation = &mut m.navigation;
+        navigation
+            .history
+            .retain(|f| f.screen != Screen::AppRunning);
+        navigation.stack.retain(|s| *s != Screen::AppRunning);
         if m.screen == Screen::AppRunning {
             // With a dialog open, Back would only close that.
             Self::close_modal(m);
@@ -53,3 +85,7 @@ impl Ui {
 #[cfg(test)]
 #[path = "ui_mogrix_apps_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ui_mogrix_apps_list_tests.rs"]
+mod list_tests;
