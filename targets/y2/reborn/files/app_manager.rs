@@ -411,13 +411,13 @@ impl AppManager {
     }
 
     /// Puts on the screen what the installer has done.
-    fn installer_news(&mut self, ui: &mut Ui, log: &Observer) -> bool {
+    fn installer_news(&mut self, ui: &mut Ui, m: &mut AppModel, log: &Observer) -> bool {
         let mut redraw = false;
         for news in self.installer.news() {
             match news {
                 News::Waiting(files) => {
                     let files = files.into_iter().map(waiting_row).collect();
-                    redraw |= ui.set_waiting(files);
+                    redraw |= ui.set_waiting(m, files);
                 }
                 News::Installed { name, left_over } => {
                     ui.flash(format!("{name} installed"));
@@ -468,7 +468,7 @@ impl AppManager {
         redraw |= self.paint(m, now, paint.as_mut(), log);
         // In the dark nobody would see what is said: it waits for the light.
         if !m.screen_off {
-            redraw |= self.installer_news(ui, log);
+            redraw |= self.installer_news(ui, m, log);
         }
         if ui.apps.installing.as_ref() != self.installer.installing() {
             ui.apps.installing = self.installer.installing().cloned();

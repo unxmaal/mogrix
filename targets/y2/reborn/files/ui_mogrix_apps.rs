@@ -38,12 +38,16 @@ pub struct AppsView {
     pub waiting: Vec<WaitingRow>,
     /// The file that is being installed.
     pub installing: Option<PathBuf>,
+    /// The id of the app that is being removed.
+    pub removing: Option<String>,
     /// The running app's name.
     pub running: Option<String>,
     /// The running app has sent a picture.
     pub has_frame: bool,
     /// Home or Apps was just entered: the list should be read again.
     pub refresh_wanted: bool,
+    /// Until then Select does nothing: what it was meant for has just gone.
+    pub(crate) settling: Option<Instant>,
 }
 
 /// Home's rows with Apps just before Settings, the last row, once anything is installed.
@@ -182,7 +186,7 @@ impl Ui {
     }
 
     /// The files that wait to be installed, as just found. True if anything changed.
-    pub fn set_waiting(&mut self, files: Vec<WaitingRow>) -> bool {
+    pub fn set_waiting(&mut self, _m: &mut AppModel, files: Vec<WaitingRow>) -> bool {
         let changed = self.apps.waiting != files;
         self.apps.waiting = files;
         changed
@@ -231,3 +235,7 @@ mod draw_tests;
 #[cfg(test)]
 #[path = "ui_mogrix_apps_quick_tests.rs"]
 mod quick_tests;
+
+#[cfg(test)]
+#[path = "ui_mogrix_apps_install_tests.rs"]
+mod install_tests;
