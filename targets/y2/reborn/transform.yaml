@@ -51,6 +51,9 @@ add_files:
     to: app/reborn/src/app_installer.rs
   - from: files/app_installer_tests.rs
     to: app/reborn/src/app_installer_tests.rs
+  # The whole journey of an app (task D4).
+  - from: files/app_journey_tests.rs
+    to: app/reborn/src/app_journey_tests.rs
   # Installing, updating and removing on the player (task D3).
   - from: files/ui_mogrix_apps_install_tests.rs
     to: crates/reborn-ui/src/ui_mogrix_apps_install_tests.rs
@@ -710,4 +713,17 @@ text_replacements:
     replace: |2
               && views_quick::sheet_modal(m)
               && !crate::ui_mogrix_apps::draw_question(c, ui, m)
+    expected_count: 1
+
+  # The whole journey (task D4): its test counts open files, threads and child processes.
+  - file: app/reborn/tests/architecture_guard.rs
+    match: |
+      const ALLOWED: [(&str, &str, &str); 10] = [
+    replace: |
+      const ALLOWED: [(&str, &str, &str); 11] = [
+          (
+              "app/reborn/src/app_journey_tests.rs",
+              "\"/proc/",
+              "test-only count of open files, threads and children, to find leaks (mogrix)",
+          ),
     expected_count: 1

@@ -55,7 +55,8 @@ struct Way {
     there: bool,
     /// The thread dies here, once.
     dies_at: Option<Moment>,
-    /// How many jobs have ended.
+    /// How many jobs have started, and how many of them have ended.
+    started: usize,
     ended: usize,
 }
 
@@ -91,8 +92,16 @@ impl Gate {
         self.way().ended
     }
 
+    fn jobs(&self) -> (usize, usize) {
+        let way = self.way();
+        (way.started, way.ended)
+    }
+
     fn pass(&self, moment: Moment) {
         let mut way = self.way();
+        if moment == Moment::Start {
+            way.started += 1;
+        }
         if moment == Moment::End {
             way.ended += 1;
         }
@@ -391,13 +400,17 @@ fn no_install_wakes_the_loop() {
     shop.until("the result", |s| s.player.ui.apps.installing.is_none());
     shop.look();
     assert_quiet(&shop);
+    // A job's news is sent before it ends: the last may not have ended yet.
+    shop.gate
+        .wait("the jobs to end", |way| way.ended == way.started);
     // With nothing asked for, nothing is done.
-    let ended = shop.gate.ended();
+    let jobs = shop.gate.jobs();
     for _ in 0..20 {
         assert!(!shop.pass());
         sleep(MS);
     }
-    assert_eq!(shop.gate.ended(), ended);
+    assert_eq!(shop.gate.jobs(), jobs);
+    assert!(shop.player.apps.installer.idle());
 }
 
 #[test]
