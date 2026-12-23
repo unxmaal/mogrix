@@ -1,0 +1,21 @@
+name: puzzles
+version: "20261129.8291b01"
+source: https://www.chiark.greenend.org.uk/~sgtatham/puzzles/puzzles-20261129.8291b01.tar.gz
+sha256: 6692bd2f089c92a7fa912c5c6de32a595d20eafe422cc130f027c0349192b7e1
+# The fonts' licence is dejavu_fonts', which a bundle takes along.
+licenses: [LICENCE]
+needs: [sdl2, sdl2_ttf, dejavu_fonts]
+steps:
+  - |
+    $CC $CPPFLAGS $CFLAGS -O2 -std=gnu99 -D_FILE_OFFSET_BITS=64 -D_REENTRANT \
+      -I"$PREFIX/include/SDL2" mogrix/sdlfe.c $LDFLAGS -lSDL2_ttf -lSDL2 -lm \
+      -o puzzles
+  - |
+    mkdir -p "$PREFIX/bin" "$PREFIX/share/puzzles"
+    cp puzzles "$PREFIX/bin/"
+    cp "$PREFIX/share/dejavu_fonts/DejaVuSans-Bold.ttf" \
+      "$PREFIX/share/dejavu_fonts/DejaVuSansMono-Bold.ttf" "$PREFIX/share/puzzles/"
+app:
+  id: puzzles
+  name: Puzzles
+  exec: bin/puzzles

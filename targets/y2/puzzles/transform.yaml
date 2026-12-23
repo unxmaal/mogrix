@@ -1,0 +1,7 @@
+# Our SDL2 front end, files/sdlfe.c, goes into the puzzles' source as it is.
+# No upstream file is changed.
+project: puzzles
+
+add_files:
+  - from: files
+    to: mogrix
