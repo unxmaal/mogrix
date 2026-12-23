@@ -1,7 +1,7 @@
 //! Apps on Home and the Apps screen: what Ui knows about the installed apps and the running one (mogrix).
 use crate::{
     canvas::Canvas,
-    text::Face,
+    text::{self, Face},
     theme::{color, HEIGHT, WIDTH},
     *,
 };
@@ -80,6 +80,57 @@ pub(crate) fn draw(ui: &Ui, m: &AppModel) -> Option<Canvas> {
     Some(c)
 }
 
+/// The Quick Menu's bottom row: every tile but the radios and the brightness slider, in order.
+pub(crate) fn bottom_keys(rows: &[Item]) -> Vec<&str> {
+    let keys = rows.iter().map(|r| r.key.as_str());
+    let top = ["quick:wifi", "quick:bluetooth", "quick:brightness"];
+    keys.filter(|k| !top.contains(k)).collect()
+}
+
+/// A tile of the bottom row, as wide as the others: `(x, y, w, h)`.
+pub(crate) fn bottom_tile(key: &str, keys: &[&str]) -> (f32, f32, f32, f32) {
+    let count = keys.len().max(1);
+    let at = keys.iter().position(|k| *k == key).unwrap_or(count - 1);
+    let w = (392. - 10. * (count - 1) as f32) / count as f32;
+    (44. + at as f32 * (w + 10.), 234., w, 80.)
+}
+
+/// A bottom tile's words under its icon while an app runs, when Close App makes the tiles
+/// narrow: a smaller face, and a second line for what still does not fit.
+pub(crate) fn tile_text(
+    c: &mut Canvas,
+    (x, y, w): (f32, f32, f32),
+    tiles: usize,
+    (label, detail, ink): (&str, &str, u32),
+) {
+    let face = if tiles > 4 { Face::R11 } else { Face::S13 };
+    let lines = |face, words: &str| {
+        let (width, max) = (text::width(face, words), w - 8.);
+        // Two lines of like length, not one full and a word over.
+        let max = if width > max {
+            max.min(width * 0.65)
+        } else {
+            max
+        };
+        text::wrap(face, words, max, 2)
+    };
+    let (label, detail) = (lines(face, label), lines(Face::R11, detail));
+    let places: &[f32] = match (label.len(), detail.len()) {
+        (1, 0) => &[60.],
+        (1, 1) => &[53., 70.],
+        (2, 0) => &[53., 68.],
+        _ => &[51., 63., 74.],
+    };
+    for (i, (line, down)) in label.iter().chain(&detail).zip(places).enumerate() {
+        let (face, ink) = if i < label.len() {
+            (face, ink)
+        } else {
+            (Face::R11, color::MUTED)
+        };
+        c.text_center(x + w / 2., y + down + face.mid_offset(), line, face, ink);
+    }
+}
+
 impl AppsView {
     /// An app installed over SSH shows up on the next visit to Home or Apps.
     pub(crate) fn screen_changed(&mut self, before: Screen, after: Screen) {
@@ -129,3 +180,7 @@ mod list_tests;
 #[cfg(test)]
 #[path = "ui_mogrix_apps_draw_tests.rs"]
 mod draw_tests;
+
+#[cfg(test)]
+#[path = "ui_mogrix_apps_quick_tests.rs"]
+mod quick_tests;
