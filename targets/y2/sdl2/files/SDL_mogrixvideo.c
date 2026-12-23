@@ -33,6 +33,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -72,10 +73,12 @@
 
 /* The connection to the host. The descriptors are inherited and cannot be had
    again, so it outlives SDL_VideoQuit and ends with the process. All of this
-   is used from the video thread only. */
+   is used from the video thread only, except that any thread may write to
+   `wakeup`, which is not changed once it is made. */
 static struct
 {
     int sock;
+    int wakeup;         /* an eventfd, which ends a wait for events */
     Uint8 *memory;      /* NULL until connected */
     SDL_bool failed;    /* the connection could not be made */
     SDL_bool welcomed;
@@ -319,8 +322,13 @@ static int MOGRIX_Connect(void)
         fcntl(memory, F_SETFD, FD_CLOEXEC) < 0) {
         return SDL_SetError("mogrix: cannot set close-on-exec: %s", strerror(errno));
     }
+    mogrix.wakeup = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (mogrix.wakeup < 0) {
+        return SDL_SetError("mogrix: cannot make an eventfd: %s", strerror(errno));
+    }
     mapped = mmap(NULL, MOGRIX_MEMORY_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, memory, 0);
     if (mapped == MAP_FAILED) {
+        close(mogrix.wakeup);
         return SDL_SetError("mogrix: cannot map the screen buffers: %s", strerror(errno));
     }
     mogrix.memory = (Uint8 *)mapped;
@@ -336,6 +344,7 @@ static int MOGRIX_Connect(void)
         munmap(mogrix.memory, MOGRIX_MEMORY_SIZE);
         mogrix.memory = NULL;
         close(sock);
+        close(mogrix.wakeup);
         /* The numbers may now come to mean something else. */
         mogrix.failed = SDL_TRUE;
         return SDL_SetError("mogrix: no WELCOME from the host");
@@ -637,6 +646,65 @@ static void MOGRIX_PumpEvents(_THIS)
     MOGRIX_Flush();
 }
 
+/* Waiting. Without these two, SDL looks for events every millisecond. */
+
+/* Sleep until the host sends something, SDL_PushEvent is called, a signal
+   comes or `timeout` ms have passed, or for ever if it is -1. Returns 0 only
+   when that time has passed, as SDL then gives up, and otherwise 1, and SDL
+   looks again. */
+static int MOGRIX_WaitEventTimeout(_THIS, int timeout)
+{
+    struct pollfd descriptors[2];
+    SDL_bool cut_short = SDL_FALSE;
+    int ready;
+
+    (void)_this;
+    /* What has arrived is not slept on: a message left in the queue, or an
+       event that another thread pushed before it could see that we wait. */
+    if (mogrix.queued || SDL_HasEvents(SDL_FIRSTEVENT, SDL_LASTEVENT)) {
+        return 1;
+    }
+    /* A host that is gone leaves its socket readable for ever, and all that
+       is left to come from it is the next SDL_QUIT. */
+    if (mogrix.gone) {
+        const Uint64 now = SDL_GetTicks64();
+        const int left = mogrix.quit_again > now ? (int)(mogrix.quit_again - now) : 0;
+
+        if (timeout < 0 || left < timeout) {
+            timeout = left;
+            cut_short = SDL_TRUE;
+        }
+    }
+    descriptors[0].fd = mogrix.wakeup;
+    descriptors[1].fd = mogrix.gone ? -1 : mogrix.sock;
+    descriptors[0].events = descriptors[1].events = POLLIN;
+    descriptors[0].revents = descriptors[1].revents = 0;
+
+    ready = poll(descriptors, 2, timeout);
+    if (ready < 0) {
+        /* A signal may be an SDL_QUIT, which the next look makes. */
+        return errno == EINTR ? 1 : SDL_SetError("mogrix: poll: %s", strerror(errno));
+    }
+    if (descriptors[0].revents) {
+        Uint64 count;
+
+        while (read(mogrix.wakeup, &count, sizeof(count)) < 0 && errno == EINTR) {
+        }
+    }
+    return ready > 0 || cut_short ? 1 : 0;
+}
+
+static void MOGRIX_SendWakeupEvent(_THIS, SDL_Window *window)
+{
+    const Uint64 one = 1;
+
+    (void)_this;
+    (void)window;
+    /* It cannot block, and if it is full it is readable already. */
+    while (write(mogrix.wakeup, &one, sizeof(one)) < 0 && errno == EINTR) {
+    }
+}
+
 /* The device */
 
 /* With this, SDL offers relative mouse mode. There is nothing to do for it: a
@@ -706,6 +774,8 @@ static SDL_VideoDevice *MOGRIX_CreateDevice(void)
     device->VideoInit = MOGRIX_VideoInit;
     device->VideoQuit = MOGRIX_VideoQuit;
     device->PumpEvents = MOGRIX_PumpEvents;
+    device->WaitEventTimeout = MOGRIX_WaitEventTimeout;
+    device->SendWakeupEvent = MOGRIX_SendWakeupEvent;
     device->CreateSDLWindow = MOGRIX_CreateSDLWindow;
     device->CreateWindowFramebuffer = MOGRIX_CreateWindowFramebuffer;
     device->UpdateWindowFramebuffer = MOGRIX_UpdateWindowFramebuffer;

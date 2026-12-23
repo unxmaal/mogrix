@@ -10,7 +10,6 @@
  */
 #include <errno.h>
 #include <math.h>
-#include <poll.h>
 #include <time.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -57,7 +56,6 @@ struct frontend {
 };
 static frontend fe[1];
 static const char *home, *appdir;
-static int host = -1;		/* the player's socket, if there is one */
 
 static bool is_game(const game *g)
 {
@@ -668,34 +666,6 @@ static void new_game(void)
 enum { IN_NONE, IN_TURN, IN_SELECT, IN_HOLD, IN_BACK };
 struct input { int what, turn; bool held; };
 
-/*
- * The next event, waiting at most `timeout` ms for one, or for ever if it is
- * -1. SDL's own wait looks again every millisecond with our driver, so we
- * sleep on the player's socket, where everything that concerns us arrives.
- */
-static bool wait_event(SDL_Event *e, int timeout)
-{
-    Uint32 end = SDL_GetTicks() + timeout;
-    for (;;) {
-        struct pollfd p = { host, POLLIN, 0 };
-        int left = -1;
-        SDL_PumpEvents();
-        switch (SDL_PeepEvents(e, 1, SDL_GETEVENT, SDL_FIRSTEVENT,
-                               SDL_LASTEVENT)) {
-          case 1: return true;
-          case -1: fail("SDL_PeepEvents");
-        }
-        if (timeout >= 0 && (left = (int)(end - SDL_GetTicks())) <= 0)
-            return false;
-        if (host < 0)	/* not on the player: SDL has to look itself */
-            return SDL_WaitEventTimeout(e, left);
-        if (poll(&p, 1, left) < 0 && errno != EINTR) {
-            perror("puzzles: poll");
-            exit(1);
-        }
-    }
-}
-
 static void hide_wait(void)
 {
     SDL_Event e;
@@ -703,8 +673,8 @@ static void hide_wait(void)
     fe->select_down = fe->hold_shown = false;
     save();
     while (fe->hidden) {
-        if (!wait_event(&e, -1))
-            continue;
+        if (!SDL_WaitEvent(&e))
+            fail("SDL_WaitEvent");
         if (e.type == SDL_QUIT)
             quit();
         if (e.type == SDL_WINDOWEVENT &&
@@ -719,8 +689,11 @@ static bool next_input(struct input *in, int timeout)
 {
     SDL_Event e, peek;
     in->what = IN_NONE;
-    if (!wait_event(&e, timeout))
+    if (!SDL_WaitEventTimeout(&e, timeout)) {
+        if (timeout < 0)	/* it cannot time out: it failed */
+            fail("SDL_WaitEvent");
         return false;
+    }
     if (e.type == SDL_QUIT)
         quit();
     if (e.type == SDL_WINDOWEVENT) {
@@ -1134,8 +1107,6 @@ int main(void)
         perror("puzzles: oom_score_adj");
     setenv("PUZZLES_SHOW_CURSOR", "y", 1);
     setenv("PATTERN_DEFAULT", "10x10", 1);	/* 15x15 has 16 px cells */
-    if (getenv("MOGRIX_HOST_FD"))
-        host = atoi(getenv("MOGRIX_HOST_FD"));
 
     if (SDL_Init(SDL_INIT_VIDEO) < 0)
         fail("SDL_Init");
