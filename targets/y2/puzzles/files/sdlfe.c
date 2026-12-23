@@ -10,6 +10,7 @@
  */
 #include <errno.h>
 #include <math.h>
+#include <poll.h>
 #include <time.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -23,6 +24,10 @@
 #define BAR_H 24
 #define HOLD_MS 600
 #define MIN_TILE 20		/* presets with smaller cells are not offered */
+#define FRAME_MS 20		/* between the pictures of an animation */
+#define CURSOR_COLOUR 0xffff00ffu	/* magenta, which no puzzle uses */
+#define LINE_WIDTH 4		/* Untangle's lines */
+#define MORE_RADIUS 4		/* added to Untangle's points */
 
 static const struct app_game { const game *g; const char *file; } games[] = {
     { &net, "net" }, { &mines, "mines" }, { &pattern, "pattern" },
@@ -48,9 +53,16 @@ struct frontend {
     Uint32 last_tick;
     bool select_down, select_turned, hold_shown;
     Uint32 select_at;
+    int grab_x, grab_y;		/* where the dragged point was picked up */
 };
 static frontend fe[1];
 static const char *home, *appdir;
+static int host = -1;		/* the player's socket, if there is one */
+
+static bool is_game(const game *g)
+{
+    return fe->game >= 0 && games[fe->game].g == g;
+}
 
 static void fail(const char *what)
 {
@@ -215,9 +227,29 @@ static void text_at(int x, int y, int type, int size, int align,
     SDL_FreeSurface(t);
 }
 
+/* The size, at most `size`, at which `s` is no wider than `room`. */
+static int fit_size(int type, int size, int room, const char *s)
+{
+    int w;
+    for (; size > 8; size--) {
+        if (TTF_SizeUTF8(font(type, size), s, &w, NULL) < 0)
+            fail("TTF_SizeUTF8");
+        if (w <= room)
+            break;
+    }
+    return size;
+}
+
 static void d_text(drawing *dr, int x, int y, int type, int size, int align,
                    int colour, const char *s)
 {
+    /* Pattern's only texts are its clues, small as it draws them. A column's
+       clue has one cell of room, a row's has all that is left of it. */
+    if (is_game(&pattern)) {
+        int tile = midend_tilesize(fe->me);
+        size = fit_size(type, tile, align & ALIGN_HCENTRE ? tile - 2 : x - 1,
+                        s);
+    }
     text_at(x + fe->ox, y + fe->oy, type, size, align, rgb(colour), s);
 }
 
@@ -228,8 +260,8 @@ static void d_rect(drawing *dr, int x, int y, int w, int h, int colour)
 
 static void d_line(drawing *dr, int x1, int y1, int x2, int y2, int colour)
 {
-    capsule(x1 + fe->ox, y1 + fe->oy, x2 + fe->ox, y2 + fe->oy, 1.0F,
-            rgb(colour));
+    capsule(x1 + fe->ox, y1 + fe->oy, x2 + fe->ox, y2 + fe->oy,
+            is_game(&untangle) ? LINE_WIDTH : 1, rgb(colour));
 }
 
 static void d_thick_line(drawing *dr, float thickness, float x1, float y1,
@@ -280,6 +312,8 @@ static void d_circle(drawing *dr, int cx, int cy, int radius, int fill,
                      int outline)
 {
     int x, y;
+    if (is_game(&untangle))
+        radius += MORE_RADIUS;
     for (y = -radius - 1; y <= radius + 1; y++)
         for (x = -radius - 1; x <= radius + 1; x++) {
             float d = sqrtf((float)(x * x + y * y));
@@ -418,11 +452,44 @@ static void replace_file(const char *name, const char *suffix, bool serialise,
     unlink(tmp);
 }
 
+struct where { bool known; int x, y, w, h; };
+
+static struct where cursor(void)
+{
+    struct where c = { false, 0, 0, 0, 0 };
+    c.known = midend_get_cursor_location(fe->me, &c.x, &c.y, &c.w, &c.h);
+    return c;
+}
+
+/* Give the game the time that has passed, if it is counting. */
+static void tick(void)
+{
+    Uint32 now = SDL_GetTicks();
+    float dt;
+    if (!fe->timer || fe->hidden)
+        return;
+    dt = (now - fe->last_tick) / 1000.0F;
+    fe->last_tick = now;
+    midend_timer(fe->me, dt);
+}
+
+/* The puzzles do not save where the cursor is, so it has a file of its own. */
 static void save(void)
 {
+    struct where c;
+    char text[32];
     if (fe->game < 0 || !fe->ready)
         return;
+    tick();
     replace_file(games[fe->game].file, ".sav", true, NULL);
+    c = cursor();
+    if (c.known) {
+        /* A point that is being dragged goes back if we stop now. */
+        snprintf(text, sizeof(text), "%d %d\n",
+                 fe->dragging ? fe->grab_x : c.x,
+                 fe->dragging ? fe->grab_y : c.y);
+        replace_file(games[fe->game].file, ".cur", false, text);
+    }
     replace_file("current", "", false, games[fe->game].file);
 }
 
@@ -461,25 +528,89 @@ static void draw_extras(void)
     unclip_all();
     if (fe->bar) {
         box(0, SCREEN_H - BAR_H, SCREEN_W, BAR_H, 0xff202040);
-        text_at(8, SCREEN_H - BAR_H / 2, FONT_VARIABLE, 17, ALIGN_VCENTRE,
-                0xffffffff, fe->status);
+        text_at(8, SCREEN_H - BAR_H / 2, FONT_VARIABLE,
+                fit_size(FONT_VARIABLE, 17, SCREEN_W - 16, fe->status),
+                ALIGN_VCENTRE, 0xffffffff, fe->status);
     }
+}
+
+/* The sides of a rectangle, `t` thick, from its outer edges. */
+static void ring_box(int left, int top, int right, int bottom, int t,
+                     uint32_t c)
+{
+    box(left, top, right - left, t, c);
+    box(left, bottom - t, right - left, t, c);
+    box(left, top, t, bottom - top, c);
+    box(right - t, top, t, bottom - top, c);
+}
+
+/* A round frame: black, the cursor's colour, black. */
+static void ring_round(int cx, int cy, int radius)
+{
+    int x, y, outer = radius + 9;
+    for (y = -outer - 1; y <= outer + 1; y++)
+        for (x = -outer - 1; x <= outer + 1; x++) {
+            float d = sqrtf((float)(x * x + y * y));
+            if (d >= radius + 2 && d < radius + 7)
+                blend(cx + x, cy + y, CURSOR_COLOUR, 1);
+            else
+                blend(cx + x, cy + y, 0xff000000u,
+                      fminf(d - radius + .5F, outer + .5F - d));
+        }
+}
+
+/*
+ * The frame round the cursor's cell: the cursor's colour between two black
+ * lines, so that it shows on any colour. It lies mostly outside the cell,
+ * and a side that would leave the board's part of the screen moves inward.
+ */
+static void draw_cursor(void)
+{
+    struct where c = cursor();
+    int x, y, w, h, thick, inset, out, left, top, right, bottom;
+    if (!c.known)
+        return;
+    x = c.x + fe->ox;
+    y = c.y + fe->oy;
+    w = c.w;
+    h = c.h;
+    if (is_game(&untangle)) {
+        /* c is the square about a point of the size the puzzle knows. */
+        ring_round(x + w / 2, y + h / 2, w / 2 + MORE_RADIUS);
+        return;
+    }
+    if (is_game(&mines)) {	/* it gives the middle of the cell */
+        x -= w / 2;
+        y -= h / 2;
+    } else if (is_game(&samegame)) {	/* and this, the gap after it too */
+        int gap = (midend_tilesize(fe->me) + 8) / 16;
+        w -= gap;
+        h -= gap;
+    }
+    thick = 5;		/* seen at arm's length on a 2.4 inch screen */
+    inset = w < 40 ? 2 : 3;
+    out = 2 + thick + 2 - inset;
+    left = max(x - out, 0);
+    top = max(y - out, 0);
+    right = min(x + w + out, SCREEN_W);
+    bottom = min(y + h + out, fe->clip.h);
+    ring_box(left, top, right, bottom, 2 + thick + 2, 0xff000000u);
+    ring_box(left + 2, top + 2, right - 2, bottom - 2, thick, CURSOR_COLOUR);
 }
 
 static void show_game(void)
 {
+    static uint32_t board[SCREEN_W * SCREEN_H];
     draw_extras();
-    if (fe->hold_shown) {
-        uint32_t keep[10][40];
-        int j;
-        for (j = 0; j < 10; j++)
-            memcpy(keep[j], fe->px + j * SCREEN_W + SCREEN_W - 40, 160);
+    memcpy(board, fe->px, sizeof(board));
+    unclip_all();
+    fe->clip.h -= fe->bar ? BAR_H : 0;
+    draw_cursor();
+    unclip_all();
+    if (fe->hold_shown)
         box(SCREEN_W - 40, 0, 40, 10, 0xffff8000);
-        present();
-        for (j = 0; j < 10; j++)
-            memcpy(fe->px + j * SCREEN_W + SCREEN_W - 40, keep[j], 160);
-    } else
-        present();
+    present();
+    memcpy(fe->px, board, sizeof(board));
     fe->dirty = false;
 }
 
@@ -508,6 +639,9 @@ static void fit(void)
             midend_tilesize(fe->me));
     fe->dragging = false;
     full_redraw();
+    /* Untangle has no cursor until a key asks for one. */
+    if (is_game(&untangle) && !cursor().known)
+        midend_process_key(fe->me, 0, 0, CURSOR_SELECT2);
 }
 
 static void message(const char *s)
@@ -534,6 +668,34 @@ static void new_game(void)
 enum { IN_NONE, IN_TURN, IN_SELECT, IN_HOLD, IN_BACK };
 struct input { int what, turn; bool held; };
 
+/*
+ * The next event, waiting at most `timeout` ms for one, or for ever if it is
+ * -1. SDL's own wait looks again every millisecond with our driver, so we
+ * sleep on the player's socket, where everything that concerns us arrives.
+ */
+static bool wait_event(SDL_Event *e, int timeout)
+{
+    Uint32 end = SDL_GetTicks() + timeout;
+    for (;;) {
+        struct pollfd p = { host, POLLIN, 0 };
+        int left = -1;
+        SDL_PumpEvents();
+        switch (SDL_PeepEvents(e, 1, SDL_GETEVENT, SDL_FIRSTEVENT,
+                               SDL_LASTEVENT)) {
+          case 1: return true;
+          case -1: fail("SDL_PeepEvents");
+        }
+        if (timeout >= 0 && (left = (int)(end - SDL_GetTicks())) <= 0)
+            return false;
+        if (host < 0)	/* not on the player: SDL has to look itself */
+            return SDL_WaitEventTimeout(e, left);
+        if (poll(&p, 1, left) < 0 && errno != EINTR) {
+            perror("puzzles: poll");
+            exit(1);
+        }
+    }
+}
+
 static void hide_wait(void)
 {
     SDL_Event e;
@@ -541,8 +703,8 @@ static void hide_wait(void)
     fe->select_down = fe->hold_shown = false;
     save();
     while (fe->hidden) {
-        if (!SDL_WaitEvent(&e))
-            fail("SDL_WaitEvent");
+        if (!wait_event(&e, -1))
+            continue;
         if (e.type == SDL_QUIT)
             quit();
         if (e.type == SDL_WINDOWEVENT &&
@@ -557,12 +719,13 @@ static bool next_input(struct input *in, int timeout)
 {
     SDL_Event e, peek;
     in->what = IN_NONE;
-    if (!SDL_WaitEventTimeout(&e, timeout))
+    if (!wait_event(&e, timeout))
         return false;
     if (e.type == SDL_QUIT)
         quit();
     if (e.type == SDL_WINDOWEVENT) {
         if (e.window.event == SDL_WINDOWEVENT_HIDDEN) {
+            tick();
             hide_wait();
             fe->dirty = true;
         } else if (e.window.event == SDL_WINDOWEVENT_EXPOSED)
@@ -631,6 +794,49 @@ static void notice(const char *text, int ms)
     fe->select_down = fe->hold_shown = false;
 }
 
+static void walk(int turn);
+
+static int press(int button)
+{
+    return midend_process_key(fe->me, 0, 0, button);
+}
+
+/* Move the cursor to where it was when the game was saved. */
+static void restore_cursor(void)
+{
+    char path[1024];
+    struct where c, before;
+    int x, y, i, n;
+    FILE *f;
+    home_path(path, sizeof(path), games[fe->game].file, ".cur");
+    f = fopen(path, "rb");
+    if (!f) {
+        if (errno != ENOENT)
+            perror(path);
+        return;
+    }
+    n = fscanf(f, "%d %d", &x, &y);
+    fclose(f);
+    if (n != 2) {
+        fprintf(stderr, "puzzles: %s: not a place\n", path);
+        return;
+    }
+    /* By the keys the player would use, as far as the largest board. */
+    for (i = 0; i < 400; i++) {
+        c = before = cursor();
+        if (!c.known || (c.x == x && c.y == y))
+            return;
+        if (is_game(&untangle))
+            press(CURSOR_SELECT2);
+        else
+            walk(1);
+        c = cursor();
+        if (c.x == before.x && c.y == before.y)
+            break;
+    }
+    fprintf(stderr, "puzzles: %s: no cursor goes to %d %d\n", path, x, y);
+}
+
 /* False if there is a saved game but it cannot be used. */
 static bool load_game(const char *path)
 {
@@ -647,6 +853,7 @@ static bool load_game(const char *path)
         fclose(f);
         if (!err) {
             fit();
+            restore_cursor();
             return true;
         }
     }
@@ -721,7 +928,7 @@ static int menu(const char *title, const char **items, int n, int at)
                     ALIGN_HCENTRE | ALIGN_VCENTRE, 0xffffd060, "\342\226\274");
         present();
         do {
-            next_input(&in, 1000);
+            next_input(&in, -1);
             if (fe->dirty) {
                 fe->dirty = false;
                 present();
@@ -819,6 +1026,9 @@ static void game_menu(void)
     save();
     for (;;) {
         pick = menu(games[fe->game].g->name, items, lenof(items), pick);
+        /* The clock is brought up to date, or what follows would be given
+           all the time in the menu at once. */
+        tick();
         switch (pick) {
           case 1: new_game(); break;
           case 2:
@@ -840,21 +1050,6 @@ static void game_menu(void)
 }
 
 /* ---- playing ---- */
-
-static int press(int button)
-{
-    return midend_process_key(fe->me, 0, 0, button);
-}
-
-struct where { bool known; int x, y; };
-
-static struct where cursor(void)
-{
-    struct where c = { false, 0, 0 };
-    int w, h;
-    c.known = midend_get_cursor_location(fe->me, &c.x, &c.y, &w, &h);
-    return c;
-}
 
 /* Press a direction; true if the cursor is somewhere else afterwards. */
 static bool step(int button)
@@ -910,6 +1105,10 @@ static void play(const struct input *in)
         }
     } else if (in->what == IN_SELECT || in->what == IN_HOLD) {
         bool had = cursor().known;
+        if (untangling && !fe->dragging) {
+            fe->grab_x = cursor().x;
+            fe->grab_y = cursor().y;
+        }
         press(in->what == IN_SELECT ? CURSOR_SELECT : CURSOR_SELECT2);
         if (untangling && in->what == IN_SELECT && had)
             fe->dragging = !fe->dragging;
@@ -935,6 +1134,8 @@ int main(void)
         perror("puzzles: oom_score_adj");
     setenv("PUZZLES_SHOW_CURSOR", "y", 1);
     setenv("PATTERN_DEFAULT", "10x10", 1);	/* 15x15 has 16 px cells */
+    if (getenv("MOGRIX_HOST_FD"))
+        host = atoi(getenv("MOGRIX_HOST_FD"));
 
     if (SDL_Init(SDL_INIT_VIDEO) < 0)
         fail("SDL_Init");
@@ -971,32 +1172,32 @@ int main(void)
     full_redraw();
 
     for (;;) {
-        int timeout = fe->timer ? 20 : 1000;
+        /* Sleep until input, unless a picture is moving or a clock runs. */
+        int timeout = -1;
+        if (fe->timer)
+            timeout = midend_is_animating(fe->me) ? FRAME_MS :
+                max(0, (int)(fe->last_tick + 1000 - SDL_GetTicks()));
         if (fe->select_down && !fe->select_turned && !fe->hold_shown) {
             int left = (int)(fe->select_at + HOLD_MS - SDL_GetTicks());
             if (left <= 0) {
                 fe->hold_shown = true;
                 fe->dirty = true;
             } else
-                timeout = min(timeout, left);
+                timeout = timeout < 0 ? left : min(timeout, left);
         }
         if (fe->dirty)
             show_game();
         if (next_input(&in, timeout)) {
+            /* The time until now first: a move may start an animation. */
+            tick();
             if (in.what == IN_BACK)
                 game_menu();
             else if (in.what != IN_NONE) {
                 play(&in);
-                draw_extras();
+                /* The frame may have moved though the board has not. */
+                fe->dirty = true;
             }
-        }
-        if (fe->timer) {
-            Uint32 now = SDL_GetTicks();
-            if (now - fe->last_tick >= 20) {
-                float dt = (now - fe->last_tick) / 1000.0F;
-                fe->last_tick = now;
-                midend_timer(fe->me, dt);
-            }
-        }
+        } else
+            tick();
     }
 }
