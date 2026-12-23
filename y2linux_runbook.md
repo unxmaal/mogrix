@@ -862,7 +862,7 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Who: sonnet
 - Needs: A4
 - Files: `targets/y2/puzzles/recipe.yaml`, `targets/y2/puzzles/transform.yaml`, `targets/y2/puzzles/files/*`, `tests/y2/test_puzzles_look.py`
-- Red: `test_the_cursor_stands_out` (in every cursor game at every size offered, a frame at least 2 px wide around the cell, with a contrast of at least 3 to 1 to what is beside it, on any colour of cell), `test_the_cursor_leaves_no_trace`, `test_untangle_lines_and_points_are_thick`, `test_the_status_line_is_never_cut_off`, `test_mines_clock_wakes_once_a_second`, `test_the_cursor_is_where_it_was_after_a_restart`.
+- Red: `test_the_cursor_stands_out` (in every cursor game at every size offered, a frame at least 2 px wide around the cell, with a contrast of at least 3 to 1 to what is beside it, on any colour of cell), `test_the_cursor_leaves_no_trace`, `test_untangle_lines_and_points_are_thick`, `test_the_status_line_is_never_cut_off`, `test_mines_clock_wakes_once_a_second` (and with no clock or animation running it does not wake by itself at all; count its wakeups in `/proc/<pid>/status`), `test_wheel_visits_and_moves_untangle_points`, `test_the_cursor_is_where_it_was_after_a_restart`.
 - Fails with: the cursor's frame is 1 px wide or low in contrast
 - Green: Draw the frame in our front end from `midend_get_cursor_location`, in two colours so that one always shows. Look at every game at every size.
 - Test: `uv run mogrix y2 build puzzles --target host && uv run pytest -q tests/y2/test_puzzles_look.py`
@@ -1132,20 +1132,27 @@ Same rules as lane R: one worker at a time.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline --no-fail-fast -p reborn-ui -p reborn -- mogrix_apps app_installer`
 
 ### D4 Whole journey without a player
-- Kind: code
+- Kind: check
 - Who: sonnet
 - Needs: D3
-- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/app_journey_tests.rs`, `targets/y2/reborn/files/app_installer_tests.rs`
-- Red: `install_launch_leave_update_remove`, using only simulated inputs and a real host bundle. `hundred_launches_leak_nothing`. If these pass at once, tell the coordinator and convert this to a `check` task.
-- Fails with: the journey stops at its first missing step
-- Green: Fix only what the tests show. In `app_installer_tests.rs` change only `no_install_wakes_the_loop`, in the red commit: it failed once in 6 runs (7 jobs ended, 6 expected), probably because it reads the count before the previous job is marked as ended. Find the cause first. Counting open files needs `"/proc/`, which `architecture_guard` refuses in `app/reborn/src`: add a rule that gives its `ALLOWED` list one more entry for the test file, with its reason, and raises the array's length. Run the whole guard test.
+- Do: Write in `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/app_journey_tests.rs`, `targets/y2/reborn/files/app_installer_tests.rs`: `install_launch_leave_update_remove`, using only simulated inputs and a real host bundle. `hundred_launches_leak_nothing`. They passed at once on 2026-12-23, as every part already had its tests, so this is a check: break each step on purpose and see the tests notice. In `app_installer_tests.rs` change only `no_install_wakes_the_loop`, in the red commit: it failed once in 6 runs (7 jobs ended, 6 expected), probably because it reads the count before the previous job is marked as ended. Find the cause first. Counting open files needs `"/proc/`, which `architecture_guard` refuses in `app/reborn/src`: add a rule that gives its `ALLOWED` list one more entry for the test file, with its reason, and raises the array's length. Run the whole guard test.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_journey`
+
+### D6 An older file is not an update
+- Kind: code
+- Who: sonnet
+- Needs: D4
+- Files: `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/ui_mogrix_apps_install_tests.rs`, `targets/y2/reborn/files/app_journey_tests.rs`
+- Red: `an_older_file_is_not_offered` (1.9 when 1.10 is installed; 1.2.3 when 1.2.4 is; 1.2 when 1.2.1 is), `an_unclear_order_is_offered` (1.0-beta and 1.0 either way round, a and b, 1.x and 1.2), `an_older_file_is_offered_once_the_app_is_removed`, `huge_numbers_do_not_overflow`; in the journey, the first file is not offered after the update.
+- Fails with: the older file is listed as "Update"
+- Green: After an update the old file is still in storage and was offered as "Update". Leave a trusted file out of the list, as one of the installed version is, when its version is clearly older: split both at `.`, `-` and `+`; at the first part that differs, both are numbers and the file's is lower, or the file's version ends there and the installed one goes on with a number. In every other case offer it: a real update must never disappear. A file that is being installed stays listed.
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn-ui mogrix_apps && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_journey`
 
 ### D5 Whole journey on the player
 - Kind: owner
 - Who: owner
-- Needs: D4, P9
-- Do: After R11 and R12 are repeated, check that the new `reborn` contains `Install This App?`, copy it to `/data/mogrix-dev` and mount it as in P5. Make two builds of the `.run`, so that updating can be tried. Then copy the `.run` into `Apps` over USB, unplug, then install, play, update and remove using only the player's controls. Film it.
+- Needs: D6, P9
+- Do: After R11 and R12 are repeated, check that the new `reborn` contains `Install This App?`, copy it to `/data/mogrix-dev` and mount it as in P5. Make two builds of the `.run` with different version numbers, the second higher, so that updating can be tried: a new build of the same version is not offered. Then copy the `.run` into `Apps` over USB, unplug, then install, play, update and remove using only the player's controls. Film it.
 - Test: `test -s docs/y2/evidence/D5.md`
 
 ## Lane F: Firmware and updates
