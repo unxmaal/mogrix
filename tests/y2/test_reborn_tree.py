@@ -239,3 +239,24 @@ def test_only_changed_files_get_a_new_date(fake):
     assert "target/built.o" in dates
     assert "target/built.o" not in git(fake.dest, "ls-files")
     assert git(fake.dest, "status", "--porcelain") == ""
+
+
+def test_a_folder_that_is_not_ours_is_refused(fake, tmp_path):
+    plain = tmp_path / "plain"
+    write(plain, {"notes.txt": "keep\n"})
+    theirs = tmp_path / "theirs"
+    write(theirs, {"notes.txt": "keep\n"})
+    git(theirs, "init", "-q")
+    git(theirs, "add", "-A")
+    git(theirs, "commit", "-q", "-m", "somebody's work")
+    for folder in (plain, theirs):
+        before = read(folder)
+        result = fake.run(folder)
+        assert result.exit_code == 1, folder
+        assert str(folder) in result.output
+        assert read(folder) == before
+    assert not (plain / ".git").exists()
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    fake.ok(empty)
