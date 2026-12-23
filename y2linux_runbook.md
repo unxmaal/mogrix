@@ -797,6 +797,24 @@ One worker at a time. All tests run the game in the pretend player. Pictures go 
 - Do: Build all recipes with `--target arm`, then bundle with the test key. Install the `.run` into a temporary root with the ARM `mogrix-app` under `qemu-arm-static -L /mnt/build/y2/rootfs`. Start the installed ARM game in the pretend player under the same qemu and save one picture. Record sizes and hashes in `docs/y2/evidence/L9.md`.
 - Test: `MOGRIX_Y2_KEY=/mnt/build/y2/test-key.pem uv run mogrix y2 bundle lbreakouthd --target arm`
 
+## Lane A: More apps
+
+Existing apps only, usable with the wheel, Select and Back. Nothing here holds up lanes R to W.
+
+### A1 Survey apps to port
+- Kind: check
+- Who: sonnet
+- Needs: L9
+- Do: Read only; download sources to `/mnt/build/y2/dl/survey`. Look at the Rockbox plugins, the iPodLinux archive (podzilla2 modules and the SVN mirror), and these: Simon Tatham's Puzzles, CoolReader, MilkyTracker, Kiwix, a podcast client, a Home Assistant remote, an alarm clock. For each, write in `docs/y2/evidence/A1.md`: where the source is and its licence, last change, language and libraries, whether it draws through SDL2 or what would have to be replaced, which buttons it needs and how they map to wheel, Select and Back, whether it needs text entry, network, sound or to run while the screen is off, and what it tests of the platform. Say what was read and what was only claimed by others. For Rockbox, say whether it builds as an ordinary SDL program and list the functions its plugins call. For the alarm clock, say what Reborn and Y2Linux would have to offer, with file and line. End with a shortlist of at most five and the reasons.
+- Test: `test -s docs/y2/evidence/A1.md`
+
+### A2 One Rockbox game as a trial
+- Kind: check
+- Who: coordinator
+- Needs: A1
+- Do: In a scratch folder, get one Rockbox game that A1 recommends to run in the pretend player with our SDL2, at 480x360, with wheel, Select and Back. Stop after one working day. Write in `docs/y2/evidence/A2.md`: what had to be changed, how much of it the next Rockbox game would share, a picture, and a yes or no on Rockbox as a source of apps. The trial's code is not merged; a yes becomes new `code` tasks.
+- Test: `test -s docs/y2/evidence/A2.md`
+
 ## Lane R: Reborn
 
 One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic goes in new files under `targets/y2/reborn/files/`. Keep each edit to an upstream file under about ten lines, with `expected_count: 1`. Always run Reborn's Cargo commands from inside its folder, or Cargo misses the vendored crates. `files/<name>.rs` is added as module `<name>` in the `src/` folder of the crate it belongs to: names starting `core_` go to `crates/reborn-core`, `ui_` to `crates/reborn-ui`, and `app_` to `app/reborn`. Every task must also leave `cargo +1.99.0 check --workspace --all-targets` passing. Reborn's own style rules apply: run `cargo fmt` and `clippy` on the transformed tree.
