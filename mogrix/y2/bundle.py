@@ -82,7 +82,8 @@ class _Entry:
 def make_run(staged_dir, manifest, key, out) -> RunFile:
     """Write the app in `staged_dir` to `out`, signed with `key`.
 
-    `manifest` has id, name, version, arch and exec. `key` is the path of a
+    `manifest` has id, name, version, arch and exec, and may have `sound`,
+    which must be True. `key` is the path of a
     private Ed25519 key, or None for the path in MOGRIX_Y2_KEY. `out` appears
     whole or not at all: after an error, what was there before is left as it
     was.
@@ -100,9 +101,9 @@ def make_run(staged_dir, manifest, key, out) -> RunFile:
         raise BundleError(f"cannot write {str(out)!r}: {error}") from error
 
 
-def _check_fields(manifest) -> dict[str, str]:
+def _check_fields(manifest) -> dict:
     for field in manifest:
-        if field not in _FIELDS:
+        if field not in (*_FIELDS, "sound"):
             raise BundleError(f"manifest has an unknown field {field!r}")
     for field in _FIELDS:
         if field not in manifest:
@@ -131,6 +132,13 @@ def _check_fields(manifest) -> dict[str, str]:
     if any(part in ("", ".", "..") for part in fields["exec"].split("/")):
         bad("exec", "must be a plain relative path")
 
+    if "sound" in manifest:
+        if manifest["sound"] is not True:
+            raise BundleError(
+                f"manifest 'sound' must be true or left out: {manifest['sound']!r}"
+            )
+        fields["sound"] = True
+
     # With the longest values that make_run itself could add.
     longest = _manifest_bytes(fields, 10**10, "0" * 64)
     if len(longest) > _MANIFEST_LEN:
@@ -138,7 +146,7 @@ def _check_fields(manifest) -> dict[str, str]:
     return fields
 
 
-def _manifest_bytes(fields: dict[str, str], size: int, sha256: str) -> bytes:
+def _manifest_bytes(fields: dict, size: int, sha256: str) -> bytes:
     return json.dumps(
         {
             "schema": 1,
@@ -149,6 +157,7 @@ def _manifest_bytes(fields: dict[str, str], size: int, sha256: str) -> bytes:
             "abi": 1,
             "arch": fields["arch"],
             "exec": fields["exec"],
+            **({"sound": True} if "sound" in fields else {}),
             "payload_size": size,
             "payload_sha256": sha256,
         },
@@ -423,6 +432,7 @@ def bundle_app(name: str, target: str = "host", say=print) -> RunFile:
                     "version": one.version,
                     "arch": arch,
                     "exec": one.app.exec,
+                    **({"sound": True} if one.app.sound else {}),
                 },
                 None,
                 unnamed,
