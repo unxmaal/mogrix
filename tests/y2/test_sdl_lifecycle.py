@@ -166,7 +166,7 @@ def test_hiding_lets_go_of_held_buttons(player, mode, button, down, up):
     # And the next press is a press.
     host.send(KEY, button, 1)
     host.send(KEY, button, 0)
-    sign(host, "nothing")
+    sign(host, "pumps")  # a quick Select in play takes more than one
     got = events()[3:]
     assert len(got) == 2
     assert got[0].startswith(down) and got[1].startswith(up)
