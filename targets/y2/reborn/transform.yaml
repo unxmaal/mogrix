@@ -13,6 +13,11 @@ add_files:
     to: crates/reborn-core/src/core_mogrix_apps.rs
   - from: files/core_mogrix_apps_tests.rs
     to: crates/reborn-core/src/core_mogrix_apps_tests.rs
+  # Apps on Home (task R4).
+  - from: files/ui_mogrix_apps.rs
+    to: crates/reborn-ui/src/ui_mogrix_apps.rs
+  - from: files/ui_mogrix_apps_tests.rs
+    to: crates/reborn-ui/src/ui_mogrix_apps_tests.rs
 
 text_replacements:
   # The guard keeps device paths and starting programs inside reborn-platform.
@@ -122,4 +127,28 @@ text_replacements:
                   Effect::Radio(request) => self.radio(request)?,
                   // Apps are not run yet (mogrix).
                   Effect::Apps(_) => {}
+    expected_count: 1
+
+  # Apps on Home (task R4): the module, what Ui knows of apps, and the row.
+  - file: crates/reborn-ui/src/lib.rs
+    match: |
+      mod ui_state;
+    replace: |
+      mod ui_mogrix_apps;
+      mod ui_state;
+    expected_count: 1
+  - file: crates/reborn-ui/src/lib.rs
+    match: |
+      pub use reborn_core::Effect;
+    replace: |
+      pub use reborn_core::Effect;
+      pub use ui_mogrix_apps::{AppRow, AppsView};
+    expected_count: 1
+  - file: crates/reborn-ui/src/lib.rs
+    match: |2
+          pub playlists: playlists_ui::PlaylistsView,
+    replace: |2
+          pub playlists: playlists_ui::PlaylistsView,
+          /// The installed apps and the running one (mogrix).
+          pub apps: AppsView,
     expected_count: 1
