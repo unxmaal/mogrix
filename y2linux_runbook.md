@@ -136,7 +136,7 @@ Work past a gate waits for the owner.
 
 | Gate | Opens when | Blocks |
 |---|---|---|
-| **G1** Playable | Owner has played it in a browser and accepts readability and feel (L8) | L9 onward, R lane |
+| **G1** Playable | Owner has played it in a browser and accepts readability and feel (L8) | Lane P. On 2026-12-23 the owner let L9, lane R and A1 start before it |
 | **G2** Player | Owner names one player and agrees to it being erased (P1) | Rest of lane P |
 | **G3** Firmware | Owner says yes to publishing our own Y2Linux images (F1) | Rest of lane F |
 | **G4** Publish | Owner approves the exact files and text (W3) | W4 |
@@ -815,7 +815,7 @@ One worker at a time. All tests run the game in the pretend player. Pictures go 
 ### L9 ARM bundle
 - Kind: check
 - Who: sonnet
-- Needs: L8, B6, H13
+- Needs: B6, H13
 - Do: Build all recipes with `--target arm`, then bundle with the test key. Install the `.run` into a temporary root with the ARM `mogrix-app` under `qemu-arm-static -L /mnt/build/y2/rootfs`. Start the installed ARM game in the pretend player under the same qemu and save one picture. Record sizes and hashes in `docs/y2/evidence/L9.md`.
 - Test: `MOGRIX_Y2_KEY=/mnt/build/y2/test-key.pem uv run mogrix y2 bundle lbreakouthd --target arm`
 
@@ -826,14 +826,14 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 ### A1 Survey apps to port
 - Kind: check
 - Who: sonnet
-- Needs: L9
+- Needs: L6
 - Do: Read only; download sources to `/mnt/build/y2/dl/survey`. Look at the Rockbox plugins, the iPodLinux archive (podzilla2 modules and the SVN mirror), and these: Simon Tatham's Puzzles, CoolReader, MilkyTracker, Kiwix, a podcast client, a Home Assistant remote, an alarm clock. For each, write in `docs/y2/evidence/A1.md`: where the source is and its licence, last change, language and libraries, whether it draws through SDL2 or what would have to be replaced, which buttons it needs and how they map to wheel, Select and Back, whether it needs text entry, network, sound or to run while the screen is off, and what it tests of the platform. Say what was read and what was only claimed by others. For Rockbox, say whether it builds as an ordinary SDL program and list the functions its plugins call. For the alarm clock, say what Reborn and Y2Linux would have to offer, with file and line. End with a shortlist of at most five and the reasons.
 - Test: `test -s docs/y2/evidence/A1.md`
 
 ### A2 One Rockbox game as a trial
 - Kind: check
 - Who: coordinator
-- Needs: A1
+- Needs: A1, L9
 - Do: In a scratch folder, get one Rockbox game that A1 recommends to run in the pretend player with our SDL2, at 480x360, with wheel, Select and Back. Stop after one working day. Write in `docs/y2/evidence/A2.md`: what had to be changed, how much of it the next Rockbox game would share, a picture, and a yes or no on Rockbox as a source of apps. The trial's code is not merged; a yes becomes new `code` tasks.
 - Test: `test -s docs/y2/evidence/A2.md`
 
@@ -844,7 +844,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 ### R1 Make the transformed tree
 - Kind: code
 - Who: sonnet
-- Needs: E7, O4, L8
+- Needs: E7, O4
 - Files: `targets/y2/reborn/pin.yaml`, `mogrix/y2/reborn.py`, `mogrix/y2/cmd_reborn.py`, `targets/y2/reborn/transform.yaml`, `tests/y2/test_reborn_tree.py`
 - Red: With a tiny fake upstream repository: `test_exports_the_pinned_commit_only`, `test_wrong_commit_is_refused`, `test_result_is_a_clean_git_repository` (Y2Linux refuses dirty trees), `test_two_runs_have_the_same_tree_hash`, `test_failed_rule_leaves_no_tree`, `test_report_and_diff_are_saved`, `test_only_changed_files_get_a_new_date`.
 - Fails with: `NotImplementedError` from the tree stub
@@ -982,15 +982,15 @@ One person and one agent, one step at a time. The player is `root@10.42.0.1` ove
 ### P1 Choose the player (gate G2)
 - Kind: owner
 - Who: owner
-- Needs: L9, R12
-- Do: Name one player. Agree in writing that Y2Linux will erase its Android and data partitions. Keep the stock v3.2.0 FM firmware folder; Y2Linux's `docs/BUILDING.md` section 3 lists the hashes to check. Never write another player's calibration data.
+- Needs: L8, L9, R12
+- Do: Name one player. Agree in writing that Y2Linux will erase its Android and data partitions. Keep the stock v3.2.0 FM firmware folder; Y2Linux's `docs/BUILDING.md` section 3 lists the hashes to check. Never write another player's calibration data. The owner agreed on 2026-12-23 to their Y2 being erased.
 - Test: `test -s docs/y2/evidence/P1.md`
 
 ### P2 Install stock Y2Linux with SSH
 - Kind: owner
 - Who: owner
 - Needs: P1
-- Do: Make a first-install package with the owner's public key (`docs/BUILDING.md` section 6) and flash it following `docs/INSTALL.md`. Play one song. Record the version shown under Settings.
+- Do: If the player already runs one of the images made for the power comparison (`/mnt/build/y2/power-images`), put image A back with its `MT6582_preserve_data_scatter.txt` instead: it is unmodified Reborn with the owner's key. Otherwise: Make a first-install package with the owner's public key (`docs/BUILDING.md` section 6) and flash it following `docs/INSTALL.md`. Play one song. Record the version shown under Settings.
 - Test: `ssh root@10.42.0.1 cat /etc/y2linux/versions.json`
 
 ### P3 Measure stock Reborn
