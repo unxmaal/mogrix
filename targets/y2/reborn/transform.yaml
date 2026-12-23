@@ -1,4 +1,61 @@
 # Our changes to Reborn, applied to the commit in pin.yaml by `mogrix y2 reborn`.
 # New files go in files/ (add_files). Keep each edit to an upstream file under
-# about ten lines, with expected_count: 1. No rules yet.
+# about ten lines, with expected_count: 1.
 project: reborn
+
+add_files:
+  # The host that runs apps (task R2).
+  - from: ../apphost
+    to: crates/mogrix-apphost
+    exclude: [Cargo.lock, target]
+
+text_replacements:
+  # The guard keeps device paths and starting programs inside reborn-platform.
+  # The host is the one other place that does both, so this test alone skips it.
+  - file: app/reborn/tests/architecture_guard.rs
+    match: |2
+              if name.starts_with("crates/reborn-platform/") || name.starts_with("app/reborn/tests/") {
+    replace: |2
+              // mogrix-apphost starts the apps and sets up their process (/proc, /dev).
+              if name.starts_with("crates/mogrix-apphost/") {
+                  continue;
+              }
+              if name.starts_with("crates/reborn-platform/") || name.starts_with("app/reborn/tests/") {
+    expected_count: 1
+  - file: app/reborn/Cargo.toml
+    match: |
+      reborn-control = { path = "../../crates/reborn-control" }
+    replace: |
+      reborn-control = { path = "../../crates/reborn-control" }
+      mogrix-apphost = { path = "../../crates/mogrix-apphost" }
+    expected_count: 1
+  - file: Cargo.lock
+    match: |-
+      name = "pkg-config"
+      version
+    replace: |-
+      name = "mogrix-apphost"
+      version = "0.1.0"
+      dependencies = [
+       "flate2",
+       "libc",
+       "serde",
+       "serde_json",
+       "tar",
+      ]
+
+      [[package]]
+      name = "pkg-config"
+      version
+    expected_count: 1
+  - file: Cargo.lock
+    match: |
+      name = "reborn"
+      version = "1.0.0-beta.9.3.71"
+      dependencies = [
+    replace: |
+      name = "reborn"
+      version = "1.0.0-beta.9.3.71"
+      dependencies = [
+       "mogrix-apphost",
+    expected_count: 1
