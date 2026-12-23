@@ -300,6 +300,17 @@ def test_a_quick_select_is_seen_down_once(program):
     assert states(output) == [state(0, buttons=LEFT), state(0)] * 3
 
 
+def test_a_release_after_the_wheel_is_not_late(program):
+    sim = program()
+    sign(sim, "relative on")
+    select(sim, True)
+    sim.wheel(1)
+    sim.key(SELECT, False)
+    sign(sim, "state")
+    output, _ = end(sim)
+    assert states(output) == [state(16)]
+
+
 def test_a_lost_host_is_told_after_a_quick_select(program):
     sim = program()
     sign(sim, "relative on")
