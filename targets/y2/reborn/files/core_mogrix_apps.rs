@@ -1,0 +1,28 @@
+//! What the Apps screens ask the application to do (mogrix).
+use std::path::PathBuf;
+
+/// A request to the host that runs apps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppsRequest {
+    /// Read the installed apps again.
+    Refresh,
+    /// Start the app with this id.
+    Launch(String),
+    /// Close the running app.
+    Close,
+    /// Install this `.run` file.
+    Install(PathBuf),
+    /// Remove this app; `state` also removes what it saved.
+    Remove { id: String, state: bool },
+}
+
+impl AppsRequest {
+    /// Whether this changes which apps are installed.
+    pub fn changes_apps(&self) -> bool {
+        todo!()
+    }
+}
+
+#[cfg(test)]
+#[path = "core_mogrix_apps_tests.rs"]
+mod tests;
