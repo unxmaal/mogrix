@@ -46,6 +46,8 @@ def make_tree(source: Path, dest: Path, rules: Path, out: Path, say=print) -> st
     )
     if dest.is_relative_to(source) or source.is_relative_to(dest):
         raise RebornError(f"{dest} and the upstream clone {source} overlap")
+    if not _ours(dest):
+        raise RebornError(f"{dest} holds files that this command did not make")
     commit = _pinned(source, rules / "pin.yaml")
     transform = rules / "transform.yaml"
     if not transform.is_file():
@@ -80,6 +82,18 @@ def make_tree(source: Path, dest: Path, rules: Path, out: Path, say=print) -> st
     say(f"{dest}: tree {report['tree']}")
     say(f"report: {report_path}\ndiff:   {diff_path}")
     return report["tree"]
+
+
+def _ours(dest: Path) -> bool:
+    """Whether everything in `dest` may be replaced: it is new, empty or our work."""
+    if not dest.exists() or not any(dest.iterdir()):
+        return True
+    if not (dest / ".git").exists():
+        return False
+    try:
+        return _line(dest, "log", "-1", "--format=%ae") == _EMAIL
+    except RebornError:  # no commit yet
+        return False
 
 
 def _write_report(path: Path, report: dict) -> None:
