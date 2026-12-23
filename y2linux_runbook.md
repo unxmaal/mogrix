@@ -279,7 +279,7 @@ Every task has the same fields so that `tdd_check.py` can read them. `Who` is ha
 - Who: sonnet
 - Needs: O1, O2
 - Do: In `$W/src/Y2Reborn` run the test command. Save the pass count and any failures to `docs/y2/evidence/O4.md`. If FFmpeg code does not compile, Ubuntu's FFmpeg 6 is probably too old: build FFmpeg 9.0.2 from Y2Linux's pinned source into `$W/prefix/hostlibs`, set `PKG_CONFIG_PATH`, and record the exact commands.
-- Test: `cd /mnt/build/y2/src/Y2Reborn && cargo test --workspace --locked --offline`
+- Test: `cd /mnt/build/y2/src/Y2Reborn && PKG_CONFIG_PATH=/mnt/build/y2/prefix/hostlibs/lib/pkgconfig LD_LIBRARY_PATH=/mnt/build/y2/prefix/hostlibs/lib CARGO_TARGET_DIR=/mnt/build/y2/out/reborn-host9 cargo test --workspace --locked --offline`
 
 ### O5 Build unmodified Y2Linux
 - Kind: check
@@ -294,7 +294,7 @@ Every task has the same fields so that `tdd_check.py` can read them. `Who` is ha
 - Needs: O2, J2
 - Files: `tools/y2/refresh_locks.py`, `tests/y2/test_refresh_locks.py`
 - Red: `test_a_package_that_is_gone_gets_the_current_one`, `test_a_package_that_is_still_there_is_kept_though_a_newer_one_exists`, `test_a_file_that_is_there_with_another_hash_is_refused`, `test_a_package_that_alpine_dropped_is_named`, `test_the_tree_is_committed_and_clean`, `test_a_dirty_tree_is_refused`.
-- Fails with: `ModuleNotFoundError: No module named 'tools.y2.refresh_locks'`
+- Fails with: `NotImplementedError` from the stubs
 - Green: Y2Linux pins Alpine packages as build tools, and Alpine deletes a package when a newer one replaces it, so a fresh clone stops building within weeks. Change only the pins that are gone, and commit, because Y2Linux refuses a dirty tree. Nothing of these packages is in the image.
 - Test: `uv run pytest -q tests/y2/test_refresh_locks.py`
 
@@ -839,7 +839,7 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 
 ## Lane R: Reborn
 
-One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic goes in new files under `targets/y2/reborn/files/`. Keep each edit to an upstream file under about ten lines, with `expected_count: 1`. Always run Reborn's Cargo commands from inside its folder, or Cargo misses the vendored crates. `files/<name>.rs` is added as module `<name>` in the `src/` folder of the crate it belongs to: names starting `core_` go to `crates/reborn-core`, `ui_` to `crates/reborn-ui`, and `app_` to `app/reborn`. Every task must also leave `cargo +1.99.0 check --workspace --all-targets` passing. Reborn's own style rules apply: run `cargo fmt` and `clippy` on the transformed tree.
+One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic goes in new files under `targets/y2/reborn/files/`. Keep each edit to an upstream file under about ten lines, with `expected_count: 1`. Before any Cargo command here run `export PKG_CONFIG_PATH=/mnt/build/y2/prefix/hostlibs/lib/pkgconfig LD_LIBRARY_PATH=/mnt/build/y2/prefix/hostlibs/lib`: with Ubuntu's FFmpeg 6, 48 of Reborn's sound and film tests fail (O4). Always run Reborn's Cargo commands from inside its folder, or Cargo misses the vendored crates. `files/<name>.rs` is added as module `<name>` in the `src/` folder of the crate it belongs to: names starting `core_` go to `crates/reborn-core`, `ui_` to `crates/reborn-ui`, and `app_` to `app/reborn`. Every task must also leave `cargo +1.99.0 check --workspace --all-targets` passing. Reborn's own style rules apply: run `cargo fmt` and `clippy` on the transformed tree.
 
 ### R1 Make the transformed tree
 - Kind: code
