@@ -15,6 +15,7 @@ import pytest
 
 from mogrix.y2.hostsim import HostSim
 from mogrix.y2.recipe import prefix_dir
+from tests.y2.sdlrun import Player
 
 SDLAPP_SOURCE = Path(__file__).with_name("sdlapp.c")
 
@@ -75,6 +76,21 @@ def start(sdlapp, sdl_env, tmp_path):
 
 
 # Without HostSim, for a test that is the player itself.
+
+
+@pytest.fixture
+def player(sdlapp, sdl_env, tmp_path):
+    """Start the test program in a mode, with the test as the player."""
+    running = []
+
+    def player(mode):
+        made = Player([sdlapp, mode], tmp_path / "player", sdl_env)
+        running.append(made)
+        return made
+
+    yield player
+    for made in running:
+        made.kill()
 
 
 @pytest.fixture
