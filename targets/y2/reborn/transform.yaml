@@ -43,6 +43,9 @@ add_files:
   # Buttons for the running app (task R13).
   - from: files/app_buttons_tests.rs
     to: app/reborn/src/app_buttons_tests.rs
+  # Sleep and shutdown for the running app (task R14).
+  - from: files/app_life_tests.rs
+    to: app/reborn/src/app_life_tests.rs
 
 text_replacements:
   # The guard keeps device paths and starting programs inside reborn-platform.
@@ -591,4 +594,37 @@ text_replacements:
     replace: |2
                   self.action_router.reset();
                   rt.apps.input_reset(Instant::now());
+    expected_count: 1
+
+  # Sleep and shutdown for the running app (task R14).
+  - file: app/reborn/src/runtime/idle.rs
+    match: |2
+                  && self.boot_fade == 0
+    replace: |2
+                  && self.boot_fade == 0
+                  && !self.apps.app_open()
+    expected_count: 1
+  - file: app/reborn/src/runtime/sleep.rs
+    match: |2
+              self.sleep_prepared = true;
+    replace: |2
+              self.apps.hide(Instant::now());
+              self.sleep_prepared = true;
+    expected_count: 1
+  - file: app/reborn/src/main_loop.rs
+    match: |2
+          let mut farewell = shutdown_intent.and_then(|intent| {
+    replace: |2
+          let closing = rt.apps.shut_down(shutdown_intent.is_some(), Instant::now());
+          let mut farewell = shutdown_intent.and_then(|intent| {
+    expected_count: 1
+  # After all that Reborn saves and shows, which most often leaves nothing to wait for.
+  - file: app/reborn/src/main_loop.rs
+    match: |2
+          if let Some(intent) = shutdown_intent {
+              if let Err(error) = power::acknowledge_shutdown(&intent.id, shutdown_ready) {
+    replace: |2
+          closing.wait(log);
+          if let Some(intent) = shutdown_intent {
+              if let Err(error) = power::acknowledge_shutdown(&intent.id, shutdown_ready) {
     expected_count: 1

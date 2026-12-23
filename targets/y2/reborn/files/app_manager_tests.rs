@@ -52,7 +52,7 @@ impl Drop for Folder {
     }
 }
 
-fn testapp() -> PathBuf {
+pub(super) fn testapp() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     let path = exe.ancestors().nth(2).unwrap().join("mogrix-testapp");
     assert!(path.is_file(), "not built: {}", path.display());
@@ -113,14 +113,14 @@ impl Player {
     }
 
     /// The test app in this mode, installed as Clock and started.
-    fn running(mode: &str) -> Player {
+    pub(super) fn running(mode: &str) -> Player {
         let mut player = Player::new();
         player.install("clock", "Clock", mode);
         assert_eq!(player.launch("clock"), Change::Started("Clock".into()));
         player
     }
 
-    fn launch(&mut self, id: &str) -> Change {
+    pub(super) fn launch(&mut self, id: &str) -> Change {
         let change = {
             let _starting = starting();
             self.apps.launch(id, self.start)
@@ -130,7 +130,7 @@ impl Player {
     }
 
     /// One pass of the main loop, `after` the start.
-    fn tick(&mut self, screen_off: bool, after: Duration) -> Vec<Change> {
+    pub(super) fn tick(&mut self, screen_off: bool, after: Duration) -> Vec<Change> {
         let now = self.start + after;
         let changes = self.apps.tick(self.model.screen, screen_off, now);
         for change in &changes {
@@ -161,7 +161,7 @@ impl Player {
     }
 
     /// Ticks until the app is over and returns what was said about it.
-    fn end(&mut self, after: Duration) -> Option<String> {
+    pub(super) fn end(&mut self, after: Duration) -> Option<String> {
         let mut said = None;
         self.until("the end", false, after, |_, changes| {
             changes.iter().any(|change| match change {
@@ -175,7 +175,7 @@ impl Player {
         said.unwrap()
     }
 
-    fn first_frame(&mut self) {
+    pub(super) fn first_frame(&mut self) {
         self.until("a frame", false, Duration::ZERO, |_, changes| {
             changes.contains(&Change::Frame)
         });
@@ -187,7 +187,7 @@ impl Player {
         fs::read_to_string(path).unwrap_or_default()
     }
 
-    fn until_told(&mut self, line: &str, screen_off: bool, after: Duration) {
+    pub(super) fn until_told(&mut self, line: &str, screen_off: bool, after: Duration) {
         self.until(line, screen_off, after, |player, _| {
             player.state("messages").lines().any(|l| l == line)
         });
