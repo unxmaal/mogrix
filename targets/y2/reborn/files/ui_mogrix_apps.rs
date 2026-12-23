@@ -17,6 +17,8 @@ pub struct AppsView {
     pub running: Option<String>,
     /// The running app has sent a picture.
     pub has_frame: bool,
+    /// Home or Apps was just entered: the list should be read again.
+    pub refresh_wanted: bool,
 }
 
 /// Home's rows with Apps just before Settings, the last row, once anything is installed.
@@ -53,3 +55,7 @@ impl Ui {
 #[cfg(test)]
 #[path = "ui_mogrix_apps_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ui_mogrix_apps_list_tests.rs"]
+mod list_tests;

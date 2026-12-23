@@ -18,6 +18,9 @@ add_files:
     to: crates/reborn-ui/src/ui_mogrix_apps.rs
   - from: files/ui_mogrix_apps_tests.rs
     to: crates/reborn-ui/src/ui_mogrix_apps_tests.rs
+  # The Apps screen (task R5).
+  - from: files/ui_mogrix_apps_list_tests.rs
+    to: crates/reborn-ui/src/ui_mogrix_apps_list_tests.rs
 
 text_replacements:
   # The guard keeps device paths and starting programs inside reborn-platform.
@@ -197,4 +200,26 @@ text_replacements:
                   Self::keep_home_focus(m, tracks, &effect);
     replace: |2
                   Self::keep_home_focus(m, tracks, &effect, !self.apps.list.is_empty());
+    expected_count: 1
+
+  # The Apps screen (task R5): its tests borrow upstream's small test skin.
+  - file: crates/reborn-ui/src/skin/mod.rs
+    match: |
+      #[cfg(test)]
+      mod tests;
+    replace: |
+      #[cfg(test)]
+      pub(crate) mod tests;
+    expected_count: 1
+  - file: crates/reborn-ui/src/skin/tests.rs
+    match: |
+      const LIST: &str = r##"{"list": [
+    replace: |
+      pub(crate) const LIST: &str = r##"{"list": [
+    expected_count: 1
+  - file: crates/reborn-ui/src/skin/tests.rs
+    match: |
+      fn compile_test(screens: &str) -> Result<Skin, String> {
+    replace: |
+      pub(crate) fn compile_test(screens: &str) -> Result<Skin, String> {
     expected_count: 1
