@@ -28,15 +28,15 @@ const MINUTE: Duration = Duration::from_secs(60);
 /// forked in between would hold the program open, and it could not be run.
 static STARTING: Mutex<()> = Mutex::new(());
 
-fn starting() -> MutexGuard<'static, ()> {
+pub(super) fn starting() -> MutexGuard<'static, ()> {
     STARTING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A folder for one test, removed when dropped.
-struct Folder(PathBuf);
+pub(super) struct Folder(pub(super) PathBuf);
 
 impl Folder {
-    fn new() -> Folder {
+    pub(super) fn new() -> Folder {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("reborn-apps-{}-{n}", std::process::id());
@@ -60,17 +60,17 @@ fn testapp() -> PathBuf {
 }
 
 /// The player with the Apps screen open.
-struct Player {
+pub(super) struct Player {
     // First, so that the app is killed before its folder is removed.
-    apps: AppManager,
-    ui: Ui,
-    model: AppModel,
-    start: Instant,
-    folder: Folder,
+    pub(super) apps: AppManager,
+    pub(super) ui: Ui,
+    pub(super) model: AppModel,
+    pub(super) start: Instant,
+    pub(super) folder: Folder,
 }
 
 impl Player {
-    fn new() -> Player {
+    pub(super) fn new() -> Player {
         let folder = Folder::new();
         let model = AppModel {
             screen: Screen::Apps,
@@ -86,7 +86,7 @@ impl Player {
     }
 
     /// Installs an app whose program is this shell script.
-    fn install_script(&self, id: &str, name: &str, body: &str) {
+    pub(super) fn install_script(&self, id: &str, name: &str, body: &str) {
         let app = self.folder.0.join(id);
         let release = app.join("1.0-00000000");
         fs::create_dir_all(release.join("bin")).unwrap();
@@ -107,7 +107,7 @@ impl Player {
     }
 
     /// Installs the test app, to run in this mode.
-    fn install(&self, id: &str, name: &str, mode: &str) {
+    pub(super) fn install(&self, id: &str, name: &str, mode: &str) {
         let body = format!("exec '{}' {mode}", testapp().display());
         self.install_script(id, name, &body);
     }
@@ -182,7 +182,7 @@ impl Player {
     }
 
     /// What the app has written to this file of its state folder.
-    fn state(&self, name: &str) -> String {
+    pub(super) fn state(&self, name: &str) -> String {
         let path = self.folder.0.join("state/clock").join(name);
         fs::read_to_string(path).unwrap_or_default()
     }

@@ -37,6 +37,9 @@ add_files:
     to: app/reborn/src/app_manager.rs
   - from: files/app_manager_tests.rs
     to: app/reborn/src/app_manager_tests.rs
+  # The running app in the main loop (task R10).
+  - from: files/app_loop_tests.rs
+    to: app/reborn/src/app_loop_tests.rs
 
 text_replacements:
   # The guard keeps device paths and starting programs inside reborn-platform.

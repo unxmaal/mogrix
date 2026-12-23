@@ -141,6 +141,13 @@ impl AppsView {
 }
 
 impl Ui {
+    /// The installed apps as just read. True if anything changed. On Home the same row stays in
+    /// focus when Apps comes or goes above it.
+    pub fn set_apps(&mut self, m: &mut AppModel, list: Vec<AppRow>) -> bool {
+        let _ = (m, list);
+        false
+    }
+
     /// An app takes the screen.
     pub fn show_app(&mut self, m: &mut AppModel, name: &str) {
         self.apps.running = Some(name.to_owned());
