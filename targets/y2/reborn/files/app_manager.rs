@@ -17,6 +17,8 @@ use std::{
     os::fd::BorrowedFd,
     os::unix::fs::{chown, PermissionsExt},
     path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -25,6 +27,15 @@ const PROCESS_LIMIT: u32 = 32;
 /// The shortest time between two pictures of an app, as between two of Reborn's
 /// own frames. Nothing else slows an app down.
 const FRAME_GAP: Duration = Duration::from_millis(34);
+/// How long Reborn's end waits for an app when the player goes off or restarts.
+const POWER_OFF_LIMIT: Duration = Duration::from_secs(2);
+/// The same when only Reborn is stopped: its supervisor kills it about 2 seconds
+/// after asking.
+const STOP_LIMIT: Duration = Duration::from_millis(500);
+/// How much longer that wait may be, for an app just killed to be gone.
+const REAP_LIMIT: Duration = Duration::from_millis(100);
+/// How often a closing app is looked at while Reborn ends.
+const CLOSING_POLL: Duration = Duration::from_millis(5);
 /// The size of an app's picture.
 const PICTURE: (u32, u32) = (480, 360);
 
@@ -199,30 +210,56 @@ impl AppManager {
     /// Tells the app what is on the screen. It is `hidden` while the screen is
     /// off or a dialog is open, and closed once another screen has its place.
     fn show(&mut self, screen: Screen, hidden: bool, now: Instant) {
-        if hidden {
-            // On every pass, and before the app hears that it is hidden.
-            let released = self.input.blocked();
-            self.act(released, now);
-        }
         if let Some(running) = self.running.as_mut() {
             if screen != Screen::AppRunning {
                 running.close(now);
             }
-            running.session.set_visible(!hidden, now);
+        }
+        if hidden {
+            self.hide(now);
+        } else if let Some(running) = self.running.as_mut() {
+            running.session.set_visible(true, now);
         }
     }
 
     /// Whether there is an app, which there is until its end has been reported.
     pub(crate) fn app_open(&self) -> bool {
-        false
+        self.running.is_some()
     }
 
     /// Tells the app that it is hidden, without waiting for the next pass.
-    pub(crate) fn hide(&mut self, _now: Instant) {}
+    pub(crate) fn hide(&mut self, now: Instant) {
+        // The app hears first that Select is up.
+        let released = self.input.blocked();
+        self.act(released, now);
+        if let Some(running) = self.running.as_mut() {
+            running.session.set_visible(false, now);
+        }
+    }
 
     /// Reborn is about to end: asks the app to save and exit, without waiting.
-    pub(crate) fn shut_down(&mut self, _powering_off: bool, _now: Instant) -> Closing {
-        Closing
+    /// A thread sees to its end, so that Reborn's own saving neither waits for
+    /// the app nor holds it up. If there can be no thread, the app is killed.
+    pub(crate) fn shut_down(&mut self, powering_off: bool, now: Instant) -> Closing {
+        let Some(mut running) = self.running.take() else {
+            return Closing(None);
+        };
+        running.close(now);
+        let limit = if powering_off {
+            POWER_OFF_LIMIT
+        } else {
+            STOP_LIMIT
+        };
+        let (name, until) = (running.name.clone(), now + limit);
+        let (over, end) = mpsc::channel();
+        let _ = thread::Builder::new()
+            .name("app-close".to_owned())
+            .spawn(move || {
+                let reason = close_until(running, until);
+                // Nobody is listening if the limit has passed.
+                let _ = over.send(reason);
+            });
+        Closing(Some(LastApp { name, until, end }))
     }
 
     /// Where this input goes while an app has the screen, or its button went
@@ -472,11 +509,51 @@ impl AppManager {
 
 /// An app that is closing while Reborn saves and ends.
 #[must_use = "the app is given its time by `wait`"]
-pub(crate) struct Closing;
+pub(crate) struct Closing(Option<LastApp>);
+
+struct LastApp {
+    name: String,
+    /// When it is killed.
+    until: Instant,
+    /// Why it is over, once it is. `None`: it was killed at `until`.
+    end: Receiver<Option<Reason>>,
+}
 
 impl Closing {
-    /// Waits until the app is over, or its time is.
-    pub(crate) fn wait(self, _log: &Observer) {}
+    /// Waits until the app is over, or its time is. Reborn's log says which.
+    pub(crate) fn wait(self, log: &Observer) {
+        let Some(app) = self.0 else {
+            return;
+        };
+        let limit = app.until + REAP_LIMIT;
+        let rest = limit.saturating_duration_since(Instant::now());
+        let end = app.end.recv_timeout(rest).ok().flatten();
+        let fields = json!({"app": app.name, "end": end.map(|end| format!("{end:?}"))});
+        if end == Some(Reason::Exited(0)) {
+            let message = "The app closed before Reborn ended";
+            log.emit(Level::Info, "core", "app_closed", message, None, fields);
+        } else {
+            let message = "The app did not close in time, or not well";
+            log.emit(Level::Warn, "core", "app_ended", message, None, fields);
+        }
+    }
+}
+
+/// Polls the app until it is over. At `until` it is killed, as it is whenever
+/// its session is dropped.
+fn close_until(mut running: Running, until: Instant) -> Option<Reason> {
+    loop {
+        let now = Instant::now();
+        for event in running.session.poll(now) {
+            if let Event::Ended(reason) = event {
+                return Some(reason);
+            }
+        }
+        if now >= until {
+            return None;
+        }
+        thread::sleep(CLOSING_POLL.min(until - now));
+    }
 }
 
 /// The hooks in Reborn's own files.
