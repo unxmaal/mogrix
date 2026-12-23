@@ -17,6 +17,8 @@ const LOG_CAP: usize = 256 * 1024;
 /// The most that is still read once the app has ended: more than a pipe holds,
 /// and an end to the reading if another process goes on writing.
 const LAST_READ_CAP: usize = 1024 * 1024;
+/// What the sound pipe holds: about 93 ms of S16LE stereo at 44100 Hz.
+const SOUND_PIPE_BYTES: libc::c_int = 16 * 1024;
 
 /// The user and group an app runs as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +44,9 @@ pub struct SpawnSpec {
     pub user: Option<User>,
     /// `None` leaves the process limit as it is.
     pub max_processes: Option<u32>,
+    /// The app is given a pipe to write its sound to, as descriptor 5, which
+    /// `MOGRIX_SOUND_FD` names: S16LE, stereo, 44100 Hz, no header.
+    pub sound: bool,
 }
 
 /// A started app. Dropping it kills its process group and collects its status.
@@ -50,6 +55,7 @@ pub struct App {
     pid: libc::pid_t,
     socket: OwnedFd,
     surface: Surface,
+    sound: Option<PipeReader>,
     status: Option<ExitStatus>,
     log: Option<LogThread>,
 }
@@ -63,6 +69,16 @@ impl App {
     /// The host's end of the app's socket.
     pub fn socket(&self) -> BorrowedFd<'_> {
         self.socket.as_fd()
+    }
+
+    /// The read end of the app's sound pipe, which does not block. It is given
+    /// once, and is `None` for an app without sound.
+    ///
+    /// It ends once every writer has gone: the app and what it started. Those
+    /// still in its process group are killed by the time `try_wait` or `wait`
+    /// gives the exit status. If nobody takes it, it is closed with the `App`.
+    pub fn take_sound(&mut self) -> Option<PipeReader> {
+        self.sound.take()
     }
 
     /// The frame memory the app was given.
@@ -192,6 +208,7 @@ fn c_string(value: impl AsRef<OsStr>) -> io::Result<CString> {
 /// The whole environment of an app.
 fn environment(spec: &SpawnSpec) -> io::Result<Vec<CString>> {
     let library_path = spec.app_dir.join("lib");
+    let sound = spec.sound.then(|| ("MOGRIX_SOUND_FD", OsStr::new("5")));
     [
         ("MOGRIX_HOST_FD", OsStr::new("3")),
         ("MOGRIX_FB_FD", OsStr::new("4")),
@@ -204,6 +221,7 @@ fn environment(spec: &SpawnSpec) -> io::Result<Vec<CString>> {
         ("SDL_AUDIODRIVER", OsStr::new("dummy")),
     ]
     .into_iter()
+    .chain(sound)
     .map(|(name, value)| {
         let mut entry = OsString::from(name);
         entry.push("=");
@@ -241,25 +259,38 @@ pub fn spawn(spec: SpawnSpec) -> io::Result<App> {
     let (output, app_output) = io::pipe()?;
     let input = File::open("/dev/null")?;
     let log = new_log(&spec.log)?;
+    let (sound, app_sound) = if spec.sound {
+        let (read, write) = sys::sized_pipe(SOUND_PIPE_BYTES)?;
+        (Some(read), Some(write))
+    } else {
+        (None, None)
+    };
+    // Each file's place is its number in the app.
+    let mut files = vec![
+        input.as_fd(),
+        app_output.as_fd(),
+        app_output.as_fd(),
+        app_socket.as_fd(),
+        surface.fd(),
+    ];
+    files.extend(app_sound.as_ref().map(AsFd::as_fd));
     let pid = sys::fork_exec(&sys::Exec {
         program: &program,
         args: &args,
         env: &env,
-        files: [
-            input.as_fd(),
-            app_output.as_fd(),
-            app_output.as_fd(),
-            app_socket.as_fd(),
-            surface.fd(),
-        ],
+        files: &files,
         user: spec.user.map(|user| (user.uid, user.gid)),
         max_processes: spec.max_processes,
     })?;
+    // Kept open here, the pipe would never end.
+    drop(files);
+    drop(app_sound);
 
     let mut app = App {
         pid,
         socket,
         surface,
+        sound,
         status: None,
         log: None,
     };

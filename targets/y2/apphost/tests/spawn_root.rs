@@ -69,6 +69,7 @@ fn spec(folder: &Path, program: &Path, args: &[&str]) -> SpawnSpec {
         log: folder.join("app.log"),
         user: Some(APP_USER),
         max_processes: Some(32),
+        sound: false,
     }
 }
 

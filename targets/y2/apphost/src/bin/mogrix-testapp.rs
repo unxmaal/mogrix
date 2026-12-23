@@ -6,6 +6,9 @@
 //! `badversion` misbehave at once. `nohello` sends nothing. `fork` leaves a
 //! sleeping child, whose id is in `$HOME/child`.
 //!
+//! `sound` does as `good` does, and writes a quiet 440 Hz tone to the pipe
+//! named by `MOGRIX_SOUND_FD` until Select, then zeros until Select again.
+//!
 //! `report` writes what it was started with to `$HOME/report`, puts 1, 2, 3 at
 //! the start of buffer 0, sends HELLO and exits 0.
 //!
@@ -15,13 +18,20 @@
 
 use mogrix_apphost::proto::{FromApp, ToApp};
 use mogrix_apphost::sys::{fork_sleeper, inherited_fd, AppSocket, SharedMemory};
+use std::f64::consts::TAU;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 
 const BUFFER_BYTES: usize = 480 * 360 * 4;
+const SOUND_RATE: u32 = 44100;
+const TONE_HZ: u32 = 440;
+/// A tenth of full scale: -20 dBFS.
+const TONE_PEAK: f64 = 3277.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -36,6 +46,7 @@ enum Mode {
     BadBuffer,
     BadVersion,
     Report,
+    Sound,
 }
 
 impl Mode {
@@ -52,6 +63,7 @@ impl Mode {
             "badbuffer" => Mode::BadBuffer,
             "badversion" => Mode::BadVersion,
             "report" => Mode::Report,
+            "sound" => Mode::Sound,
             _ => return None,
         })
     }
@@ -200,6 +212,47 @@ fn sleep_for_ever() -> ! {
     }
 }
 
+/// Writes S16LE stereo for as long as the pipe is read: the tone, or zeros
+/// while `silent` is set. A write blocks while the pipe is full.
+fn play(mut pipe: File, silent: &AtomicBool) -> io::Result<()> {
+    // One second holds a whole number of waves, so it joins up with itself.
+    let second: Vec<u8> = (0..SOUND_RATE)
+        .flat_map(|n| {
+            let turns = f64::from(n * TONE_HZ % SOUND_RATE) / f64::from(SOUND_RATE);
+            let sample = (turns * TAU).sin() * TONE_PEAK;
+            let [low, high] = (sample.round() as i16).to_le_bytes();
+            [low, high, low, high]
+        })
+        .collect();
+    let zeros = [0; 4096];
+    loop {
+        for tone in second.chunks(zeros.len()) {
+            let chunk = if silent.load(Ordering::Relaxed) {
+                zeros.get(..tone.len()).unwrap_or_default()
+            } else {
+                tone
+            };
+            pipe.write_all(chunk)?;
+        }
+    }
+}
+
+/// Starts playing on a thread of its own, which the process ends with. It is
+/// never waited for, as it can be blocked for ever.
+fn start_sound() -> io::Result<Arc<AtomicBool>> {
+    let pipe = File::from(inherited_fd("MOGRIX_SOUND_FD")?);
+    let silent = Arc::new(AtomicBool::new(false));
+    let theirs = Arc::clone(&silent);
+    thread::Builder::new().spawn(move || {
+        // A Rust program ignores SIGPIPE, so a host that has stopped reading
+        // is an error here, and the app goes on without sound.
+        if let Err(error) = play(pipe, &theirs) {
+            eprintln!("mogrix-testapp: sound: {error}");
+        }
+    })?;
+    Ok(silent)
+}
+
 /// Reads host messages until CLOSE or until the host hangs up.
 fn serve(
     mode: Mode,
@@ -207,6 +260,7 @@ fn serve(
     screen: &mut Screen,
     home: &Path,
     log: &mut File,
+    silent: Option<&AtomicBool>,
 ) -> io::Result<()> {
     let send = |message: FromApp| socket.send(&message.encode());
     loop {
@@ -233,7 +287,7 @@ fn serve(
                     send(FromApp::Frame { buffer: 0 })?;
                     send(FromApp::Frame { buffer: 0 })?;
                 }
-                Mode::Good => screen.welcomed = true,
+                Mode::Good | Mode::Sound => screen.welcomed = true,
                 _ => {}
             },
             ToApp::Release { buffer } => {
@@ -242,7 +296,13 @@ fn serve(
                     .get_mut(usize::from(buffer))
                     .ok_or_else(|| io::Error::other("RELEASE of no buffer"))? = true;
             }
-            ToApp::Key { down: true, .. } => screen.change(1),
+            ToApp::Key { key, down: true } => {
+                // Key 1 is Select.
+                if let (1, Some(silent)) = (key, silent) {
+                    silent.fetch_xor(true, Ordering::Relaxed);
+                }
+                screen.change(1);
+            }
             ToApp::Key { down: false, .. } => {}
             ToApp::Wheel { clicks } => screen.change(clicks),
             ToApp::Visible { visible } => {
@@ -251,7 +311,7 @@ fn serve(
                 screen.visible = visible;
             }
             ToApp::Close => {
-                if mode == Mode::Good {
+                if matches!(mode, Mode::Good | Mode::Sound) {
                     count_a_close(home)?;
                 }
                 return Ok(());
@@ -290,13 +350,24 @@ fn run(mode: Mode) -> io::Result<()> {
         .create(true)
         .append(true)
         .open(home.join("messages"))?;
-    serve(mode, &socket, &mut Screen::new(memory), &home, &mut log)
+    let silent = match mode {
+        Mode::Sound => Some(start_sound()?),
+        _ => None,
+    };
+    serve(
+        mode,
+        &socket,
+        &mut Screen::new(memory),
+        &home,
+        &mut log,
+        silent.as_deref(),
+    )
 }
 
 fn main() -> ExitCode {
     let Some(mode) = std::env::args().nth(1).and_then(|name| Mode::parse(&name)) else {
         eprintln!(
-            "usage: mogrix-testapp good|crash|freeze|badmsg|nohello|fork|reuse|early|badbuffer|badversion|report"
+            "usage: mogrix-testapp good|crash|freeze|badmsg|nohello|fork|reuse|early|badbuffer|badversion|report|sound"
         );
         return ExitCode::from(2);
     };

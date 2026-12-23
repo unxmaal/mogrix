@@ -5,10 +5,10 @@
 
 use mogrix_apphost::proto::FromApp;
 use mogrix_apphost::spawn::{spawn, App, SpawnSpec, User};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, ErrorKind, PipeReader, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::symlink;
 use std::os::unix::process::ExitStatusExt;
@@ -74,6 +74,7 @@ fn spec_for(folder: &Path, program: &str, args: &[&str]) -> SpawnSpec {
         log: folder.join("app.log"),
         user: None,
         max_processes: None,
+        sound: false,
     }
 }
 
@@ -554,4 +555,193 @@ fn app_dies_with_its_parent() {
     assert!(!is_dead(app.0));
     drop(helper);
     until("the app to die", || is_dead(app.0).then_some(()));
+}
+
+/// `spec`, for an app with sound.
+fn with_sound(mut spec: SpawnSpec) -> SpawnSpec {
+    spec.sound = true;
+    spec
+}
+
+/// What the files of a report lead to, by number.
+fn files_of(report: &[String]) -> BTreeMap<&str, &str> {
+    values(report, "fd")
+        .iter()
+        .map(|line| line.split_once(' ').unwrap())
+        .collect()
+}
+
+/// The value of an environment variable in a report.
+fn value_of_env<'a>(report: &'a [String], name: &str) -> &'a str {
+    let prefix = format!("env {name}=");
+    report
+        .iter()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .unwrap_or_else(|| panic!("no {name} in {report:?}"))
+}
+
+fn fcntl_get(file: &impl AsRawFd, what: libc::c_int) -> libc::c_int {
+    // SAFETY: the commands asked for here take no argument.
+    check(unsafe { libc::fcntl(file.as_raw_fd(), what) }).unwrap()
+}
+
+/// Everything up to the end of the pipe, which must come in time.
+fn read_to_end(pipe: &mut PipeReader) -> Vec<u8> {
+    let mut got = Vec::new();
+    let mut buffer = [0; 4096];
+    until("the end of the sound", || match pipe.read(&mut buffer) {
+        Ok(0) => Some(()),
+        Ok(length) => {
+            got.extend_from_slice(&buffer[..length]);
+            None
+        }
+        Err(error) if error.kind() == ErrorKind::WouldBlock => None,
+        Err(error) => panic!("{error}"),
+    });
+    got
+}
+
+/// The number of bytes waiting in a pipe.
+fn waiting_in(pipe: &PipeReader) -> usize {
+    let mut waiting: libc::c_int = 0;
+    // SAFETY: FIONREAD writes one int.
+    check(unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut waiting) }).unwrap();
+    usize::try_from(waiting).unwrap()
+}
+
+#[test]
+fn a_sound_app_gets_descriptor_5() {
+    let folder = Folder::new();
+    // With these held, the host's own number 5 is certainly in use.
+    let _low: Vec<File> = (0..6).map(|_| File::open("/dev/null").unwrap()).collect();
+    let _leaked = leak_a_file();
+    let report = report_of(with_sound(testapp(&folder.0)), &folder);
+    let files = files_of(&report);
+    assert!(
+        files.get("5").is_some_and(|file| file.starts_with("pipe:")),
+        "descriptor 5 is closed: {files:?}"
+    );
+    assert!(
+        files.keys().eq(&["0", "1", "2", "3", "4", "5"]),
+        "{files:?}"
+    );
+    assert_ne!(files["5"], files["1"]);
+    assert_eq!(value_of_env(&report, "MOGRIX_SOUND_FD"), "5");
+
+    // More than the pipe holds: the app must wait until it is read.
+    let folder = Folder::new();
+    let script = "cat /proc/$$/fdinfo/5 >\"$HOME/info\"; head -c 100000 /dev/zero >&5; \
+                  echo >\"$HOME/done\"";
+    let mut app = spawn(with_sound(shell(&folder.0, script))).unwrap();
+    let mut sound = app.take_sound().expect("no read end");
+    assert!(app.take_sound().is_none(), "the read end was given twice");
+    assert_eq!(fcntl_get(&sound, libc::F_GETPIPE_SZ), 16 * 1024);
+    assert_ne!(fcntl_get(&sound, libc::F_GETFL) & libc::O_NONBLOCK, 0);
+    until("the pipe to fill", || {
+        (waiting_in(&sound) == 16 * 1024).then_some(())
+    });
+    sleep(Duration::from_millis(100));
+    assert!(!folder.0.join("done").exists(), "the app did not wait");
+    assert_eq!(read_to_end(&mut sound).len(), 100_000);
+    finish_with_0(&mut app, &folder);
+    assert!(folder.0.join("done").exists());
+    let info = folder.read("info");
+    let flags = info
+        .lines()
+        .find_map(|line| line.strip_prefix("flags:"))
+        .unwrap();
+    let flags = libc::c_int::from_str_radix(flags.trim(), 8).unwrap();
+    assert_eq!(flags & libc::O_NONBLOCK, 0, "the app's end does not block");
+}
+
+#[test]
+fn other_apps_do_not() {
+    let folder = Folder::new();
+    let _low: Vec<File> = (0..6).map(|_| File::open("/dev/null").unwrap()).collect();
+    let mut app = spawn(testapp(&folder.0)).unwrap();
+    assert!(app.take_sound().is_none());
+    finish_with_0(&mut app, &folder);
+    let report: Vec<String> = folder.read("report").lines().map(str::to_owned).collect();
+    assert_only_files_0_to_4(&report, &folder.0);
+    assert!(
+        !report.iter().any(|line| line.contains("MOGRIX_SOUND_FD")),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn the_pipe_ends_with_the_group() {
+    let folder = Folder::new();
+    // The app ends at once and leaves a child that holds the pipe.
+    let script = "test -e /proc/$$/fd/5 || { echo descriptor 5 is closed; exit 1; }; \
+                  sleep 30 & echo $! >\"$HOME/child\"; printf hi >&5";
+    let mut app = spawn(with_sound(shell(&folder.0, script))).unwrap();
+    let pid = app.pid();
+    until("the app to exit", || is_dead(pid).then_some(()));
+    let log = folder.read("app.log");
+    assert!(!log.contains("descriptor 5 is closed"), "{log}");
+    let child = pid_in(&folder, "child");
+    let mut sound = app.take_sound().expect("no read end");
+
+    let mut buffer = [0; 16];
+    assert_eq!(sound.read(&mut buffer).unwrap(), 2);
+    // Not the end: the child is still there.
+    let error = sound.read(&mut buffer).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::WouldBlock, "{error}");
+    assert!(!is_dead(child.0));
+
+    // Kills the group.
+    finish_with_0(&mut app, &folder);
+    assert_eq!(read_to_end(&mut sound), b"");
+}
+
+#[test]
+fn a_child_of_the_app_can_write_to_it() {
+    let folder = Folder::new();
+    // `env` keeps the shell from running the second one in its own place.
+    let script = "/bin/sh -c 'printf child >&5' && env printf ' and env' >&5";
+    let mut app = spawn(with_sound(shell(&folder.0, script))).unwrap();
+    finish_with_0(&mut app, &folder);
+    let mut sound = app.take_sound().expect("no read end");
+    assert_eq!(read_to_end(&mut sound), b"child and env");
+}
+
+#[test]
+fn the_read_end_does_not_leak_to_any_app() {
+    let folder = Folder::new();
+    // It lists its files while its pipe is open, then stays.
+    let script = "ls -l /proc/$$/fd >\"$HOME/new\"; mv \"$HOME/new\" \"$HOME/files\"; \
+                  exec sleep 30";
+    let mut first = spawn(with_sound(shell(&folder.0, script))).unwrap();
+    until("the first app's files", || {
+        folder.0.join("files").exists().then_some(())
+    });
+    let files = folder.read("files");
+    let pipe = files
+        .lines()
+        .find_map(|line| line.split_once(" 5 -> "))
+        .unwrap_or_else(|| panic!("descriptor 5 is closed: {files}"))
+        .1;
+    let sound = first.take_sound().expect("no read end");
+    let ours = fs::read_link(format!("/proc/self/fd/{}", sound.as_raw_fd())).unwrap();
+    assert_eq!(ours.to_str(), Some(pipe));
+    // Its own write end, and not our read end.
+    assert_eq!(files.matches(pipe).count(), 1, "{files}");
+    assert_ne!(fcntl_get(&sound, libc::F_GETFD) & libc::FD_CLOEXEC, 0);
+
+    for with in [false, true] {
+        let other = Folder::new();
+        let mut spec = testapp(&other.0);
+        spec.sound = with;
+        let report = report_of(spec, &other);
+        assert!(!report.iter().any(|line| line.contains(pipe)), "{report:?}");
+    }
+    // A program started some other way gets neither end.
+    let listing = Command::new("ls")
+        .args(["-l", "/proc/self/fd"])
+        .output()
+        .unwrap();
+    assert!(listing.status.success());
+    let listing = String::from_utf8(listing.stdout).unwrap();
+    assert!(!listing.contains(pipe), "{listing}");
 }

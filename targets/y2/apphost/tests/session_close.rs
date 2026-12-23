@@ -150,6 +150,7 @@ fn start(folder: &Folder, program: &str, args: &[&str], now: Instant) -> Session
         log: folder.0.join("app.log"),
         user: None,
         max_processes: None,
+        sound: false,
     };
     Session::start(spec, now).unwrap()
 }
