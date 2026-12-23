@@ -91,3 +91,13 @@ def test_a_quick_select_launches_the_ball(tmp_path):
         sim.key(SELECT, True)
         sim.key(SELECT, False)
         wait_fired(sim, paddle)
+
+
+def test_a_quick_select_while_turning_launches_the_ball(tmp_path):
+    with ball_on_the_paddle(tmp_path) as (sim, paddle):
+        # Other input before and after it must not hide the press.
+        sim.wheel(-1)
+        sim.key(SELECT, True)
+        sim.key(SELECT, False)
+        sim.wheel(1)
+        wait_fired(sim, paddle)
