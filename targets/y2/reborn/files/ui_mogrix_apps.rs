@@ -70,6 +70,32 @@ const FILE: &str = "run:";
 /// see that and hold back.
 const SETTLE: Duration = Duration::from_millis(600);
 
+/// Whether this version is clearly older than the installed one. Split at `.`, `-` and `+`, the
+/// first part that differs is a lower number, or this one ends where a number follows. Anything
+/// else is unclear, so that no real update is hidden.
+fn older(version: &str, installed: &str) -> bool {
+    // By length and then digits, which orders numbers of any size.
+    fn number(part: &str) -> Option<(usize, &str)> {
+        let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        let value = part.trim_start_matches('0');
+        digits.then_some((value.len(), value))
+    }
+    let marks = ['.', '-', '+'];
+    let mut parts = version.split(marks);
+    for have in installed.split(marks) {
+        let Some(part) = parts.next() else {
+            return number(have).is_some();
+        };
+        match (number(part), number(have)) {
+            (Some(new), Some(old)) if new != old => return new < old,
+            (Some(_), Some(_)) => {}
+            _ if part == have => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Home's rows with Apps just before Settings, the last row, once there is an app or a file.
 pub(crate) fn with_apps(mut rows: Vec<Item>, has_apps: bool) -> Vec<Item> {
     if has_apps {
@@ -333,11 +359,12 @@ impl AppsView {
         }
     }
 
-    /// The files that are listed: not that of a version that is installed.
+    /// The files that are listed: not that of the installed version or of a clearly older one.
     fn offered(&self) -> impl Iterator<Item = &WaitingRow> {
         self.waiting.iter().filter(|w| {
-            let here = w.trusted && self.app(&w.id).is_some_and(|a| a.version == w.version);
-            !here || self.installing.as_ref() == Some(&w.path)
+            let stale = |a: &AppRow| a.version == w.version || older(&w.version, &a.version);
+            let done = w.trusted && self.app(&w.id).is_some_and(stale);
+            !done || self.installing.as_ref() == Some(&w.path)
         })
     }
 
