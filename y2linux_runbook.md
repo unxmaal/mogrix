@@ -636,8 +636,8 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 ### S8 A quick Select in play
 - Kind: code
 - Who: coordinator
-- Needs: L6
-- Files: `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `tests/y2/test_sdl_relative.py`, `tests/y2/test_lbreakouthd_play.py`
+- Needs: L6, S6
+- Files: `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `tests/y2/test_sdl_relative.py`, `tests/y2/test_sdl_lifecycle.py`, `tests/y2/test_lbreakouthd_play.py`
 - Red: `test_a_quick_select_is_seen_down_once`, `test_a_lost_host_is_told_after_a_quick_select`, and `test_a_quick_select_launches_the_ball` without its `xfail` mark.
 - Fails with: the button is never seen down
 - Green: When Select goes down and up in one `PumpEvents` in play, leave the up and all that follows it for the next one. In menus, which read events, nothing changes.
