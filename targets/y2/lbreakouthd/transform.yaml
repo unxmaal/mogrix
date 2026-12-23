@@ -83,3 +83,47 @@ text_replacements:
     replace: char path[4096];
     all: true
     expected_count: 2
+
+  # Settings for a first run on the player; a config file that exists wins.
+  # theme_id needs no default: the game finds it by the theme's name.
+  - file: src/config.cpp
+    match: player_names[0] = "Michael";
+    replace: player_names[0] = "Player";
+    expected_count: 1
+
+  # The wheel moves the mouse.
+  - file: src/config.cpp
+    match: rel_motion = 0;
+    replace: rel_motion = 1;
+    expected_count: 1
+
+  # The player has no gamepad, and its sound is not yet played.
+  - file: src/config.cpp
+    match: gp_enabled = 1;
+    replace: gp_enabled = 0;
+    expected_count: 1
+
+  - file: src/config.cpp
+    match: sound = 1;
+    replace: sound = 0;
+    expected_count: 1
+
+  # The 4:3 theme fills the screen of 480x360.
+  - file: src/config.cpp
+    match: theme = "Standard";
+    replace: theme = "Classic";
+    expected_count: 1
+
+  # The player's display does not hold a program back, so the menu waits
+  # whatever the frame limit says, or it would empty the battery. It does not
+  # wait while input is queued: the loop takes one event each time, and a turn
+  # of the wheel is many.
+  - file: src/view.cpp
+    match: |
+      		if (config.fps)
+      			SDL_Delay(10);
+    replace: |
+      		SDL_PumpEvents();
+      		if (!SDL_HasEvents(SDL_FIRSTEVENT, SDL_LASTEVENT))
+      			SDL_Delay(16);
+    expected_count: 1
