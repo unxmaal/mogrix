@@ -15,6 +15,13 @@ this, so call them only in a menu whose first item is selected: at the start,
 or after entering it. A menu that is left with Back, or that a game returns to,
 keeps the item that was selected in it.
 
+In a level, the paddle is found by comparing pictures, as the background differs
+from level to level. Do it once, early, and keep the result:
+
+    paddle = find_paddle(sim)           # moves it to both walls
+    frame = wait_paddle_still(sim)
+    left, width = paddle.at(frame)      # screen pixels
+
 After every fade the game throws away all input for up to half a second, and
 menu items fade in over about a second. So every function here waits for the
 picture to settle before it sends input to a menu. A running game never stands
@@ -40,6 +47,14 @@ _STEP = 7
 _MOST_ITEMS = 20
 # Frames between the two that are compared to see that a game is running.
 _APART = 10
+
+_WIDTH = 480
+#: The columns between the side walls of a level, where the paddle moves.
+FIELD = range(30, 450)
+# Rows through the paddle, high enough to miss most of its shadow.
+_PADDLE_ROWS = range(333, 340)
+# Rows through a ball that lies on the paddle.
+_BALL_ROWS = range(322, 329)
 
 
 def game_prefix() -> Path:
@@ -185,6 +200,85 @@ def start_level(sim: HostSim) -> bytes:
     menu = wait_menu(sim)
     sim.tap(SELECT)  # Start Original Levels, the first item
     return wait_playing(sim, menu)
+
+
+def _pixel(frame: bytes, x: int, y: int) -> bytes:
+    start = (y * _WIDTH + x) * 4
+    return frame[start : start + 4]
+
+
+def _rows(frame: bytes, rows: range) -> bytes:
+    return frame[rows.start * _WIDTH * 4 : rows.stop * _WIDTH * 4]
+
+
+class Paddle:
+    """The paddle of one level, and the ball lying on it.
+
+    `background` holds the level's picture without them, by position.
+    """
+
+    def __init__(self, background: dict[tuple[int, int], bytes]):
+        self._background = background
+
+    def _columns(self, frame: bytes, rows: range) -> list[int]:
+        """The columns of the field in which these rows are not background."""
+        return [
+            x for x in FIELD
+            if any(_pixel(frame, x, y) != self._background[x, y] for y in rows)
+        ]
+
+    def at(self, frame: bytes) -> tuple[int, int]:
+        """The paddle's left edge and its width, with a few pixels of shadow."""
+        columns = self._columns(frame, _PADDLE_ROWS)
+        assert columns, "no paddle in the picture"
+        return columns[0], columns[-1] - columns[0] + 1
+
+    def left(self, frame: bytes) -> int:
+        return self.at(frame)[0]
+
+    def ball(self, frame: bytes) -> list[int]:
+        """The columns in which there is something just above the paddle."""
+        return self._columns(frame, _BALL_ROWS)
+
+
+def wait_paddle_still(sim: HostSim) -> bytes:
+    """A frame of a level after ten in which the paddle's rows did not change."""
+    seen: list[bytes] = []
+
+    def ready(frame):
+        seen.append(_rows(frame, _PADDLE_ROWS))
+        del seen[:-_APART]
+        return len(seen) == _APART and len(set(seen)) == 1
+
+    return wait_for_picture(sim, "paddle at rest", ready)
+
+
+def move_paddle(sim: HostSim, clicks: int) -> bytes:
+    """Turn the wheel in a level, clockwise (right) positive. The new picture."""
+    sim.wheel(clicks)
+    return wait_paddle_still(sim)
+
+
+def find_paddle(sim: HostSim) -> Paddle:
+    """Learn a level's background, by moving the paddle to both walls.
+
+    Call it in a level that has just started, before the ball is fired: three
+    pictures with the paddle in places that do not overlap give the background,
+    as the middle one of the three values of each pixel. The paddle is left at
+    the right wall.
+    """
+    first = wait_paddle_still(sim)
+    left = move_paddle(sim, -100)
+    right = move_paddle(sim, 100)
+    background = {
+        (x, y): sorted(_pixel(f, x, y) for f in (first, left, right))[1]
+        for y in (*_BALL_ROWS, *_PADDLE_ROWS)
+        for x in FIELD
+    }
+    paddle = Paddle(background)
+    places = [paddle.left(frame) for frame in (left, first, right)]
+    assert places == sorted(set(places)), f"the wheel did not move it: {places}"
+    return paddle
 
 
 def quit_game(sim: HostSim) -> None:
