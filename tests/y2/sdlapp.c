@@ -417,9 +417,11 @@ static void print_button(const SDL_MouseButtonEvent *button)
            (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON(button->button)) != 0);
 }
 
-/* Print the input events that are waiting, without taking any new ones. */
-static void print_input(void)
+/* Print the events that are waiting, without taking any new ones. Returns
+   whether one of them was SDL_QUIT. */
+static SDL_bool print_input(void)
 {
+    SDL_bool quit = SDL_FALSE;
     SDL_Event event;
 
     while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_FIRSTEVENT,
@@ -444,9 +446,59 @@ static void print_input(void)
         case SDL_MOUSEWHEEL:
             printf("mousewheel\n");
             break;
+        case SDL_QUIT:
+            printf("quit\n");
+            quit = SDL_TRUE;
+            break;
+        case SDL_WINDOWEVENT:
+            if (event.window.event == SDL_WINDOWEVENT_HIDDEN ||
+                event.window.event == SDL_WINDOWEVENT_SHOWN) {
+                printf("%s window %u\n",
+                       event.window.event == SDL_WINDOWEVENT_HIDDEN ? "hidden"
+                                                                    : "shown",
+                       (unsigned)event.window.windowID);
+            }
+            break;
         default:
             break;
         }
+    }
+    return quit;
+}
+
+static void draw(SDL_Window *window, Uint8 r, Uint8 g, Uint8 b)
+{
+    fill_all(surface_of(window), r, g, b);
+    present(window);
+}
+
+/* As LBreakoutHD makes its window: of no size, and then fullscreen. */
+static SDL_Window *fullscreen_window(void)
+{
+    SDL_Window *window = SDL_CreateWindow("sdlapp", 0, 0, 0, 0, 0);
+
+    if (!window || SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP) < 0) {
+        fail("fullscreen window");
+    }
+    return window;
+}
+
+/* Draw five times, saying how long each took, so that the test can send
+   something while the program is drawing. */
+static void time_draws(SDL_Window *window)
+{
+    int n;
+
+    for (n = 0; n < 5; n++) {
+        Uint32 start;
+
+        fill_all(surface_of(window), 0, 0, (Uint8)n);
+        start = SDL_GetTicks();
+        printf("drawing\n");
+        present(window);
+        printf("took %u\n", (unsigned)(SDL_GetTicks() - start));
+        SDL_PumpEvents();
+        print_input();
     }
 }
 
@@ -534,6 +586,32 @@ static void obey_signs(SDL_Window *window)
             window = announced_window(200, 100);
         } else if (strcmp(command, "change environment") == 0) {
             SDL_setenv("MOGRIX_WHEEL_PIXELS", "99", 1);
+        } else if (strcmp(command, "draw red") == 0) {
+            draw(window, 255, 0, 0);
+        } else if (strcmp(command, "draw green") == 0) {
+            draw(window, 0, 255, 0);
+        } else if (strcmp(command, "draw blue") == 0) {
+            draw(window, 0, 0, 255);
+        } else if (strcmp(command, "time draws") == 0) {
+            time_draws(window);
+        } else if (strcmp(command, "fullscreen window") == 0) {
+            SDL_DestroyWindow(window);
+            window = fullscreen_window();
+        } else if (strcmp(command, "size") == 0) {
+            SDL_GetWindowSize(window, &x, &y);
+            printf("size %dx%d surface %dx%d\n", x, y, surface_of(window)->w,
+                   surface_of(window)->h);
+        } else if (strcmp(command, "pumps") == 0) {
+            for (x = 0; x < 50; x++) {
+                SDL_PumpEvents();
+                print_input();
+            }
+        } else if (strcmp(command, "await quit") == 0) {
+            start = SDL_GetTicks();
+            do {
+                SDL_Delay(5);
+                SDL_PumpEvents();
+            } while (!print_input() && SDL_GetTicks() - start < PATIENCE);
         } else if (strcmp(command, "end") == 0) {
             printf("did %d\n", n);
             return;
@@ -559,6 +637,72 @@ static void mode_mouse_without_window(void)
     SDL_Quit();
 }
 
+/* Report events until SDL_QUIT or until the time is over, and draw all the
+   time if told to. */
+static void report_until_quit(SDL_Window *window, SDL_bool redraw)
+{
+    Uint32 start = SDL_GetTicks();
+    int n = 0;
+
+    printf("ready\n");
+    while (SDL_GetTicks() - start < 2 * PATIENCE) {
+        SDL_PumpEvents();
+        if (print_input()) {
+            return;
+        }
+        if (redraw) {
+            n++;
+            draw(window, (Uint8)n, (Uint8)(n >> 8), 77);
+            printf("drew %d\n", n);
+        }
+        SDL_Delay(10);
+    }
+    printf("time is over\n");
+}
+
+static void mode_wait(void)
+{
+    SDL_Window *window;
+
+    start_video();
+    window = announced_window(480, 360);
+    draw(window, 255, 0, 0);
+    report_until_quit(window, SDL_FALSE);
+    SDL_Quit();
+}
+
+static void mode_redraw(void)
+{
+    start_video();
+    report_until_quit(announced_window(480, 360), SDL_TRUE);
+    SDL_Quit();
+}
+
+/* What the host sends before the file "go" is made in HOME is read by the
+   drawing, and not handled before the video system is quit and started
+   again. */
+static void mode_reinit_unhandled(void)
+{
+    SDL_Window *window;
+    Uint32 start;
+    char go[1024];
+
+    start_video();
+    window = announced_window(480, 360);
+    printf("ready\n");
+    snprintf(go, sizeof(go), "%s/go", getenv("HOME"));
+    start = SDL_GetTicks();
+    while (access(go, F_OK) != 0 && SDL_GetTicks() - start < PATIENCE) {
+        SDL_Delay(5);
+    }
+    draw(window, 255, 0, 0);
+    SDL_Quit();
+
+    start_video();
+    report_until_quit(announced_window(480, 360), SDL_FALSE);
+    SDL_Quit();
+}
+
 static const struct
 {
     const char *name;
@@ -580,6 +724,9 @@ static const struct
     { "keys-after-waiting", mode_keys_after_waiting },
     { "mouse", mode_mouse },
     { "mouse-without-window", mode_mouse_without_window },
+    { "wait", mode_wait },
+    { "redraw", mode_redraw },
+    { "reinit-unhandled", mode_reinit_unhandled },
 };
 
 int main(int argc, char **argv)
