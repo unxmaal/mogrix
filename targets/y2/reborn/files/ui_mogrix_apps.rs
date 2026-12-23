@@ -6,6 +6,7 @@ use crate::{
     *,
 };
 use reborn_graphics::{Quad, Tex};
+use std::path::PathBuf;
 
 /// One installed app, as the Apps screen lists it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -15,10 +16,28 @@ pub struct AppRow {
     pub version: String,
 }
 
+/// A `.run` file in storage that waits to be installed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WaitingRow {
+    pub path: PathBuf,
+    /// Signed for this player. If not, it cannot be installed: `name` is the file's, and `id` and
+    /// `version` are empty.
+    pub trusted: bool,
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The file's length in bytes.
+    pub size: u64,
+}
+
 /// The apps as the player last reported them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppsView {
     pub list: Vec<AppRow>,
+    /// The files that wait to be installed, those of installed apps too.
+    pub waiting: Vec<WaitingRow>,
+    /// The file that is being installed.
+    pub installing: Option<PathBuf>,
     /// The running app's name.
     pub running: Option<String>,
     /// The running app has sent a picture.
@@ -160,6 +179,13 @@ impl Ui {
             }
         }
         true
+    }
+
+    /// The files that wait to be installed, as just found. True if anything changed.
+    pub fn set_waiting(&mut self, files: Vec<WaitingRow>) -> bool {
+        let changed = self.apps.waiting != files;
+        self.apps.waiting = files;
+        changed
     }
 
     /// An app takes the screen.

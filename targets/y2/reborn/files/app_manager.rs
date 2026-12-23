@@ -3,14 +3,16 @@
 //! The manager never touches playback. It returns `Change`s, which `apply` puts
 //! on the screen.
 use crate::app_input::{AppInput, Routed};
+use crate::app_installer::{self, Failure, Installer, LastInstall, News, Places};
 use crate::Runtime;
 use mogrix_apphost::catalog::{self, Installed};
 use mogrix_apphost::fsys;
+use mogrix_apphost::inbox::{Trust, Waiting, STORAGE};
 use mogrix_apphost::session::{Event, Key, Reason, Session};
 use mogrix_apphost::spawn::{SpawnSpec, User};
 use reborn_core::{Action, AppModel, AppsRequest, Effect, NormalizedInput, Screen};
 use reborn_observability::{Level, Observer};
-use reborn_ui::{AppRow, Ui};
+use reborn_ui::{AppRow, Ui, WaitingRow};
 use serde_json::json;
 use std::{
     fs, io,
@@ -114,6 +116,7 @@ pub(crate) struct AppManager {
     running: Option<Running>,
     /// The buttons that went down in an app.
     input: AppInput,
+    installer: Installer,
     /// The installed apps are to be read again.
     refresh: bool,
     /// Why the last app did not start or did not end well, for the log.
@@ -122,17 +125,26 @@ pub(crate) struct AppManager {
 
 impl AppManager {
     /// Reborn's own manager. `data` is Reborn's data folder, which holds the
-    /// apps of a headless run.
+    /// apps of a headless run, their key and, in `storage`, their `.run` files.
     pub(crate) fn for_reborn(data: &Path, headless: bool) -> Self {
-        if headless {
-            Self::new(data.join("apps"), None)
+        let (root, user, key, storage) = if headless {
+            let (key, storage) = (data.join("app-key.pub"), vec![data.join("storage")]);
+            (data.join("apps"), None, key, storage)
         } else {
-            Self::new("/data/apps".into(), Some(fsys::app_user()))
-        }
+            let (user, key) = (Some(fsys::app_user()), app_installer::KEY.into());
+            let storage = STORAGE.map(PathBuf::from).to_vec();
+            ("/data/apps".into(), user, key, storage)
+        };
+        let mut apps = Self::new(root.clone(), user);
+        apps.installer = Installer::new(Places::new(root, key, storage));
+        apps
     }
 
+    /// One that knows of no storage to find `.run` files in.
     pub(crate) fn new(root: PathBuf, user: Option<User>) -> Self {
+        let key = app_installer::KEY.into();
         AppManager {
+            installer: Installer::new(Places::new(root.clone(), key, Vec::new())),
             root,
             user,
             running: None,
@@ -148,11 +160,19 @@ impl AppManager {
         if self.running.is_some() {
             return Change::Refused("Another app is still closing".into());
         }
+        // Asked first, or an install could replace the app after it was found.
+        let free = self.installer.app_starts(id);
         let mut apps = catalog::installed(&self.root).into_iter();
         let Some(app) = apps.find(|app| app.manifest.id == id) else {
+            if free {
+                self.installer.app_ended();
+            }
             return Change::Refused("That app is not installed".into());
         };
         let name = app.manifest.name.clone();
+        if !free {
+            return Change::Refused(format!("{name} is being updated"));
+        }
         match self.start(app, now) {
             Ok(session) => {
                 self.running = Some(Running {
@@ -166,6 +186,7 @@ impl AppManager {
                 Change::Started(name)
             }
             Err(error) => {
+                self.installer.app_ended();
                 self.why = Some(error.to_string());
                 Change::Refused(did_not_start(&name))
             }
@@ -241,8 +262,9 @@ impl AppManager {
     /// A thread sees to its end, so that Reborn's own saving neither waits for
     /// the app nor holds it up. If there can be no thread, the app is killed.
     pub(crate) fn shut_down(&mut self, powering_off: bool, now: Instant) -> Closing {
+        let install = self.installer.stop();
         let Some(mut running) = self.running.take() else {
-            return Closing(None);
+            return Closing { app: None, install };
         };
         running.close(now);
         let limit = if powering_off {
@@ -259,7 +281,8 @@ impl AppManager {
                 // Nobody is listening if the limit has passed.
                 let _ = over.send(reason);
             });
-        Closing(Some(LastApp { name, until, end }))
+        let app = Some(LastApp { name, until, end });
+        Closing { app, install }
     }
 
     /// Where this input goes while an app has the screen, or its button went
@@ -334,6 +357,7 @@ impl AppManager {
         }
         if matches!(changes.last(), Some(Change::Ended(_))) {
             self.running = None;
+            self.installer.app_ended();
             // The next app must not get the rest of a press.
             self.input.blocked();
         }
@@ -376,9 +400,42 @@ impl AppManager {
                 }
             }
             AppsRequest::Close => self.close(now),
+            AppsRequest::Install(file) => {
+                if let Err(why) = self.installer.install(file.clone()) {
+                    not_installed(ui, &file, &why, log);
+                }
+            }
             // Not offered yet.
-            AppsRequest::Install(_) | AppsRequest::Remove { .. } => {}
+            AppsRequest::Remove { .. } => {}
         }
+    }
+
+    /// Puts on the screen what the installer has done.
+    fn installer_news(&mut self, ui: &mut Ui, log: &Observer) -> bool {
+        let mut redraw = false;
+        for news in self.installer.news() {
+            match news {
+                News::Waiting(files) => {
+                    let files = files.into_iter().map(waiting_row).collect();
+                    redraw |= ui.set_waiting(files);
+                }
+                News::Installed { name, left_over } => {
+                    ui.flash(format!("{name} installed"));
+                    self.refresh = true;
+                    redraw = true;
+                    if let Some(error) = left_over {
+                        let fields = json!({"app": name, "why": error.to_string()});
+                        let message = "Old files of an app could not be removed";
+                        log.emit(Level::Warn, "core", "app_left_over", message, None, fields);
+                    }
+                }
+                News::Failed { file, why } => {
+                    not_installed(ui, &file, &why, log);
+                    redraw = true;
+                }
+            }
+        }
+        redraw
     }
 
     /// The manager's part of a pass of the main loop, just before it draws.
@@ -409,9 +466,18 @@ impl AppManager {
             }
         }
         redraw |= self.paint(m, now, paint.as_mut(), log);
+        // In the dark nobody would see what is said: it waits for the light.
+        if !m.screen_off {
+            redraw |= self.installer_news(ui, log);
+        }
+        if ui.apps.installing.as_ref() != self.installer.installing() {
+            ui.apps.installing = self.installer.installing().cloned();
+            redraw = true;
+        }
         // After an end, which asks for it too.
         if std::mem::take(&mut ui.apps.refresh_wanted) | std::mem::take(&mut self.refresh) {
             redraw |= ui.set_apps(m, self.rows());
+            self.installer.look();
         }
         redraw
     }
@@ -507,9 +573,13 @@ impl AppManager {
     }
 }
 
-/// An app that is closing while Reborn saves and ends.
+/// An app that is closing while Reborn saves and ends, and an install that is
+/// cut off.
 #[must_use = "the app is given its time by `wait`"]
-pub(crate) struct Closing(Option<LastApp>);
+pub(crate) struct Closing {
+    app: Option<LastApp>,
+    install: Option<LastInstall>,
+}
 
 struct LastApp {
     name: String,
@@ -522,13 +592,22 @@ struct LastApp {
 impl Closing {
     /// Waits until the app is over, or its time is. Reborn's log says which.
     pub(crate) fn wait(self, log: &Observer) {
-        let Some(app) = self.0 else {
-            return;
-        };
-        let limit = app.until + REAP_LIMIT;
+        if let Some(app) = self.app {
+            app.wait(log);
+        }
+        // Not waited for, so that it is told as late as possible.
+        if let Some(install) = self.install {
+            install.log(log);
+        }
+    }
+}
+
+impl LastApp {
+    fn wait(self, log: &Observer) {
+        let limit = self.until + REAP_LIMIT;
         let rest = limit.saturating_duration_since(Instant::now());
-        let end = app.end.recv_timeout(rest).ok().flatten();
-        let fields = json!({"app": app.name, "end": end.map(|end| format!("{end:?}"))});
+        let end = self.end.recv_timeout(rest).ok().flatten();
+        let fields = json!({"app": self.name, "end": end.map(|end| format!("{end:?}"))});
         if end == Some(Reason::Exited(0)) {
             let message = "The app closed before Reborn ended";
             log.emit(Level::Info, "core", "app_closed", message, None, fields);
@@ -620,6 +699,37 @@ fn music(effect: &Effect) -> Option<Action> {
     })
 }
 
+/// Says that nothing was installed. The log has the reason in full.
+fn not_installed(ui: &mut Ui, file: &Path, why: &Failure, log: &Observer) {
+    let message = why.message();
+    ui.flash(message);
+    let fields = json!({"file": file, "why": why.to_string()});
+    log.emit(
+        Level::Warn,
+        "core",
+        "app_not_installed",
+        message,
+        None,
+        fields,
+    );
+}
+
+fn waiting_row(file: Waiting) -> WaitingRow {
+    let name = file.name();
+    let (trusted, id, version) = match file.trust {
+        Trust::Trusted(manifest) => (true, manifest.id, manifest.version),
+        Trust::Untrusted => (false, String::new(), String::new()),
+    };
+    WaitingRow {
+        path: file.path,
+        trusted,
+        id,
+        name,
+        version,
+        size: file.size,
+    }
+}
+
 fn folder(path: &Path, mode: u32) -> io::Result<()> {
     match fs::create_dir(path) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
@@ -656,3 +766,8 @@ mod buttons_tests;
 #[cfg(test)]
 #[path = "app_life_tests.rs"]
 mod life_tests;
+
+// Named so that `cargo test app_installer` finds them. Here, for `tests`' helpers.
+#[cfg(test)]
+#[path = "app_installer_tests.rs"]
+mod app_installer_tests;

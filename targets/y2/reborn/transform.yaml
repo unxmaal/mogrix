@@ -46,6 +46,11 @@ add_files:
   # Sleep and shutdown for the running app (task R14).
   - from: files/app_life_tests.rs
     to: app/reborn/src/app_life_tests.rs
+  # Installing in the background (task D2).
+  - from: files/app_installer.rs
+    to: app/reborn/src/app_installer.rs
+  - from: files/app_installer_tests.rs
+    to: app/reborn/src/app_installer_tests.rs
 
 text_replacements:
   # The guard keeps device paths and starting programs inside reborn-platform.
@@ -169,7 +174,7 @@ text_replacements:
       pub use reborn_core::Effect;
     replace: |
       pub use reborn_core::Effect;
-      pub use ui_mogrix_apps::{AppRow, AppsView};
+      pub use ui_mogrix_apps::{AppRow, AppsView, WaitingRow};
     expected_count: 1
   - file: crates/reborn-ui/src/lib.rs
     match: |2
@@ -627,4 +632,29 @@ text_replacements:
           closing.wait(log);
           if let Some(intent) = shutdown_intent {
               if let Err(error) = power::acknowledge_shutdown(&intent.id, shutdown_ready) {
+    expected_count: 1
+
+  # Installing in the background (task D2). Its tests make signed `.run` files with `testkit`,
+  # which a dev-dependency leaves out of every other build.
+  - file: app/reborn/src/main.rs
+    match: |
+      mod app_input;
+      mod app_manager;
+    replace: |
+      mod app_input;
+      mod app_installer;
+      mod app_manager;
+    expected_count: 1
+  - file: app/reborn/Cargo.toml
+    match: |-
+      [[bin]]
+      name = "reborn"
+      path
+    replace: |-
+      [dev-dependencies]
+      mogrix-apphost = { path = "../../crates/mogrix-apphost", features = ["testkit"] }
+
+      [[bin]]
+      name = "reborn"
+      path
     expected_count: 1
