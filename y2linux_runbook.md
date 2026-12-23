@@ -798,7 +798,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Files: `targets/y2/reborn/pin.yaml`, `mogrix/y2/reborn.py`, `mogrix/y2/cmd_reborn.py`, `targets/y2/reborn/transform.yaml`, `tests/y2/test_reborn_tree.py`
 - Red: With a tiny fake upstream repository: `test_exports_the_pinned_commit_only`, `test_wrong_commit_is_refused`, `test_result_is_a_clean_git_repository` (Y2Linux refuses dirty trees), `test_two_runs_have_the_same_tree_hash`, `test_failed_rule_leaves_no_tree`, `test_report_and_diff_are_saved`, `test_only_changed_files_get_a_new_date`.
 - Fails with: `NotImplementedError` from the tree stub
-- Green: `pin.yaml` holds `commit`, the full Reborn commit id. `uv run mogrix y2 reborn` uses `git archive`, applies the rules and commits with a fixed date and identity. It writes `$W/reborn-report.json` and `$W/reborn.diff`. Build the tree in a temporary folder, then copy it over with `rsync -rlpc --delete --exclude .git`. Unchanged files then keep their dates, changed ones get the current time, and Cargo rebuilds exactly what changed.
+- Green: `pin.yaml` holds `commit`, the full Reborn commit id. `uv run mogrix y2 reborn` uses `git archive`, applies the rules, and commits with a fixed date and identity. It writes `$W/reborn-report.json` and `$W/reborn.diff`. Build the tree in a temporary folder, copy it over with `rsync -rlpc --delete --exclude .git`, and only then, in `$W/ours/Y2Reborn`, run `git init` if there is no repository yet, `git add -A -f` and commit. Give the command `--source` and `--dest`, which the tests use. Unchanged files then keep their dates, changed ones get the current time, and Cargo rebuilds exactly what changed.
 - Test: `uv run pytest -q tests/y2/test_reborn_tree.py`
 
 ### R2 Add the host crate
@@ -818,7 +818,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/core_mogrix_apps.rs`, `targets/y2/reborn/files/core_mogrix_apps_tests.rs`
 - Red: Rust tests: `requests_that_change_apps_are_marked` (`AppsRequest::changes_apps()` is true for Install and Remove only), `restart_after_an_app_opens_home`. The second already passes, because Reborn never saves the screen; it is a guard.
 - Fails with: `todo!()` in `AppsRequest::changes_apps`
-- Green: In `reborn-core` add `Screen::Apps`, `Screen::AppRunning` and `Effect::Apps(AppsRequest)`. `AppsRequest` has `Refresh`, `Launch(String)`, `Close`, `Install(PathBuf)` and `Remove { id: String, state: bool }`. Then run the workspace check and give every `match` it names a line that does nothing yet, also in `reborn-ui` and `app/reborn`.
+- Green: In `reborn-core` add `Screen::Apps`, `Screen::AppRunning` and `Effect::Apps(AppsRequest)`. `AppsRequest` has `Refresh`, `Launch(String)`, `Close`, `Install(PathBuf)` and `Remove { id: String, state: bool }`. Then run the workspace check and give every `match` it names a line that does nothing yet, also in `reborn-ui` and `app/reborn`. Two in `crates/reborn-ui/src/screens.rs` must return something: the titles are `"Apps"` and `""`, and the skin keys are `keys!("apps")` and `keys!("app")`.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn-core mogrix_apps`
 
 ### R4 Apps on Home
@@ -828,7 +828,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/ui_mogrix_apps_tests.rs`
 - Red: `no_apps_leaves_home_unchanged`, `apps_stands_just_before_settings`, `selecting_it_opens_the_apps_screen`.
 - Fails with: no Apps row on Home
-- Green: Add `pub apps: AppsView` to `Ui`. Find the caller with `grep -rn "home_rows(" crates/reborn-ui/src` and add the row there. Leave `HOME_PLACES` alone. Map the key `apps` beside `"videos" => Screen::Videos`.
+- Green: Add `pub apps: AppsView` to `Ui`, with public fields `list: Vec<AppRow>` (`id`, `name`, `version`), `running: Option<String>` (the name) and `has_frame: bool`. `Ui::go` and `Ui::back` are private to the crate, so also add `pub fn show_app(&mut self, m: &mut AppModel, name: &str)`, which opens `Screen::AppRunning`, and `pub fn leave_app(&mut self, m: &mut AppModel, message: Option<&str>)`, which returns to Apps and shows the message as a toast. Find the caller with `grep -rn "home_rows(" crates/reborn-ui/src` and add the row there: `pages.rs` calls it once and `navigation.rs` twice (to keep the selected row), and all three must agree. Leave `HOME_PLACES` alone. Map the key `apps` beside `"videos" => Screen::Videos`.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn-ui mogrix_apps`
 
 ### R5 The Apps screen
@@ -836,7 +836,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Who: sonnet
 - Needs: R4
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/ui_mogrix_apps_list_tests.rs`
-- Red: `lists_name_and_version`, `select_asks_to_launch_that_app`, `back_returns_home`, `long_names_fit`, `works_with_a_skin`.
+- Red: `lists_name_and_version`, `select_asks_to_launch_that_app`, `back_returns_home`, `long_names_fit`, `works_with_a_skin` (with a skin loaded, the app names are in the drawn quads), `no_apps_left_shows_a_line` (after the last one is removed), `entering_home_or_apps_asks_for_a_refresh` (an app installed over SSH must show up without a restart).
 - Fails with: the Apps screen has no rows
 - Green: Follow how `Screen::Videos` is handled in `rows.rs`, `screens.rs`, `selects.rs` and `navigation.rs`. Reuse the normal list view.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn-ui mogrix_apps`
@@ -846,9 +846,9 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Who: sonnet
 - Needs: R5
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/ui_mogrix_apps_draw_tests.rs`
-- Red: `frame_is_one_full_screen_video_quad`, `starting_is_shown_before_the_first_frame`, `no_status_bar_over_the_app`, `skins_do_not_change_it`, `quick_menu_is_drawn_on_top`.
+- Red: `frame_is_one_full_screen_video_quad`, `starting_is_shown_before_the_first_frame`, `no_status_bar_over_the_app`, `skins_do_not_change_it`, `quick_menu_is_drawn_on_top`, `alert_toast_and_battery_banner_are_drawn_on_top`, `nothing_is_drawn_with_the_screen_off`.
 - Fails with: no `Tex::Video` quad is drawn
-- Green: Draw `Tex::Video` at 0, 0, 480, 360 when `ui.apps.has_frame`. Do not set `ui.video`: the film code clears it on every pass.
+- Green: Draw `Tex::Video` at 0, 0, 480, 360 when `ui.apps.has_frame`. `screens::draw` hands over to `skinned()` in its first lines: branch before that, but keep the black picture for `screen_off` and the update screen first. After the video quad call the normal `overlays`, or a dialog would take the buttons unseen. The screen change must not slide in or out of `AppRunning`. Do not set `ui.video`: the film code clears it on every pass.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn-ui mogrix_apps`
 
 ### R7 Close App in the Quick Menu
@@ -856,9 +856,9 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Who: sonnet
 - Needs: R6
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/ui_mogrix_apps_quick_tests.rs`
-- Red: `no_app_leaves_the_quick_menu_unchanged`, `close_app_is_first_and_selected`, `select_asks_to_close_and_shuts_the_menu`, `settings_shortcuts_are_off_while_an_app_runs`, `every_tile_fits_on_screen`, `no_two_tiles_overlap`.
+- Red: `no_app_leaves_the_quick_menu_unchanged`, `close_app_is_first_and_selected`, `select_asks_to_close_and_shuts_the_menu`, `settings_shortcuts_are_off_while_an_app_runs`, `every_tile_fits_on_screen`, `no_two_tiles_overlap` (both with an app running, with and without the Buttons tile), `tiles_without_an_app_are_where_they_were`.
 - Fails with: no Close App row
-- Green: Use the three functions in `crates/reborn-ui/src/quick_menu.rs`: `power_held`, `quick_menu_rows` and `quick_menu_action`. Also give the row its own place in `tile()` in `views_quick.rs`, which puts unknown keys on top of Power Off.
+- Green: Use the three functions in `crates/reborn-ui/src/quick_menu.rs`: `power_held`, `quick_menu_rows` and `quick_menu_action`. Also give the row its own place in `tile()` in `views_quick.rs`, which puts unknown keys on top of Power Off. Make `tile` `pub(crate)` for the tests and give it the keys of the bottom row in order instead of `four: bool`: Close App comes first there, and three to five tiles share the width evenly. Without an app the places must be exactly as before.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn-ui mogrix_apps`
 
 ### R8 Decide where each button goes
@@ -866,36 +866,46 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Who: sonnet
 - Needs: R7
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_input.rs`, `targets/y2/reborn/files/app_input_tests.rs`
-- Red: `wheel_goes_to_the_app`, `select_goes_down_and_up`, `short_back_is_sent_on_release`, `held_back_closes_and_sends_no_key`, `held_power_opens_the_quick_menu`, `short_power_goes_to_reborn`, `media_buttons_control_the_music`, `volume_goes_to_reborn`, `any_open_dialog_sends_nothing`, `select_held_when_a_dialog_opens_is_released`, `screen_off_sends_nothing`, `launch_press_does_not_reach_the_app`.
+- Red: `wheel_goes_to_the_app`, `select_goes_down_and_up`, `short_back_is_sent_on_release`, `held_back_closes_and_sends_no_key`, `held_power_opens_the_quick_menu`, `short_power_goes_to_reborn`, `media_buttons_control_the_music`, `volume_goes_to_reborn`, `any_open_dialog_sends_nothing`, `select_held_when_a_dialog_opens_is_released`, `screen_off_sends_nothing`, `launch_press_does_not_reach_the_app`, `held_next_seeks`, `wheel_and_select_reach_an_open_dialog`.
 - Fails with: `todo!()` in `AppInput::route`
-- Green: A pure `AppInput::route(NormalizedInput, dialog_open, screen_off) -> Vec<Routed>`, with `ToApp`, `Music(Effect)`, `CloseApp` and `Reborn`.
+- Green: `AppInput::route(&mut self, NormalizedInput, dialog_open, screen_off) -> Vec<Routed>`. It has no side effects but remembers which buttons are down. `Routed` is `Key(Key, bool)`, `Wheel(i32)`, `Music(Effect)`, `CloseApp` or `Reborn`. Also `blocked(&mut self) -> Vec<Routed>`, called on every pass while a dialog is open or the screen is off, which releases what the app still holds. With a dialog open or the screen off everything but the media buttons is `Reborn`, so that dialogs work and any button wakes the screen. Music acts on release; Previous and Next held seek, as elsewhere in Reborn. A wheel input is passed on with all its steps. Custom button layouts do not apply while an app runs.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_input`
 
 ### R9 Manage the running app
 - Kind: code
 - Who: sonnet
 - Needs: R8
-- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_manager_tests.rs`
-- Red: With `mogrix-testapp` and no graphics: `launch_shows_the_running_screen`, `exit_returns_to_apps`, `crash_returns_to_apps_with_a_message`, `freeze_then_close_returns`, `second_launch_is_refused`, `unknown_app_is_a_message`, `screen_off_hides_and_on_shows`, `five_idle_minutes_close_it`, `frame_asks_for_a_redraw`.
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_manager_tests.rs`
+- Red: With `mogrix-testapp` and no graphics: `launch_shows_the_running_screen`, `exit_returns_to_apps`, `crash_returns_to_apps_with_a_message`, `freeze_then_close_returns`, `second_launch_is_refused`, `unknown_app_is_a_message`, `screen_off_hides_and_on_shows`, `five_idle_minutes_close_it`, `leaving_the_running_screen_closes_the_app` (a Bluetooth remote or `rebornctl` can open Home by itself), `frame_asks_for_a_redraw`.
 - Fails with: `todo!()` in `AppManager`
-- Green: The tests find `mogrix-testapp` two folders above their own program (`current_exe`). A test app's `exec` is a small shell script (first line `#!/bin/sh`, mode 755) that starts `mogrix-testapp` with the mode. `AppManager` owns the `Session`. It returns simple changes for the caller to apply, and does not touch playback.
+- Green: The tests find `mogrix-testapp` two folders above their own program (`current_exe`). A test app's `exec` is a small shell script (first line `#!/bin/sh`, mode 755) that starts `mogrix-testapp` with the mode. `AppManager::new(root, user)` owns the `Session`: the root is `/data/apps` on the player and a temporary folder in tests. It fills `SpawnSpec` like this: `program` and `app_dir` from `catalog::installed`, no `args`, `state_dir` is `<root>/state/<id>` (create it if missing, and give it to the app's user), `log` is `app.log` in it, `user` is `Some(fsys::app_user())` and `max_processes` is `Some(32)` on the player, and both are `None` in tests and headless. It returns simple changes for the caller to apply, and does not touch playback.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_manager`
 
-### R10 Connect it to the main loop
+### R10 Show the app from the main loop
 - Kind: code
 - Who: sonnet
 - Needs: R9
-- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_loop_tests.rs`
-- Red: `apps_effect_reaches_the_manager`, `upload_happens_only_for_a_new_frame`, `upload_failure_closes_the_app`, `app_socket_wakes_the_loop`, `shutdown_kills_the_app`, `installed_apps_show_after_start`, `no_app_means_no_extra_wakeups` (the loop interval is unchanged). Test through small functions the hooks call.
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_loop_tests.rs`
+- Red: `apps_effect_reaches_the_manager`, `upload_happens_only_for_a_new_frame`, `upload_failure_closes_the_app`, `picture_returns_after_graphics_are_recreated`, `app_socket_wakes_the_loop`, `installed_apps_show_after_start`, `no_app_means_no_extra_wakeups` (the loop interval is unchanged; it passes at red), and `hooks_are_applied`: each hook call is in the transformed `main_loop.rs` and `effects.rs`, or all the others could pass with nothing connected. Test through small functions the hooks call.
 - Fails with: the hook functions are stubs that do nothing
-- Green: Ask for `Refresh` once at startup. Hooks: a `Runtime` field; one arm in `effect_inner`; `input()` in `main_loop.rs`, before `action_router.route`; a tick before `self.render(rt)`; the app socket added to the second `wait_with`; and the start of `shut_down`. Upload with `Renderer::video(&rgba, 480, 360)`. Update `last_activity` on app input.
+- Green: Ask for `Refresh` once at startup. Hooks: a `Runtime` field; one arm in `effect_inner`; a tick before `self.render(rt)`, which also uploads; and the app socket added to the second `wait_with`. Upload with `Renderer::video(&rgba, 480, 360)`, given to the hook as a closure, since tests have no `Renderer`. `recreate_graphics` in `runtime/sleep.rs` loses the texture: upload the session's frame again after it.
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
+
+### R13 Buttons, sleep and shutdown for the running app
+- Kind: code
+- Who: sonnet
+- Needs: R10
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_life_tests.rs`
+- Red: `input_goes_through_app_input_only_while_an_app_runs`, `app_input_counts_as_activity`, `app_input_asks_for_full_speed`, `dark_loop_is_not_used_while_an_app_runs`, `screen_off_tells_the_app`, `shutdown_sends_close_first_and_waits_at_most_2_seconds`, `shutdown_kills_an_app_that_does_not_close`, `suspend_does_not_lose_the_app`, `life_hooks_are_applied` (each hook call is in the transformed files).
+- Fails with: the hook functions are stubs that do nothing
+- Green: Hooks: in `input()` in `main_loop.rs`, before `action_router.route`, while the screen is `AppRunning`; there also update `last_activity` and call `interaction_hints.interactive()`, as the normal path does. `dark_and_quiet()` in `runtime/idle.rs` is false while a session exists, or the end of an app and its time limits would be noticed up to 5 seconds late. At the start of `shut_down` (Power Off, Restart and an empty battery all pass there) send CLOSE, poll until the app has ended or 2 seconds are over, and then drop the session: dropping alone kills it, and the game would lose its score. Read how `runtime/sleep.rs` prepares for suspend, and make sure that the app is told it is hidden before it.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
 
 ### R11 Nothing upstream broke
 - Kind: check
 - Who: sonnet
-- Needs: R10
-- Do: On `$W/ours/Y2Reborn` run the test command, `cargo fmt --all -- --check` and `clippy -D warnings`. Every test that passed in O4 must pass, unchanged. Make pictures of Home, Apps, a running app and the Quick Menu with `reborn-preview` or an added preview, and look at them. Save results to `docs/y2/evidence/R11.md`.
+- Needs: R13
+- Do: On `$W/ours/Y2Reborn` run the test command, `cargo +1.99.0 test -p mogrix-apphost --features testkit` (without the feature its larger tests silently do not run), `cargo +1.99.0 fmt --all -- --check` and `cargo +1.99.0 clippy --workspace --all-targets --locked --offline -- -D warnings`. Every test that passed in O4 must pass, unchanged. Make pictures of Home, Apps, a running app and the Quick Menu with `reborn-preview` or an added preview, and look at them. Save results to `docs/y2/evidence/R11.md`.
 - Test: `cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --workspace --locked --offline`
 
 ### R12 Build it for the player
@@ -989,7 +999,7 @@ Same rules as lane R: one worker at a time.
 ### D2 Install in the background
 - Kind: code
 - Who: sonnet
-- Needs: D1, R10
+- Needs: D1, R13
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/app_installer_tests.rs`
 - Red: `install_does_not_block_the_loop`, `result_message_for_each_error`, `only_one_at_a_time`, `cannot_update_a_running_app`, `list_refreshes_after_install`, `waiting_files_reach_the_ui`, `never_runs_the_stub`.
 - Fails with: `todo!()` in the installer
