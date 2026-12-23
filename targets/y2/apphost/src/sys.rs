@@ -212,6 +212,23 @@ pub fn fork_sleeper() -> io::Result<libc::pid_t> {
     Ok(pid)
 }
 
+/// A pipe that holds exactly `bytes`, both ends closed on exec. Reading does
+/// not block; writing does.
+pub fn sized_pipe(bytes: libc::c_int) -> io::Result<(io::PipeReader, io::PipeWriter)> {
+    let (read, write) = io::pipe()?;
+    // SAFETY: F_SETPIPE_SZ takes an integer, and the file is open.
+    let got = check(unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, bytes) })?;
+    if got != bytes {
+        return Err(io::Error::other(format!(
+            "a pipe of {bytes} bytes was asked for, and one of {got} given"
+        )));
+    }
+    // Each end has flags of its own. A new pipe has no others to keep.
+    // SAFETY: F_SETFL takes an integer, and the file is open.
+    check(unsafe { libc::fcntl(read.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) })?;
+    Ok((read, write))
+}
+
 /// A connected pair of `SOCK_SEQPACKET` sockets, closed on exec.
 pub fn socket_pair() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut pair = [0; 2];
@@ -235,16 +252,14 @@ pub struct Exec<'a> {
     pub args: &'a [CString],
     /// The whole environment, as `NAME=value`.
     pub env: &'a [CString],
-    /// The files that become numbers 0 to 4, the only ones left open.
-    pub files: [BorrowedFd<'a>; 5],
+    /// The files that become numbers 0 and up, the only ones left open.
+    pub files: &'a [BorrowedFd<'a>],
     pub user: Option<(libc::uid_t, libc::gid_t)>,
     pub max_processes: Option<u32>,
 }
 
-/// The first number that the new process does not keep.
-const FIRST_CLOSED: libc::c_int = 5;
-/// Copies are numbered from here, so that putting one on 0 to 4 cannot
-/// overwrite another that is still needed.
+/// Copies are numbered from here, so that putting one on its number cannot
+/// overwrite another that is still needed. There must be fewer files than this.
 const FIRST_COPY: libc::c_int = 10;
 
 fn high_copy(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
@@ -270,8 +285,11 @@ fn pointers(strings: &[CString]) -> Vec<*const libc::c_char> {
 /// when the whole process does.
 pub fn fork_exec(exec: &Exec<'_>) -> io::Result<libc::pid_t> {
     // All memory is allocated here: the child may not.
+    if exec.files.len() >= FIRST_COPY as usize {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let mut files = Vec::with_capacity(exec.files.len());
-    for file in exec.files {
+    for &file in exec.files {
         files.push(high_copy(file)?);
     }
     let args = pointers(exec.args);
@@ -344,20 +362,23 @@ fn run_child(
         let mut none: libc::sigset_t = std::mem::zeroed();
         must!(libc::sigemptyset(&mut none));
         must!(libc::sigprocmask(libc::SIG_SETMASK, &none, ptr::null_mut()));
-        for (number, file) in (0..FIRST_CLOSED).zip(files) {
+        // The first number that the new process does not keep.
+        let mut first_closed: libc::c_int = 0;
+        for file in files {
             // The source is higher, so this also clears close-on-exec.
-            must!(libc::dup2(file.as_raw_fd(), number));
+            must!(libc::dup2(file.as_raw_fd(), first_closed));
+            first_closed += 1;
         }
         // Marked rather than closed, so that `report` lasts until exec.
         if libc::syscall(
             libc::SYS_close_range,
-            FIRST_CLOSED as libc::c_uint,
+            first_closed as libc::c_uint,
             libc::c_uint::MAX,
             libc::CLOSE_RANGE_CLOEXEC,
         ) == -1
         {
             // Before Linux 5.11 there is no such call or no such flag.
-            must!(close_listed_on_exec());
+            must!(close_listed_on_exec(first_closed));
         }
         // When memory runs out the app is ended, not its host. Before the limit
         // on open files, which the host's own may exceed until exec, and before
@@ -397,9 +418,9 @@ fn run_child(
     errno()
 }
 
-/// Sets close-on-exec on every open file from `FIRST_CLOSED` up, as listed in
+/// Sets close-on-exec on every open file from `first` up, as listed in
 /// `/proc/self/fd`. Returns -1 on failure, with `errno` set. Async-signal-safe.
-fn close_listed_on_exec() -> libc::c_int {
+fn close_listed_on_exec(first: libc::c_int) -> libc::c_int {
     // SAFETY: the path is NUL-terminated.
     let folder = unsafe {
         libc::open(
@@ -442,7 +463,7 @@ fn close_listed_on_exec() -> libc::c_int {
                     number.checked_mul(10)?.checked_add_unsigned(digit)
                 },
             );
-            if let Some(number) = number.filter(|&number| number >= FIRST_CLOSED) {
+            if let Some(number) = number.filter(|&number| number >= first) {
                 // SAFETY: F_SETFD takes an integer.
                 if unsafe { libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
                     return -1;
