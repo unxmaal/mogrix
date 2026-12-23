@@ -595,19 +595,43 @@ static void MOGRIX_HandleMessage(_THIS, const MOGRIX_Message *message)
     }
 }
 
+/* A game may look at the button only once a picture, so a Select that is up
+   again at once would not be seen. Its up, and all that follows it, is left for
+   the next PumpEvents. */
+static SDL_bool MOGRIX_EndsPress(const MOGRIX_Message *message)
+{
+    return message->type == MOGRIX_KEY && message->a == MOGRIX_SELECT &&
+           message->b == 0 && mogrix.select == MOGRIX_SELECT_BUTTON;
+}
+
 static void MOGRIX_PumpEvents(_THIS)
 {
+    SDL_bool pressed = SDL_FALSE; /* the button went down in this call */
+
     MOGRIX_Receive();
     while (mogrix.handled < mogrix.queued) {
         /* A copy: handling it may read more and move the queue. */
-        const MOGRIX_Message message = mogrix.queue[mogrix.handled++];
+        const MOGRIX_Message message = mogrix.queue[mogrix.handled];
+        const SDL_bool was_down = mogrix.select == MOGRIX_SELECT_BUTTON;
 
+        if (pressed && MOGRIX_EndsPress(&message)) {
+            break;
+        }
+        ++mogrix.handled;
         MOGRIX_HandleMessage(_this, &message);
+        if (!was_down && mogrix.select == MOGRIX_SELECT_BUTTON) {
+            pressed = SDL_TRUE;
+        }
     }
-    mogrix.handled = mogrix.queued = 0;
+    mogrix.queued -= mogrix.handled;
+    if (mogrix.queued) {
+        SDL_memmove(mogrix.queue, mogrix.queue + mogrix.handled,
+                    mogrix.queued * sizeof(*mogrix.queue));
+    }
+    mogrix.handled = 0;
     /* After what the host had sent. It is not due again at once after a
        CLOSE. */
-    if (mogrix.gone && SDL_GetTicks64() >= mogrix.quit_again) {
+    if (mogrix.gone && !mogrix.queued && SDL_GetTicks64() >= mogrix.quit_again) {
         MOGRIX_Quit();
     }
     MOGRIX_Flush();

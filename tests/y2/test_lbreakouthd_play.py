@@ -7,8 +7,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
-import pytest
-
 from mogrix.y2.hostsim import SELECT
 from tests.y2.lbhelpers import (
     find_paddle,
@@ -88,11 +86,6 @@ def test_select_launches_the_ball(tmp_path):
         wait_fired(sim, paddle)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the SDL driver hands on a down and up that come together at once, "
-    "and the game reads the button's state once a frame, so it never sees it",
-)
 def test_a_quick_select_launches_the_ball(tmp_path):
     with ball_on_the_paddle(tmp_path) as (sim, paddle):
         sim.key(SELECT, True)

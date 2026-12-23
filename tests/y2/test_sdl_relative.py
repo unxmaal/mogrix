@@ -277,6 +277,46 @@ def test_a_change_of_mode_sends_nothing(program):
     assert lines == ["relative 0 mode 1", "relative 0 mode 0"] * 2
 
 
+def test_a_quick_select_is_seen_down_once(program):
+    """A game may look at the button only once a picture, and not at events."""
+    sim = program()
+    sign(sim, "relative on")
+    for _ in range(2):
+        sim.key(SELECT, True)
+        sim.key(SELECT, False)
+        sign(sim, "state")
+        sign(sim, "state")
+    # Also when the button was down before.
+    select(sim, True)
+    for down in (False, True, False):
+        sim.key(SELECT, down)
+    sign(sim, "state")
+    sign(sim, "state")
+    output, window = end(sim)
+    quick = [mousedown(window), mouseup(window)]
+    # The third is let go of and pressed again in one PumpEvents.
+    let_go = mouseup(window).replace("held 0", "held 1")
+    assert events(output) == [*quick * 2, mousedown(window), let_go, *quick]
+    assert states(output) == [state(0, buttons=LEFT), state(0)] * 3
+
+
+def test_a_lost_host_is_told_after_a_quick_select(program):
+    sim = program()
+    sign(sim, "relative on")
+    sim.key(SELECT, True)
+    sim.key(SELECT, False)
+    sim.wheel(1)
+    sim.disconnect()
+    sign(sim, "nothing")
+    assert "quit" not in log(sim).splitlines()
+    sign(sim, "pumps")
+    sign(sim, "end")
+    output = finish(sim)
+    (window,) = windows_of(output)
+    seen = [line for line in output.splitlines() if line in ("quit", *events(output))]
+    assert seen == [mousedown(window), mouseup(window), motion(16, window), "quit"]
+
+
 def test_order_of_wheel_select_and_back_is_kept(program):
     sim = program()
     sign(sim, "relative on")
@@ -287,10 +327,11 @@ def test_order_of_wheel_select_and_back_is_kept(program):
     sim.wheel(2)
     sim.key(BACK, True)
     sim.key(BACK, False)
+    sign(sim, "pumps")  # a quick Select takes more than one
     output, window = end(sim)
     assert events(output) == [
         motion(16, window),
-        mousedown(window, held=0),
+        mousedown(window),
         motion(-16, window, buttons=LEFT),
         mouseup(window),
         motion(32, window),
