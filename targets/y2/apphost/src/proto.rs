@@ -93,7 +93,7 @@ impl ToApp {
             ToApp::Wheel { clicks } => pack(104, 0, clicks),
             ToApp::Close => pack(105, 0, 0),
             ToApp::Visible { visible } => pack(106, 0, i32::from(visible)),
-            ToApp::Quiet => todo!(),
+            ToApp::Quiet => pack(107, 0, 0),
         }
     }
 
@@ -109,7 +109,7 @@ impl ToApp {
             104 => Ok(ToApp::Wheel { clicks: b }),
             105 => Ok(ToApp::Close),
             106 => Ok(ToApp::Visible { visible: flag(b)? }),
-            107 => todo!(),
+            107 => Ok(ToApp::Quiet),
             other => Err(ProtoError::UnknownType(other)),
         }
     }

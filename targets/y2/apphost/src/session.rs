@@ -19,6 +19,8 @@ const EXIT_LIMIT: Duration = Duration::from_secs(2);
 const CLOSE_LIMIT: Duration = Duration::from_secs(2);
 /// How long an app may go without input before it is closed.
 const IDLE_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// The same for an app with sound, which may be in use with nobody pressing.
+const SOUND_IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// The longest that dropping a `Session` waits for its app to be reaped.
 const DROP_LIMIT: Duration = Duration::from_millis(500);
 /// The most reads in one `poll`. An app that keeps the protocol has at most 3
@@ -66,6 +68,7 @@ pub enum Reason {
 pub enum Key {
     Select,
     Back,
+    /// Only an app with sound is sent this one and the two after it.
     PlayPause,
     Next,
     Previous,
@@ -92,7 +95,8 @@ pub enum Fault {
 ///
 /// Only `send_key` and `send_wheel` are input. Five minutes without any, from
 /// the start or from the last, and `poll` does what `close` does. Frames and
-/// visibility do not count.
+/// visibility do not count. An app with sound has 30 minutes, and `keep_alive`
+/// counts for it as input does.
 ///
 /// Dropping it kills the app's process group and reaps the app, waiting at most
 /// half a second for that. An app that takes longer to die, or a log that takes
@@ -101,6 +105,10 @@ pub enum Fault {
 pub struct Session {
     /// Only `drop` takes it away.
     app: Option<App>,
+    /// The app is one with sound.
+    sound: bool,
+    /// QUIET is to be sent after WELCOME.
+    quieted: bool,
     /// The app's exit status has been collected and its log is complete.
     collected: bool,
     /// Readable when the app's process has ended.
@@ -135,6 +143,7 @@ impl Session {
     /// As with `spawn`, the app is killed when the calling *thread* exits.
     pub fn start(spec: SpawnSpec, now: Instant) -> io::Result<Session> {
         // An error from here on drops `app`, which kills and reaps it.
+        let sound = spec.sound;
         let app = spawn(spec)?;
         let pid = libc::pid_t::try_from(app.pid()).map_err(|_| ErrorKind::InvalidData)?;
         let process = sys::process_fd(pid)?;
@@ -143,6 +152,8 @@ impl Session {
         watch.add(process.as_fd())?;
         Ok(Session {
             app: Some(app),
+            sound,
+            quieted: false,
             collected: false,
             process,
             watch,
@@ -191,7 +202,8 @@ impl Session {
     }
 
     /// A button going down or up. It is dropped, without an error, before
-    /// WELCOME, after `close` and after the end.
+    /// WELCOME, after `close` and after the end. A media button for an app
+    /// without sound is dropped here, and does not count as input.
     ///
     /// This never waits. If the app has stopped reading and the socket is full,
     /// the app is killed and the next `poll` reports `Io(WouldBlock)`.
@@ -199,7 +211,11 @@ impl Session {
         let key = match key {
             Key::Select => 1,
             Key::Back => 2,
-            Key::PlayPause | Key::Next | Key::Previous => todo!(),
+            // An app without sound is never sent these.
+            Key::PlayPause | Key::Next | Key::Previous if !self.sound => return,
+            Key::PlayPause => 3,
+            Key::Next => 4,
+            Key::Previous => 5,
         };
         self.input(ToApp::Key { key, down }, now);
     }
@@ -209,19 +225,34 @@ impl Session {
         self.input(ToApp::Wheel { clicks }, now);
     }
 
-    /// Tells an app with sound to stop it.
+    /// Tells an app with sound to stop it. Asked before WELCOME, it is sent
+    /// after it. For an app without sound, or one that is closing or gone, this
+    /// does nothing. Never waits; a full socket is as for `send_key`.
     pub fn quiet(&mut self) {
-        todo!()
+        if !self.sound || self.closing.is_some() {
+            return;
+        }
+        if self.welcomed {
+            // The time counts only if the app is found to have hung up.
+            self.tell(ToApp::Quiet, Instant::now());
+        } else {
+            self.quieted = true;
+        }
     }
 
-    /// Puts the idle close of an app with sound off.
-    pub fn keep_alive(&mut self, _now: Instant) {
-        todo!()
+    /// Puts the idle close of an app with sound off, as input at `now` would.
+    /// An earlier time than the last input changes nothing, and neither does
+    /// this for an app without sound.
+    pub fn keep_alive(&mut self, now: Instant) {
+        if self.sound {
+            self.last_input = self.last_input.max(now);
+        }
     }
 
-    /// The read end of the app's sound pipe.
+    /// The read end of the app's sound pipe, as `App::take_sound` gives it.
+    /// It can also be taken after the end.
     pub fn take_sound(&mut self) -> Option<PipeReader> {
-        todo!()
+        self.app.as_mut().and_then(App::take_sound)
     }
 
     /// Whether the app can be seen, which it can at first. A change made before
@@ -273,7 +304,12 @@ impl Session {
         if let Some(reason) = self.failed {
             return Err(reason);
         }
-        if now.saturating_duration_since(self.last_input) >= IDLE_LIMIT {
+        let idle_limit = if self.sound {
+            SOUND_IDLE_LIMIT
+        } else {
+            IDLE_LIMIT
+        };
+        if now.saturating_duration_since(self.last_input) >= idle_limit {
             self.close(now);
         }
         // Asked before reading: if it has ended, all it sent is waiting.
@@ -370,6 +406,9 @@ impl Session {
             // What was asked for while it could not yet be told.
             if !self.visible {
                 self.send(ToApp::Visible { visible: false }, now)?;
+            }
+            if self.quieted {
+                self.send(ToApp::Quiet, now)?;
             }
             if self.closing.is_some() {
                 self.send(ToApp::Close, now)?;
