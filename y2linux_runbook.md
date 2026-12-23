@@ -837,6 +837,13 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Do: In a scratch folder, get one Rockbox game that A1 recommends to run in the pretend player with our SDL2, at 480x360, with wheel, Select and Back. Stop after one working day. Write in `docs/y2/evidence/A2.md`: what had to be changed, how much of it the next Rockbox game would share, a picture, and a yes or no on Rockbox as a source of apps. The trial's code is not merged; a yes becomes new `code` tasks.
 - Test: `test -s docs/y2/evidence/A2.md`
 
+### A3 Simon Tatham's Puzzles as a trial
+- Kind: check
+- Who: sonnet
+- Needs: A1
+- Do: As A2, in a scratch folder: a small SDL2 front end that runs a few of the puzzles in the pretend player at 480x360 with wheel, Select and Back. Try one that needs two directions of movement and one that needs both kinds of click. Write in `docs/y2/evidence/A3.md`: the size of the front end, how each puzzle felt to steer (count the clicks), which puzzles would work and which would not, pictures, and a yes or no. The trial's code is not merged.
+- Test: `test -s docs/y2/evidence/A3.md`
+
 ## Lane R: Reborn
 
 One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic goes in new files under `targets/y2/reborn/files/`. Keep each edit to an upstream file under about ten lines, with `expected_count: 1`. Before any Cargo command here run `export PKG_CONFIG_PATH=/mnt/build/y2/prefix/hostlibs/lib/pkgconfig LD_LIBRARY_PATH=/mnt/build/y2/prefix/hostlibs/lib`: with Ubuntu's FFmpeg 6, 48 of Reborn's sound and film tests fail (O4). Always run Reborn's Cargo commands from inside its folder, or Cargo misses the vendored crates. `files/<name>.rs` is added as module `<name>` in the `src/` folder of the crate it belongs to: names starting `core_` go to `crates/reborn-core`, `ui_` to `crates/reborn-ui`, and `app_` to `app/reborn`. Every task must also leave `cargo +1.99.0 check --workspace --all-targets` passing. Reborn's own style rules apply: run `cargo fmt` and `clippy` on the transformed tree. Unmodified Reborn already has 11 `cargo fmt` hunks in five files; add none. Run the whole `architecture_guard` test, not one test of it: it also reads our test files, and forbids file, process and time calls in `reborn-core` and `reborn-ui` that a test may be tempted to use. Run Cargo with `-j 4`.
