@@ -67,6 +67,7 @@ fn shell(command: &str) -> bool {
         log: folder.0.join("log"),
         user: None,
         max_processes: None,
+        sound: false,
     };
     let mut child = {
         let _starting = starting();

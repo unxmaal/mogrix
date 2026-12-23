@@ -42,6 +42,8 @@ pub struct SpawnSpec {
     pub user: Option<User>,
     /// `None` leaves the process limit as it is.
     pub max_processes: Option<u32>,
+    /// The app is given a pipe to write its sound to.
+    pub sound: bool,
 }
 
 /// A started app. Dropping it kills its process group and collects its status.
@@ -63,6 +65,11 @@ impl App {
     /// The host's end of the app's socket.
     pub fn socket(&self) -> BorrowedFd<'_> {
         self.socket.as_fd()
+    }
+
+    /// The read end of the app's sound pipe.
+    pub fn take_sound(&mut self) -> Option<PipeReader> {
+        None
     }
 
     /// The frame memory the app was given.

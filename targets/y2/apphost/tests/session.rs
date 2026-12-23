@@ -98,6 +98,7 @@ fn spec(folder: &Folder, program: &str, args: &[&str]) -> SpawnSpec {
         log: folder.0.join("app.log"),
         user: None,
         max_processes: None,
+        sound: false,
     }
 }
 

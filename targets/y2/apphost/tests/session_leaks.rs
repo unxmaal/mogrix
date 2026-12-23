@@ -39,6 +39,7 @@ fn start(folder: &Path, mode: &str) -> Session {
         log: folder.join("app.log"),
         user: None,
         max_processes: None,
+        sound: false,
     };
     Session::start(spec, Instant::now()).unwrap()
 }
@@ -152,6 +153,7 @@ fn one(folder: &Path, way: usize) {
                 log: folder.join("app.log"),
                 user: None,
                 max_processes: None,
+                sound: false,
             };
             assert!(Session::start(spec, Instant::now()).is_err());
         }

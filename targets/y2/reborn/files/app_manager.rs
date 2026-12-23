@@ -205,6 +205,7 @@ impl AppManager {
             state_dir,
             user: self.user,
             max_processes: self.user.map(|_| PROCESS_LIMIT),
+            sound: false,
         };
         Session::start(spec, now)
     }

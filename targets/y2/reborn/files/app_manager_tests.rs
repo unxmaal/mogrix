@@ -385,6 +385,7 @@ fn state_folder_is_reachable_under_umask_077() {
         log: folder.0.join("log"),
         user: None,
         max_processes: None,
+        sound: false,
     };
     let mut child = {
         let _starting = starting();

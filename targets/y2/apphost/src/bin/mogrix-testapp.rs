@@ -36,6 +36,7 @@ enum Mode {
     BadBuffer,
     BadVersion,
     Report,
+    Sound,
 }
 
 impl Mode {
@@ -52,6 +53,7 @@ impl Mode {
             "badbuffer" => Mode::BadBuffer,
             "badversion" => Mode::BadVersion,
             "report" => Mode::Report,
+            "sound" => Mode::Sound,
             _ => return None,
         })
     }
