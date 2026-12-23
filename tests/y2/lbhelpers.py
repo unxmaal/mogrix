@@ -26,6 +26,12 @@ After every fade the game throws away all input for up to half a second, and
 menu items fade in over about a second. So every function here waits for the
 picture to settle before it sends input to a menu. A running game never stands
 still: there, wait for a condition with `wait_for_picture`.
+
+A prompt or a message is the game's picture, darkened, with text on it:
+`wait_darkened` waits for one. To get to the end of a game without playing
+one, write a saved game with one life into HOME (`write_save`), resume it
+(`resume_game`) and lose the ball (`lose_ball`). `close_game` closes the game
+as the player does.
 """
 
 from __future__ import annotations
@@ -312,3 +318,138 @@ def save_picture(sim: HostSim, task: str, name: str, frame=None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     sim.save_png(path, frame)
     return path
+
+
+#: The levels that the game comes with.
+ORIGINAL = "LBreakoutHD"
+#: The position of Resume Game in the main menu, and Hard in the difficulties.
+_RESUME, _HARD = 1, 4
+#: Seconds the player gives an app to exit after CLOSE.
+CLOSE_LIMIT = 2.0
+
+
+def brightness(frame: bytes) -> float:
+    """The average of the green of some of the pixels, 0 to 255."""
+    greens = frame[1 :: 4 * _STEP]
+    return sum(greens) / len(greens)
+
+
+def lose_ball(sim: HostSim, level: bytes, ready, timeout=60.0) -> bytes:
+    """Fire the ball and leave the paddle where it is, until `ready`.
+
+    `level` is a picture of the level. `ready(dark, still)` is asked about
+    each frame: how bright it is, as a share of the level's, and for how many
+    seconds it has not changed. The ball is fired again whenever a bright
+    picture stands still, as then it lies on the paddle: it can have stuck
+    there, or be the next one, after a life that was won and one lost.
+    """
+    normal = brightness(level)
+    sim.tap(SELECT)
+    end = time.monotonic() + timeout
+    last, since = None, time.monotonic()
+    while True:
+        frame = sim.wait_frame()
+        now = time.monotonic()
+        if frame != last:
+            last, since = frame, now
+        dark, still = brightness(frame) / normal, now - since
+        if ready(dark, still):
+            return frame
+        assert now < end, "the ball was not lost in time"
+        if dark > 0.6 and still > 1.5:
+            sim.tap(SELECT)
+            since = time.monotonic()
+
+
+def at_a_prompt(dark: float, still: float) -> bool:
+    """For `lose_ball`: a prompt or a message is shown."""
+    return 0 < dark < 0.5 and still > 0.5
+
+
+def wait_darkened(sim: HostSim, level: bytes, timeout=10.0) -> bytes:
+    """A prompt or message, shown over the level of which `level` is a picture."""
+    normal = brightness(level)
+    last, since = None, time.monotonic()
+
+    def ready(frame):
+        nonlocal last, since
+        if frame != last:
+            last, since = frame, time.monotonic()
+        return at_a_prompt(brightness(frame) / normal, time.monotonic() - since)
+
+    return wait_for_picture(sim, "prompt or message", ready, timeout)
+
+
+def press_back(sim: HostSim) -> None:
+    """Back as the player sends it: down and up at once, when it is let go."""
+    sim.key(BACK, True)
+    sim.key(BACK, False)
+
+
+def close_game(sim: HostSim, moment: str) -> float:
+    """Close the game, which must end by itself in time. The seconds it took."""
+    started = time.monotonic()
+    code = sim.close()
+    seconds = time.monotonic() - started
+    log = sim.log_path.read_text(errors="replace")
+    assert code == 0, f"close at {moment}: exit code {code}\n{log}"
+    assert seconds < CLOSE_LIMIT, f"close at {moment} took {seconds:.2f} s"
+    print(f"close at {moment}: {seconds:.3f} s")
+    return seconds
+
+
+def save_path(home) -> Path:
+    """The saved game."""
+    return Path(home) / ".lbreakouthd" / "lbreakouthd.sav"
+
+
+def write_save(home, *, levelset=ORIGINAL, level=0, score=0, lives=1) -> None:
+    """Write a saved game of one player on Hard, for Resume Game."""
+    path = save_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"levelset={levelset}\ndifficulty={_HARD}\ncurplayer=0\nplayers=1\n"
+        f"player0 {{\n\tname=Player\n\tlevel={level}\n"
+        f"\tscore={score}\n\tlives={lives}\n}}\n"
+    )
+
+
+def read_save(home) -> dict[str, str]:
+    """The saved game's values by name, those of its one player too."""
+    lines = save_path(home).read_text().splitlines()
+    return dict(line.strip().split("=", 1) for line in lines if "=" in line)
+
+
+def chart_path(home) -> Path:
+    return Path(home) / ".lbreakouthd" / "lbreakouthd.hscr"
+
+
+def write_chart(home, levelset=ORIGINAL, score=-1) -> None:
+    """A high score chart whose ten entries are all so low that any score fits."""
+    path = chart_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entries = "".join(
+        f"\tentry{i}{{\n\t\tname=Low\n\t\tlevel=0\n\t\tscore={score}\n\t}}\n"
+        for i in range(10)
+    )
+    path.write_text(f"chartnum=1\nchart0{{\n\tname={levelset}\n{entries}}}\n")
+
+
+def chart_scores(home, name="Player") -> list[int]:
+    """The scores that `name` has in the high score charts."""
+    scores, found = [], False
+    for line in chart_path(home).read_text().splitlines():
+        key, _, value = line.strip().partition("=")
+        if key == "name":
+            found = value == name
+        elif key == "score" and found:
+            scores.append(int(value))
+    return scores
+
+
+def resume_game(sim: HostSim) -> bytes:
+    """From the main menu, choose Resume Game. A picture of the level."""
+    wait_menu(sim)
+    menu = turn(sim, _RESUME)
+    sim.tap(SELECT)
+    return wait_playing(sim, menu)
