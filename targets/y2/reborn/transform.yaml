@@ -51,6 +51,9 @@ add_files:
     to: app/reborn/src/app_installer.rs
   - from: files/app_installer_tests.rs
     to: app/reborn/src/app_installer_tests.rs
+  # Installing, updating and removing on the player (task D3).
+  - from: files/ui_mogrix_apps_install_tests.rs
+    to: crates/reborn-ui/src/ui_mogrix_apps_install_tests.rs
 
 text_replacements:
   # The guard keeps device paths and starting programs inside reborn-platform.
@@ -198,7 +201,7 @@ text_replacements:
     replace: |2
               Screen::Home => Page::rows(crate::ui_mogrix_apps::with_apps(
                   home_rows(&m.settings, ui.home_shelves(tracks)),
-                  !ui.apps.list.is_empty(),
+                  ui.apps.any(),
               )),
     expected_count: 1
   - file: crates/reborn-ui/src/navigation.rs
@@ -228,7 +231,7 @@ text_replacements:
     match: |2
                   Self::keep_home_focus(m, tracks, &effect);
     replace: |2
-                  Self::keep_home_focus(m, tracks, &effect, !self.apps.list.is_empty());
+                  Self::keep_home_focus(m, tracks, &effect, self.apps.any());
     expected_count: 1
 
   # The Apps screen (task R5): its tests borrow upstream's small test skin.
@@ -259,13 +262,13 @@ text_replacements:
               Screen::Music => Page::rows(music(ui, m, tracks)),
     replace: |2
               Screen::Music => Page::rows(music(ui, m, tracks)),
-              Screen::Apps => crate::ui_mogrix_apps::page(&ui.apps),
+              Screen::Apps => crate::ui_mogrix_apps::page(ui),
     expected_count: 1
   - file: crates/reborn-ui/src/actions.rs
     match: |2
               if let Some(screen) = route(key) {
     replace: |2
-              if let Some(effect) = crate::ui_mogrix_apps::select(key) {
+              if let Some(effect) = self.select_app(m, key) {
                   return effect;
               }
               if let Some(screen) = route(key) {
@@ -275,6 +278,10 @@ text_replacements:
               let tracks = std::mem::take(&mut model.library.tracks);
               let effect = self.action(model, &tracks, action);
     replace: |2
+              // What this press was meant for has just gone (mogrix).
+              if !model.screen_off && self.apps.drops(action) {
+                  return Effect::None;
+              }
               let tracks = std::mem::take(&mut model.library.tracks);
               let before = model.screen;
               let effect = self.action(model, &tracks, action);
@@ -657,4 +664,50 @@ text_replacements:
       [[bin]]
       name = "reborn"
       path
+    expected_count: 1
+
+  # Installing, updating and removing on the player (task D3): the menu of an app, whose
+  # questions are open as that menu too, and the dialog they are drawn as.
+  - file: crates/reborn-ui/src/rows.rs
+    match: |2
+                  Screen::Queue => self.up_next_menu(m, key),
+    replace: |2
+                  Screen::Queue => self.up_next_menu(m, key),
+                  Screen::Apps => self.apps.menu(key),
+    expected_count: 1
+  - file: crates/reborn-ui/src/context_menus.rs
+    match: |2
+              if menu_key == "book_speed" {
+    replace: |2
+              if m.screen == Screen::Apps {
+                  return self.app_menu_action(m, menu_key);
+              }
+              if menu_key == "book_speed" {
+    expected_count: 1
+  - file: crates/reborn-ui/src/up_next.rs
+    match: |2
+              if key == "selection" {
+                  let n = self.selecting(m).map_or(0, |s| s.keys.len());
+    replace: |2
+              if let Some(line) = self.apps.menu_line(key) {
+                  return Some(("Options".into(), line));
+              }
+              if key == "selection" {
+                  let n = self.selecting(m).map_or(0, |s| s.keys.len());
+    expected_count: 1
+  - file: crates/reborn-ui/src/screens.rs
+    match: |
+      fn modal(c: &mut Canvas, ui: &Ui, m: &AppModel, tracks: &[Track]) {
+    replace: |
+      fn modal(c: &mut Canvas, ui: &Ui, m: &AppModel, tracks: &[Track]) {
+          if crate::ui_mogrix_apps::draw_question(c, ui, m) {
+              return;
+          }
+    expected_count: 1
+  - file: crates/reborn-ui/src/screens.rs
+    match: |2
+              && views_quick::sheet_modal(m)
+    replace: |2
+              && views_quick::sheet_modal(m)
+              && !crate::ui_mogrix_apps::draw_question(c, ui, m)
     expected_count: 1

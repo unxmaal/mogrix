@@ -1,0 +1,561 @@
+//! Installing, updating and removing apps with only the wheel, Select, a held Select and Back.
+use super::*;
+use crate::skin::tests::{compile_test, LIST};
+use crate::tests::drawn_text;
+use reborn_core::AppsRequest;
+use reborn_graphics::Quad;
+
+const NOT_SIGNED: &str = "This app isn't signed for this player";
+/// 32 characters each, the most an app may have.
+const LONG_NAME: &str = "Nonograms and Number Puzzles Pro";
+const LONG_VERSION: &str = "2026.12.23-beta.10+nightly.build";
+
+fn app(id: &str, name: &str, version: &str) -> AppRow {
+    AppRow {
+        id: id.into(),
+        name: name.into(),
+        version: version.into(),
+    }
+}
+
+fn file(id: &str, name: &str, version: &str) -> WaitingRow {
+    WaitingRow {
+        path: format!("/media/sd/Apps/{id}-{version}.run").into(),
+        trusted: true,
+        id: id.into(),
+        name: name.into(),
+        version: version.into(),
+        size: 3_400_000,
+    }
+}
+
+fn untrusted() -> WaitingRow {
+    WaitingRow {
+        path: "/media/sd/Apps/odd.run".into(),
+        name: "odd.run".into(),
+        size: 9_000,
+        ..WaitingRow::default()
+    }
+}
+
+fn breakout() -> AppRow {
+    app("lbreakouthd", "LBreakoutHD", "1.2.4")
+}
+
+/// The Apps screen, opened from Home, with these apps and files.
+fn on_apps(list: &[AppRow], waiting: &[WaitingRow]) -> (Ui, AppModel) {
+    let (mut ui, mut m) = on_home();
+    ui.set_apps(&mut m, list.to_vec());
+    ui.set_waiting(&mut m, waiting.to_vec());
+    focus(&mut ui, &mut m, "Apps");
+    press(&mut ui, &mut m);
+    assert_eq!(m.screen, Screen::Apps);
+    (ui, m)
+}
+
+fn on_home() -> (Ui, AppModel) {
+    let m = AppModel {
+        screen: Screen::Home,
+        ..Default::default()
+    };
+    (Ui::default(), m)
+}
+
+/// What the screen's rows say: `label | secondary`.
+fn rows(ui: &Ui, m: &AppModel) -> Vec<String> {
+    let rows = ui.rows(m, &[]).into_iter();
+    rows.map(|r| format!("{} | {}", r.label, r.secondary))
+        .collect()
+}
+
+/// The same for the open menu or question.
+fn choices(ui: &Ui, m: &AppModel) -> Vec<String> {
+    let rows = ui.modal_rows(m, &[]).into_iter();
+    rows.map(|r| r.label).collect()
+}
+
+fn focused(ui: &Ui, m: &AppModel) -> String {
+    let rows = ui.rows(m, &[]);
+    rows.get(m.navigation.focus)
+        .map(|r| format!("{} | {}", r.label, r.secondary))
+        .unwrap_or_default()
+}
+
+/// Turns the wheel to the row that starts with this.
+fn focus(ui: &mut Ui, m: &mut AppModel, row: &str) {
+    let all = rows(ui, m);
+    let at = all.iter().position(|r| r.starts_with(row));
+    let at = at.unwrap_or_else(|| panic!("no row {row}: {all:?}"));
+    while m.navigation.focus < at {
+        turn(ui, m);
+    }
+    while m.navigation.focus > at {
+        ui.model_action(m, Action::WheelCounterClockwise(1));
+    }
+}
+
+fn turn(ui: &mut Ui, m: &mut AppModel) {
+    assert_eq!(
+        ui.model_action(m, Action::WheelClockwise(1)),
+        Effect::None,
+        "the wheel only moves"
+    );
+}
+
+fn press(ui: &mut Ui, m: &mut AppModel) -> Effect {
+    ui.model_action(m, Action::Select)
+}
+
+fn hold(ui: &mut Ui, m: &mut AppModel) {
+    assert_eq!(ui.model_action(m, Action::ContextMenu), Effect::None);
+}
+
+fn back(ui: &mut Ui, m: &mut AppModel) {
+    assert_eq!(ui.model_action(m, Action::Back), Effect::None);
+}
+
+/// Without spaces, as the drawn text has none between its lines.
+fn squeeze(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn drawn(ui: &Ui, m: &AppModel) -> String {
+    squeeze(&drawn_text(&ui.draw(m, &[], false)))
+}
+
+/// All of these are drawn. What follows a heading is looked for after it, not in the list below.
+fn assert_drawn(ui: &Ui, m: &AppModel, words: &[&str]) {
+    let mut drawn = drawn(ui, m);
+    for words in words {
+        let at = drawn.find(&squeeze(words));
+        let at = at.unwrap_or_else(|| panic!("{words} not in {drawn}"));
+        if words.ends_with('?') || *words == "Options" {
+            drawn.drain(..at);
+        }
+    }
+}
+
+fn skins() -> [Option<std::rc::Rc<crate::skin::Skin>>; 2] {
+    [None, Some(std::rc::Rc::new(compile_test(LIST).unwrap()))]
+}
+
+fn install(file: &WaitingRow) -> Effect {
+    Effect::Apps(AppsRequest::Install(file.path.clone()))
+}
+
+fn remove(id: &str, state: bool) -> Effect {
+    let id = id.into();
+    Effect::Apps(AppsRequest::Remove { id, state })
+}
+
+/// Opens the question about removing LBreakoutHD.
+fn ask_to_remove(ui: &mut Ui, m: &mut AppModel) {
+    focus(ui, m, "LBreakoutHD");
+    hold(ui, m);
+    assert_eq!(choices(ui, m), ["Remove"]);
+    assert_eq!(press(ui, m), Effect::None, "it asks first");
+}
+
+#[test]
+fn waiting_file_is_listed_as_install_or_update() {
+    let new = file("chess", "Chess", "0.9");
+    let newer = file("lbreakouthd", "LBreakoutHD", "1.3");
+    let (mut ui, mut m) = on_apps(&[breakout()], &[new.clone(), newer.clone(), untrusted()]);
+    let expected = [
+        "LBreakoutHD | 1.2.4",
+        "Chess | Install",
+        "LBreakoutHD | Update",
+        "odd.run | Not signed",
+    ];
+    assert_eq!(rows(&ui, &m), expected);
+    for skin in skins() {
+        ui.skin = skin;
+        assert_drawn(&ui, &m, &["Chess", "odd.run"]);
+    }
+    // Where two rows would say the same, the version tells them apart.
+    let newest = file("lbreakouthd", "LBreakoutHD", "1.4");
+    ui.set_waiting(&mut m, vec![newer, newest]);
+    let expected = [
+        "LBreakoutHD | 1.2.4",
+        "LBreakoutHD | Update 1.3",
+        "LBreakoutHD | Update 1.4",
+    ];
+    assert_eq!(rows(&ui, &m), expected);
+}
+
+#[test]
+fn confirmation_shows_name_version_and_size() {
+    let new = file("chess", "Chess", "0.9");
+    let newer = file("lbreakouthd", "LBreakoutHD", "1.3");
+    let (mut ui, mut m) = on_apps(&[breakout()], &[new, newer]);
+    focus(&mut ui, &mut m, "Chess");
+    assert_eq!(press(&mut ui, &mut m), Effect::None);
+    assert_eq!(m.screen, Screen::Apps);
+    let shown = [
+        "Install This App?",
+        "Chess",
+        "Version 0.9",
+        "3.4 MB",
+        "Cancel",
+        "Install",
+    ];
+    for skin in skins() {
+        ui.skin = skin;
+        assert_drawn(&ui, &m, &shown);
+        assert_eq!(crate::focus_target_count(&ui.draw(&m, &[], false)), 1);
+    }
+    back(&mut ui, &mut m);
+    assert!(!drawn(&ui, &m).contains("InstallThisApp?"));
+    focus(&mut ui, &mut m, "LBreakoutHD | Update");
+    press(&mut ui, &mut m);
+    let shown = [
+        "Update This App?",
+        "LBreakoutHD",
+        "Version 1.3",
+        "Installed: 1.2.4",
+        "3.4 MB",
+        "Update",
+    ];
+    assert_drawn(&ui, &m, &shown);
+}
+
+#[test]
+fn cancel_is_the_default() {
+    let new = file("chess", "Chess", "0.9");
+    let (mut ui, mut m) = on_apps(&[], &[new]);
+    // Also after Install was in focus the last time.
+    for _ in 0..2 {
+        press(&mut ui, &mut m);
+        assert_eq!(choices(&ui, &m), ["Cancel", "Install"]);
+        assert_eq!(m.navigation.modal_focus, 0);
+        assert_eq!(press(&mut ui, &mut m), Effect::None);
+        assert_eq!(m.navigation.modal, None);
+        press(&mut ui, &mut m);
+        turn(&mut ui, &mut m);
+        assert_eq!(m.navigation.modal_focus, 1);
+        back(&mut ui, &mut m);
+        assert_eq!((m.screen, &m.navigation.modal), (Screen::Apps, &None));
+    }
+    assert_eq!(ui.apps.installing, None);
+}
+
+#[test]
+fn confirming_sends_install() {
+    let new = file("chess", "Chess", "0.9");
+    let newer = file("lbreakouthd", "LBreakoutHD", "1.3");
+    for (row, file) in [("Chess", &new), ("LBreakoutHD | Update", &newer)] {
+        let (mut ui, mut m) = on_apps(&[breakout()], &[new.clone(), newer.clone()]);
+        focus(&mut ui, &mut m, row);
+        press(&mut ui, &mut m);
+        turn(&mut ui, &mut m);
+        assert_eq!(press(&mut ui, &mut m), install(file));
+        assert_eq!((m.screen, &m.navigation.modal), (Screen::Apps, &None));
+        assert!(focused(&ui, &m).ends_with("Installing…"));
+        assert_eq!(press(&mut ui, &mut m), Effect::None, "only once");
+    }
+}
+
+#[test]
+fn untrusted_cannot_be_installed() {
+    let (mut ui, mut m) = on_apps(&[], &[untrusted()]);
+    assert_eq!(rows(&ui, &m), ["odd.run | Not signed"]);
+    assert_eq!(press(&mut ui, &mut m), Effect::None);
+    assert_eq!(m.navigation.modal, None, "there is nothing to confirm");
+    assert_eq!(ui.notice, NOT_SIGNED);
+    hold(&mut ui, &mut m);
+    assert_eq!(m.navigation.modal, None);
+}
+
+#[test]
+fn hold_select_offers_remove() {
+    let (mut ui, mut m) = on_apps(&[breakout()], &[file("chess", "Chess", "0.9")]);
+    hold(&mut ui, &mut m);
+    assert_eq!(m.navigation.modal, Some(Modal::ContextMenu));
+    assert_eq!(choices(&ui, &m), ["Remove"]);
+    for skin in skins() {
+        ui.skin = skin;
+        assert_drawn(&ui, &m, &["Options", "LBreakoutHD 1.2.4", "Remove"]);
+    }
+    back(&mut ui, &mut m);
+    // A file is not an app yet.
+    focus(&mut ui, &mut m, "Chess");
+    hold(&mut ui, &mut m);
+    assert_eq!(m.navigation.modal, None);
+}
+
+#[test]
+fn remove_asks_about_saved_data() {
+    let (mut ui, mut m) = on_apps(&[breakout()], &[]);
+    // No is the default, and Back is No as well.
+    ask_to_remove(&mut ui, &mut m);
+    assert_eq!(choices(&ui, &m), ["Cancel", "Remove"]);
+    assert_eq!(m.navigation.modal_focus, 0);
+    let shown = ["Remove This App?", "LBreakoutHD", "Version 1.2.4"];
+    assert_drawn(&ui, &m, &shown);
+    assert_eq!(press(&mut ui, &mut m), Effect::None);
+    assert_eq!(m.navigation.modal, None);
+    for state in [false, true] {
+        ask_to_remove(&mut ui, &mut m);
+        turn(&mut ui, &mut m);
+        assert_eq!(press(&mut ui, &mut m), Effect::None, "one more question");
+        assert_eq!(choices(&ui, &m), ["Keep Saved Data", "Delete Saved Data"]);
+        assert_eq!(m.navigation.modal_focus, 0);
+        for skin in skins() {
+            ui.skin = skin;
+            let shown = ["Keep Its Saved Data?", "LBreakoutHD", "Back cancels"];
+            assert_drawn(&ui, &m, &shown);
+        }
+        ui.skin = None;
+        // Back removes nothing.
+        back(&mut ui, &mut m);
+        assert_eq!((m.screen, &m.navigation.modal), (Screen::Apps, &None));
+        ask_to_remove(&mut ui, &mut m);
+        turn(&mut ui, &mut m);
+        press(&mut ui, &mut m);
+        if state {
+            turn(&mut ui, &mut m);
+        }
+        assert_eq!(press(&mut ui, &mut m), remove("lbreakouthd", state));
+        assert_eq!(m.navigation.modal, None);
+        assert_eq!(rows(&ui, &m), ["LBreakoutHD | Removing…"]);
+        ui.apps.removing = None;
+    }
+}
+
+#[test]
+fn apps_row_shows_on_home_when_a_file_is_waiting() {
+    for waiting in [file("chess", "Chess", "0.9"), untrusted()] {
+        let (mut ui, mut m) = on_home();
+        let before = rows(&ui, &m);
+        assert!(!before.contains(&"Apps | ".to_owned()));
+        focus(&mut ui, &mut m, "Settings");
+        assert!(ui.set_waiting(&mut m, vec![waiting]));
+        let mut expected = before.clone();
+        expected.insert(before.len() - 1, "Apps | ".into());
+        assert_eq!(rows(&ui, &m), expected);
+        assert_eq!(focused(&ui, &m), "Settings | ", "the same row in focus");
+        ui.set_waiting(&mut m, vec![]);
+        assert_eq!(rows(&ui, &m), before);
+        assert_eq!(focused(&ui, &m), "Settings | ");
+    }
+}
+
+#[test]
+fn home_and_apps_keep_their_row_while_covered() {
+    // From Settings and from another list, Back finds the row that was left.
+    let (mut ui, mut m) = on_home();
+    focus(&mut ui, &mut m, "Settings");
+    press(&mut ui, &mut m);
+    assert_eq!(m.screen, Screen::Settings);
+    ui.set_waiting(&mut m, vec![file("chess", "Chess", "0.9")]);
+    back(&mut ui, &mut m);
+    assert_eq!(focused(&ui, &m), "Settings | ");
+
+    let (mut ui, mut m) = on_apps(&[breakout()], &[]);
+    ui.model_action(&mut m, Action::ShowNowPlaying);
+    assert_eq!(m.screen, Screen::NowPlaying);
+    ui.set_apps(&mut m, vec![app("chess", "Chess", "0.9"), breakout()]);
+    back(&mut ui, &mut m);
+    assert_eq!(focused(&ui, &m), "LBreakoutHD | 1.2.4");
+    // Also when Apps is left and opened again.
+    back(&mut ui, &mut m);
+    ui.set_apps(&mut m, vec![breakout()]);
+    press(&mut ui, &mut m);
+    assert_eq!(focused(&ui, &m), "LBreakoutHD | 1.2.4");
+}
+
+#[test]
+fn an_installed_file_is_not_offered_again() {
+    let same = file("lbreakouthd", "LBreakoutHD", "1.2.4");
+    let (mut ui, mut m) = on_apps(&[], std::slice::from_ref(&same));
+    assert_eq!(rows(&ui, &m), ["LBreakoutHD | Install"]);
+    ui.set_apps(&mut m, vec![breakout()]);
+    assert_eq!(rows(&ui, &m), ["LBreakoutHD | 1.2.4"]);
+    // It is there for another install once the app is gone.
+    ui.set_apps(&mut m, vec![]);
+    assert_eq!(rows(&ui, &m), ["LBreakoutHD | Install"]);
+}
+
+#[test]
+fn nothing_more_is_offered_while_installing() {
+    let new = file("chess", "Chess", "0.9");
+    let other = file("go", "Go", "2");
+    let (mut ui, mut m) = on_apps(&[breakout()], &[new.clone(), other]);
+    ui.apps.installing = Some(new.path.clone());
+    let expected = ["LBreakoutHD | 1.2.4", "Chess | Installing…", "Go | Install"];
+    assert_eq!(rows(&ui, &m), expected);
+    for row in ["Chess", "Go"] {
+        focus(&mut ui, &mut m, row);
+        ui.notice.clear();
+        assert_eq!(press(&mut ui, &mut m), Effect::None);
+        assert_eq!(m.navigation.modal, None, "no question for {row}");
+        assert_ne!(ui.notice, "", "it says why");
+    }
+    focus(&mut ui, &mut m, "LBreakoutHD");
+    hold(&mut ui, &mut m);
+    assert_eq!(m.navigation.modal, None, "nothing is removed meanwhile");
+    // Other apps can be played.
+    let launch = Effect::Apps(AppsRequest::Launch("lbreakouthd".into()));
+    assert_eq!(press(&mut ui, &mut m), launch);
+    // The same while an app is being removed.
+    ui.apps.installing = None;
+    ui.apps.removing = Some("lbreakouthd".into());
+    focus(&mut ui, &mut m, "Go");
+    assert_eq!(press(&mut ui, &mut m), Effect::None);
+    assert_eq!(m.navigation.modal, None);
+    ui.apps.removing = None;
+    press(&mut ui, &mut m);
+    assert_eq!(choices(&ui, &m), ["Cancel", "Install"]);
+}
+
+#[test]
+fn a_question_goes_with_what_it_is_about() {
+    let new = file("chess", "Chess", "0.9");
+    let gone: [fn(&mut Ui, &mut AppModel); 3] = [
+        |ui, m| _ = ui.set_waiting(m, vec![]),
+        // Another version has taken the file's name.
+        |ui, m| {
+            let mut other = file("chess", "Chess", "0.9");
+            other.version = "1.0".into();
+            ui.set_waiting(m, vec![other]);
+        },
+        |ui, m| _ = ui.set_apps(m, vec![app("chess", "Chess", "0.9"), breakout()]),
+    ];
+    for change in gone {
+        let (mut ui, mut m) = on_apps(&[breakout()], std::slice::from_ref(&new));
+        focus(&mut ui, &mut m, "Chess");
+        press(&mut ui, &mut m);
+        turn(&mut ui, &mut m);
+        change(&mut ui, &mut m);
+        assert_eq!(m.navigation.modal, None);
+        // A press that was on its way does nothing, neither here nor there.
+        assert_eq!(press(&mut ui, &mut m), Effect::None);
+        assert_eq!((m.screen, &m.navigation.modal), (Screen::Apps, &None));
+    }
+    // The menu and both questions about an app that goes away.
+    for step in 0..3 {
+        let (mut ui, mut m) = on_apps(&[breakout(), app("chess", "Chess", "0.9")], &[]);
+        hold(&mut ui, &mut m);
+        for _ in 0..step {
+            press(&mut ui, &mut m);
+            turn(&mut ui, &mut m);
+        }
+        assert!(m.navigation.modal.is_some());
+        ui.set_apps(&mut m, vec![app("chess", "Chess", "0.9")]);
+        assert_eq!(m.navigation.modal, None, "step {step}");
+        assert_eq!(press(&mut ui, &mut m), Effect::None, "step {step}");
+        // After a moment the row in focus takes a press again.
+        ui.apps.settling = None;
+        let launch = Effect::Apps(AppsRequest::Launch("chess".into()));
+        assert_eq!(press(&mut ui, &mut m), launch);
+    }
+    // What does not concern the question leaves it open.
+    let (mut ui, mut m) = on_apps(&[breakout()], std::slice::from_ref(&new));
+    focus(&mut ui, &mut m, "Chess");
+    press(&mut ui, &mut m);
+    turn(&mut ui, &mut m);
+    ui.set_waiting(
+        &mut m,
+        vec![file("asteroids", "Asteroids", "1"), new.clone()],
+    );
+    ui.set_apps(&mut m, vec![]);
+    assert_eq!(press(&mut ui, &mut m), install(&new));
+}
+
+#[test]
+fn a_press_never_lands_on_another_row() {
+    let (chess, go) = (app("chess", "Chess", "1"), app("go", "Go", "1"));
+    let launch = |id: &str| Effect::Apps(AppsRequest::Launch(id.into()));
+    let (mut ui, mut m) = on_apps(&[chess.clone(), go.clone()], &[]);
+    focus(&mut ui, &mut m, "Go");
+    // One comes in above it, and one goes.
+    ui.set_apps(&mut m, vec![breakout(), chess.clone(), go.clone()]);
+    assert_eq!(press(&mut ui, &mut m), launch("go"));
+    ui.set_apps(&mut m, vec![go.clone()]);
+    assert_eq!(press(&mut ui, &mut m), launch("go"));
+    // Its own row goes: a press, short or held, does nothing for a moment.
+    ui.set_apps(&mut m, vec![chess.clone()]);
+    assert_eq!(press(&mut ui, &mut m), Effect::None);
+    hold(&mut ui, &mut m);
+    assert_eq!(m.navigation.modal, None);
+    let moment = ui.apps.settling.expect("a moment that ends");
+    assert!(moment <= Instant::now() + Duration::from_secs(1));
+    ui.apps.settling = Some(Instant::now());
+    assert_eq!(press(&mut ui, &mut m), launch("chess"));
+
+    // An installed file's row becomes the app's, wherever that is.
+    let new = file("lbreakouthd", "LBreakoutHD", "1.2.4");
+    let (mut ui, mut m) = on_apps(std::slice::from_ref(&chess), std::slice::from_ref(&new));
+    focus(&mut ui, &mut m, "LBreakoutHD");
+    ui.set_apps(&mut m, vec![breakout(), chess]);
+    assert_eq!(focused(&ui, &m), "LBreakoutHD | 1.2.4");
+    assert_eq!(press(&mut ui, &mut m), Effect::None);
+}
+
+#[test]
+fn the_longest_words_are_whole() {
+    let new = file("long", LONG_NAME, LONG_VERSION);
+    let old = app("long", LONG_NAME, "2025.01.02-beta.10+nightly.build");
+    let version = format!("Version {LONG_VERSION}");
+    let inside = |ui: &Ui, m: &AppModel| {
+        let quads: Vec<Quad> = ui.draw(m, &[], false);
+        let glyph = |q: &&Quad| !drawn_text(std::slice::from_ref(*q)).is_empty();
+        for q in quads.iter().filter(glyph) {
+            assert!(q.y >= 0. && q.y + q.h <= 360. && q.x >= 0. && q.x + q.w <= 480.);
+        }
+    };
+    let (mut ui, mut m) = on_apps(std::slice::from_ref(&old), std::slice::from_ref(&new));
+    assert_drawn(&ui, &m, &[LONG_NAME, "Update"]);
+    for skin in skins() {
+        ui.skin = skin;
+        focus(&mut ui, &mut m, &format!("{LONG_NAME} | Update"));
+        press(&mut ui, &mut m);
+        let installed = format!("Installed: {}", old.version);
+        assert_drawn(
+            &ui,
+            &m,
+            &[
+                "Update This App?",
+                LONG_NAME,
+                &version,
+                &installed,
+                "3.4 MB",
+            ],
+        );
+        inside(&ui, &m);
+        back(&mut ui, &mut m);
+        focus(&mut ui, &mut m, LONG_NAME);
+        hold(&mut ui, &mut m);
+        if ui.skin.is_none() {
+            assert_drawn(&ui, &m, &["Options", LONG_NAME, "Remove"]);
+        }
+        press(&mut ui, &mut m);
+        assert_drawn(&ui, &m, &["Remove This App?", LONG_NAME, &old.version]);
+        inside(&ui, &m);
+        turn(&mut ui, &mut m);
+        press(&mut ui, &mut m);
+        assert_drawn(&ui, &m, &["Keep Its Saved Data?", LONG_NAME]);
+        inside(&ui, &m);
+        back(&mut ui, &mut m);
+    }
+}
+
+#[test]
+fn a_question_gives_way_to_reborns_own() {
+    let (mut ui, mut m) = on_apps(&[], &[file("chess", "Chess", "0.9")]);
+    press(&mut ui, &mut m);
+    turn(&mut ui, &mut m);
+    // The Quick Menu takes its place, and closing that does not bring it back.
+    ui.model_action(&mut m, Action::PowerHold);
+    ui.model_action(&mut m, Action::PowerHoldCancel);
+    assert_eq!(m.navigation.modal, Some(Modal::QuickMenu));
+    assert!(!drawn(&ui, &m).contains("InstallThisApp?"));
+    back(&mut ui, &mut m);
+    assert_eq!((m.screen, &m.navigation.modal), (Screen::Apps, &None));
+    // In the dark nothing is confirmed.
+    press(&mut ui, &mut m);
+    turn(&mut ui, &mut m);
+    m.screen_off = true;
+    assert_eq!(press(&mut ui, &mut m), Effect::None);
+    assert_eq!(ui.apps.installing, None);
+}

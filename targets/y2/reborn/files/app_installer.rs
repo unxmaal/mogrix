@@ -5,7 +5,7 @@
 use mogrix_apphost::bundle::{Bundle, BundleError};
 use mogrix_apphost::fsys;
 use mogrix_apphost::inbox::{waiting, Waiting};
-use mogrix_apphost::install::{install, InstallError, Step, Target};
+use mogrix_apphost::install::{install, remove, InstallError, Step, Target};
 use mogrix_apphost::unpack::UnpackError;
 use reborn_observability::{Level, Observer};
 use serde_json::json;
@@ -70,14 +70,14 @@ impl Places {
     }
 }
 
-/// Why nothing was installed.
+/// Why nothing was installed or removed.
 #[derive(Debug)]
 pub(crate) enum Failure {
     Bundle(BundleError),
     Install(InstallError),
     /// The app is running, or still closing.
     AppRunning,
-    /// Another install is under way.
+    /// Another install or removal is under way.
     Underway,
     /// There is no worker: it could not be started, or it died.
     Worker(String),
@@ -89,7 +89,7 @@ impl fmt::Display for Failure {
             Failure::Bundle(e) => e.fmt(f),
             Failure::Install(e) => e.fmt(f),
             Failure::AppRunning => f.write_str("the app is running"),
-            Failure::Underway => f.write_str("another install is under way"),
+            Failure::Underway => f.write_str("another install or removal is under way"),
             Failure::Worker(why) => write!(f, "no installer thread: {why}"),
         }
     }
@@ -122,6 +122,14 @@ impl Failure {
             _ => "Couldn't install the app",
         }
     }
+
+    /// The same when an app was to be removed.
+    pub(crate) fn remove_message(&self) -> &'static str {
+        match self {
+            Failure::AppRunning => self.message(),
+            _ => "Couldn't remove the app",
+        }
+    }
 }
 
 const DAMAGED: &str = "The file is damaged. Copy it again.";
@@ -140,11 +148,22 @@ pub(crate) enum News {
         file: PathBuf,
         why: Failure,
     },
+    /// This app, by its id.
+    Removed(String),
+    NotRemoved {
+        id: String,
+        why: Failure,
+    },
 }
 
 enum Job {
     Look,
     Install(PathBuf),
+    /// `state`: what the app saved goes too.
+    Remove {
+        id: String,
+        state: bool,
+    },
 }
 
 /// What the worker and the main loop both see. Neither keeps the lock while it
@@ -156,7 +175,7 @@ struct Shared {
     apps: Mutex<InUse>,
 }
 
-/// The ids of the app that runs and of the one being installed: never the same.
+/// The ids of the app that runs and of the one being installed or removed: never the same.
 #[derive(Default)]
 struct InUse {
     running: Option<String>,
@@ -169,7 +188,7 @@ impl Shared {
     }
 }
 
-/// Held while an app is being replaced.
+/// Held while an app is being replaced or removed.
 struct Updating<'a>(&'a Shared);
 
 impl<'a> Updating<'a> {
@@ -194,7 +213,7 @@ struct Worker {
     news: Receiver<News>,
 }
 
-/// At most one install at a time.
+/// At most one install or removal at a time.
 pub(crate) struct Installer {
     places: Arc<Places>,
     shared: Arc<Shared>,
@@ -202,6 +221,8 @@ pub(crate) struct Installer {
     worker: Option<Worker>,
     /// The file whose install has not been reported yet.
     installing: Option<PathBuf>,
+    /// The id of the app whose removal has not been reported yet.
+    removing: Option<String>,
     looking: bool,
     /// Something may have changed since the look under way began.
     look_again: bool,
@@ -214,6 +235,7 @@ impl Installer {
             shared: Arc::default(),
             worker: None,
             installing: None,
+            removing: None,
             looking: false,
             look_again: false,
         }
@@ -233,9 +255,7 @@ impl Installer {
 
     /// Begins to install this file. How it went comes as news.
     pub(crate) fn install(&mut self, file: PathBuf) -> Result<(), Failure> {
-        if self.installing.is_some() {
-            return Err(Failure::Underway);
-        }
+        self.free()?;
         self.send(Job::Install(file.clone()))?;
         self.installing = Some(file);
         Ok(())
@@ -245,9 +265,33 @@ impl Installer {
         self.installing.as_ref()
     }
 
+    /// Begins to remove this app, with what it saved if `state`. How it went comes as news.
+    pub(crate) fn remove(&mut self, id: String, state: bool) -> Result<(), Failure> {
+        self.free()?;
+        let job = Job::Remove {
+            id: id.clone(),
+            state,
+        };
+        self.send(job)?;
+        self.removing = Some(id);
+        Ok(())
+    }
+
+    pub(crate) fn removing(&self) -> Option<&String> {
+        self.removing.as_ref()
+    }
+
+    /// One job at a time.
+    fn free(&self) -> Result<(), Failure> {
+        if self.installing.is_some() || self.removing.is_some() {
+            return Err(Failure::Underway);
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn idle(&self) -> bool {
-        self.installing.is_none() && !self.looking
+        self.free().is_ok() && !self.looking
     }
 
     /// What has happened since the last call.
@@ -259,6 +303,7 @@ impl Installer {
                     match &news {
                         News::Waiting(_) => self.looking = false,
                         News::Installed { .. } | News::Failed { .. } => self.installing = None,
+                        News::Removed(_) | News::NotRemoved { .. } => self.removing = None,
                     }
                     all.push(news);
                 }
@@ -270,6 +315,10 @@ impl Installer {
                         let why = Failure::Worker("it died".to_owned());
                         all.push(News::Failed { file, why });
                     }
+                    if let Some(id) = self.removing.take() {
+                        let why = Failure::Worker("it died".to_owned());
+                        all.push(News::NotRemoved { id, why });
+                    }
                 }
             }
         }
@@ -279,8 +328,8 @@ impl Installer {
         all
     }
 
-    /// Keeps the app from being updated, until `app_ended`. False if it is
-    /// being updated now: then it must not start.
+    /// Keeps the app from being updated or removed, until `app_ended`. False if it is
+    /// being updated or removed now: then it must not start.
     pub(crate) fn app_starts(&self, id: &str) -> bool {
         let mut apps = self.shared.apps();
         let free = apps.updating.as_deref() != Some(id);
@@ -297,12 +346,16 @@ impl Installer {
     /// Reborn is about to end. An install that has only made files of its own
     /// is given up at its next step. One that has begun to put them in place
     /// goes on, as that takes a moment. Neither is waited for: cut off
-    /// anywhere, it leaves the old version or the new one.
-    pub(crate) fn stop(&mut self) -> Option<LastInstall> {
+    /// anywhere, it leaves the old version or the new one. A removal is given
+    /// up before it has begun, and otherwise goes on: cut off then, it leaves
+    /// an app that is not listed, and files that its next install clears away.
+    pub(crate) fn stop(&mut self) -> Option<LastJob> {
         self.shared.stop.store(true, Ordering::Relaxed);
         let news = self.worker.take()?.news;
-        let file = self.installing.take()?;
-        Some(LastInstall { file, news })
+        let file = self.installing.take();
+        let what = file.map(Last::Install);
+        let what = what.or_else(|| self.removing.take().map(Last::Remove))?;
+        Some(LastJob { what, news })
     }
 
     fn send(&mut self, job: Job) -> Result<(), Failure> {
@@ -353,7 +406,26 @@ fn work(job: Job, places: &Places, shared: &Shared) -> News {
             Ok((name, left_over)) => News::Installed { name, left_over },
             Err(why) => News::Failed { file, why },
         },
+        Job::Remove { id, state } => match remove_app(&id, state, places, shared) {
+            Ok(()) => News::Removed(id),
+            Err(why) => News::NotRemoved { id, why },
+        },
     }
+}
+
+fn remove_app(id: &str, state: bool, places: &Places, shared: &Shared) -> Result<(), Failure> {
+    let _updating = Updating::claim(shared, id).ok_or(Failure::AppRunning)?;
+    let mut hook = |step| {
+        #[cfg(test)]
+        places.at(Moment::Passed(step));
+        // After this step the app is no longer listed: then all of it goes.
+        if step == Step::Locked && shared.stop.load(Ordering::Relaxed) {
+            Err(io::ErrorKind::Interrupted.into())
+        } else {
+            Ok(())
+        }
+    };
+    remove(&places.root, id, state, &mut hook).map_err(Failure::Install)
 }
 
 /// Gives the app's name, and why old files are still there.
@@ -393,16 +465,33 @@ fn can_stop_after(step: Step) -> bool {
     )
 }
 
-/// An install that was under way when Reborn began to end.
-pub(crate) struct LastInstall {
-    file: PathBuf,
+/// An install or a removal that was under way when Reborn began to end.
+pub(crate) struct LastJob {
+    what: Last,
     news: Receiver<News>,
 }
 
-impl LastInstall {
+enum Last {
+    Install(PathBuf),
+    /// The app's id.
+    Remove(String),
+}
+
+impl LastJob {
     /// Says in Reborn's log how far it came, without waiting for it.
     pub(crate) fn log(&self, log: &Observer) {
-        let mut fields = json!({ "file": self.file });
+        let (mut fields, cut_off, message) = match &self.what {
+            Last::Install(file) => (
+                json!({ "file": file }),
+                "app_install_cut_off",
+                "Reborn ended during an install",
+            ),
+            Last::Remove(id) => (
+                json!({ "app": id }),
+                "app_remove_cut_off",
+                "Reborn ended during a removal",
+            ),
+        };
         let last = self
             .news
             .try_iter()
@@ -413,12 +502,16 @@ impl LastInstall {
                 "app_installed",
                 "The app was installed before Reborn ended",
             ),
+            Some(News::Removed(_)) => (
+                Level::Info,
+                "app_removed",
+                "The app was removed before Reborn ended",
+            ),
             last => {
-                if let Some(News::Failed { why, .. }) = last {
+                if let Some(News::Failed { why, .. } | News::NotRemoved { why, .. }) = last {
                     fields["why"] = why.to_string().into();
                 }
-                let message = "Reborn ended during an install";
-                (Level::Warn, "app_install_cut_off", message)
+                (Level::Warn, cut_off, message)
             }
         };
         log.emit(level, "core", event, message, None, fields);

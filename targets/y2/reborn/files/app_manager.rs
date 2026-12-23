@@ -3,7 +3,7 @@
 //! The manager never touches playback. It returns `Change`s, which `apply` puts
 //! on the screen.
 use crate::app_input::{AppInput, Routed};
-use crate::app_installer::{self, Failure, Installer, LastInstall, News, Places};
+use crate::app_installer::{self, Failure, Installer, LastJob, News, Places};
 use crate::Runtime;
 use mogrix_apphost::catalog::{self, Installed};
 use mogrix_apphost::fsys;
@@ -160,7 +160,7 @@ impl AppManager {
         if self.running.is_some() {
             return Change::Refused("Another app is still closing".into());
         }
-        // Asked first, or an install could replace the app after it was found.
+        // Asked first, or the installer could take the app after it was found.
         let free = self.installer.app_starts(id);
         let mut apps = catalog::installed(&self.root).into_iter();
         let Some(app) = apps.find(|app| app.manifest.id == id) else {
@@ -171,7 +171,9 @@ impl AppManager {
         };
         let name = app.manifest.name.clone();
         if !free {
-            return Change::Refused(format!("{name} is being updated"));
+            let removing = self.installer.removing().is_some_and(|gone| gone == id);
+            let what = if removing { "removed" } else { "updated" };
+            return Change::Refused(format!("{name} is being {what}"));
         }
         match self.start(app, now) {
             Ok(session) => {
@@ -405,19 +407,22 @@ impl AppManager {
                     not_installed(ui, &file, &why, log);
                 }
             }
-            // Not offered yet.
-            AppsRequest::Remove { .. } => {}
+            AppsRequest::Remove { id, state } => {
+                if let Err(why) = self.installer.remove(id.clone(), state) {
+                    not_removed(ui, &id, &why, log);
+                }
+            }
         }
     }
 
     /// Puts on the screen what the installer has done.
-    fn installer_news(&mut self, ui: &mut Ui, log: &Observer) -> bool {
+    fn installer_news(&mut self, ui: &mut Ui, m: &mut AppModel, log: &Observer) -> bool {
         let mut redraw = false;
         for news in self.installer.news() {
             match news {
                 News::Waiting(files) => {
                     let files = files.into_iter().map(waiting_row).collect();
-                    redraw |= ui.set_waiting(files);
+                    redraw |= ui.set_waiting(m, files);
                 }
                 News::Installed { name, left_over } => {
                     ui.flash(format!("{name} installed"));
@@ -431,6 +436,22 @@ impl AppManager {
                 }
                 News::Failed { file, why } => {
                     not_installed(ui, &file, &why, log);
+                    // A file that has gone leaves the list.
+                    self.refresh |= !file.exists();
+                    redraw = true;
+                }
+                News::Removed(id) => {
+                    // Its row is there until the list is read again, below.
+                    let app = ui.apps.list.iter().find(|app| app.id == id);
+                    let name = app.map_or(id, |app| app.name.clone());
+                    ui.flash(format!("{name} removed"));
+                    self.refresh = true;
+                    redraw = true;
+                }
+                News::NotRemoved { id, why } => {
+                    not_removed(ui, &id, &why, log);
+                    // Part of it may have gone.
+                    self.refresh = true;
                     redraw = true;
                 }
             }
@@ -468,10 +489,14 @@ impl AppManager {
         redraw |= self.paint(m, now, paint.as_mut(), log);
         // In the dark nobody would see what is said: it waits for the light.
         if !m.screen_off {
-            redraw |= self.installer_news(ui, log);
+            redraw |= self.installer_news(ui, m, log);
         }
         if ui.apps.installing.as_ref() != self.installer.installing() {
             ui.apps.installing = self.installer.installing().cloned();
+            redraw = true;
+        }
+        if ui.apps.removing.as_ref() != self.installer.removing() {
+            ui.apps.removing = self.installer.removing().cloned();
             redraw = true;
         }
         // After an end, which asks for it too.
@@ -573,12 +598,12 @@ impl AppManager {
     }
 }
 
-/// An app that is closing while Reborn saves and ends, and an install that is
-/// cut off.
+/// An app that is closing while Reborn saves and ends, and an install or a
+/// removal that is cut off.
 #[must_use = "the app is given its time by `wait`"]
 pub(crate) struct Closing {
     app: Option<LastApp>,
-    install: Option<LastInstall>,
+    install: Option<LastJob>,
 }
 
 struct LastApp {
@@ -708,6 +733,21 @@ fn not_installed(ui: &mut Ui, file: &Path, why: &Failure, log: &Observer) {
         Level::Warn,
         "core",
         "app_not_installed",
+        message,
+        None,
+        fields,
+    );
+}
+
+/// The same for an app that was to be removed.
+fn not_removed(ui: &mut Ui, id: &str, why: &Failure, log: &Observer) {
+    let message = why.remove_message();
+    ui.flash(message);
+    let fields = json!({"app": id, "why": why.to_string()});
+    log.emit(
+        Level::Warn,
+        "core",
+        "app_not_removed",
         message,
         None,
         fields,

@@ -119,6 +119,10 @@ impl Gate {
         Arc::new(move |moment| {
             match moment {
                 Moment::Passed(Step::Unpacked) | Moment::End => HELD.set(None),
+                // A removal starts and writes nothing, and a test launches here.
+                Moment::Passed(Step::Locked) if self.way().closed_at == Some(moment) => {
+                    HELD.set(None);
+                }
                 _ => {}
             }
             self.pass(moment);
@@ -826,4 +830,201 @@ fn installer_hooks_are_applied() {
     }
     let key = "/usr/share/mogrix/app-key.pub";
     assert_eq!(crate::app_installer::KEY, key);
+}
+
+const CLOCK: &str = "clock";
+
+impl Shop {
+    fn ask_to_remove(&mut self, id: &str, state: bool) {
+        let id = id.to_owned();
+        self.request(AppsRequest::Remove { id, state });
+    }
+
+    /// Removes this app and returns what is said about it.
+    fn remove(&mut self, id: &str, state: bool) -> String {
+        self.player.ui.notice.clear();
+        self.ask_to_remove(id, state);
+        self.until("the removal", |shop| {
+            shop.player.ui.apps.removing.is_none() && !shop.player.ui.notice.is_empty()
+        });
+        self.player.ui.notice.clone()
+    }
+
+    /// Whether anything of Clock is there: the app, and what it saved.
+    fn left(&self) -> (bool, bool) {
+        let root = self.root();
+        (
+            root.join("clock").exists(),
+            root.join("state/clock").exists(),
+        )
+    }
+}
+
+const NOT_REMOVED: &str = "Couldn't remove the app";
+
+#[test]
+fn remove_does_not_block_the_loop() {
+    let mut shop = Shop::with_clock();
+    let before = shop.belongings();
+    shop.gate.close(Moment::Start);
+    // `request` and `pass` check that they return at once.
+    shop.ask_to_remove(CLOCK, false);
+    shop.gate.wait_there();
+    assert!(shop.pass(), "it shows that it is under way");
+    assert_eq!(shop.player.ui.apps.removing.as_deref(), Some(CLOCK));
+    for _ in 0..20 {
+        assert!(!shop.pass(), "nothing new to draw");
+    }
+    let (wait, fd) = shop.player.apps.wait(250 * MS, Instant::now());
+    assert_eq!((wait, fd.is_none()), (250 * MS, true), "it wakes nothing");
+    assert_eq!(shop.player.ui.notice, "");
+    assert_eq!(shop.belongings(), before);
+    // One job at a time.
+    let other = shop.storage.0.join("Apps/clock-1.run");
+    shop.ask(&other);
+    assert_eq!(shop.player.ui.notice, OTHER);
+    shop.ask_to_remove(CLOCK, true);
+    assert_eq!(shop.player.ui.notice, NOT_REMOVED);
+    shop.gate.open();
+    shop.until("the removal", |s| s.player.ui.apps.removing.is_none());
+    assert_eq!(shop.player.ui.notice, "Clock removed");
+    assert_eq!(shop.listed(), [""; 0], "in the same pass");
+    assert_eq!(shop.left(), (false, true), "the second was not kept");
+}
+
+#[test]
+fn a_running_or_updating_app_is_not_removed() {
+    let mut shop = Shop::with_clock();
+    let newer = shop.clock("2");
+    assert_eq!(shop.player.launch(CLOCK), Change::Started("Clock".into()));
+    shop.player.first_frame();
+    assert_eq!(shop.remove(CLOCK, true), RUNNING);
+    assert_eq!(shop.player.model.screen, Screen::AppRunning);
+    assert_eq!(shop.version(CLOCK), "1");
+    assert_eq!(shop.player.state("score"), "9000");
+    shop.request(AppsRequest::Close);
+    shop.until("the end", |s| !s.player.apps.app_open());
+
+    shop.gate.close(passed(Step::Unpacked));
+    shop.ask(&newer);
+    shop.gate.wait_there();
+    shop.ask_to_remove(CLOCK, true);
+    assert_eq!(shop.player.ui.notice, NOT_REMOVED);
+    shop.gate.open();
+    shop.until("the update", |s| s.player.ui.apps.installing.is_none());
+    assert_eq!(shop.version(CLOCK), "2");
+    assert_eq!(shop.player.state("score"), "9000");
+
+    // `mogrix-app` may be at work too.
+    let lock = Lock::take(&shop.root().join(".lock")).unwrap().unwrap();
+    assert_eq!(shop.remove(CLOCK, true), NOT_REMOVED);
+    drop(lock);
+    assert_eq!(shop.logged("app_not_removed").len(), 3);
+    assert_eq!(shop.listed(), ["Clock 2"]);
+    assert_eq!(shop.remove(CLOCK, false), "Clock removed");
+    // It is gone, so there is nothing to remove.
+    assert_eq!(shop.remove(CLOCK, false), NOT_REMOVED);
+    assert_eq!(shop.player.state("score"), "9000");
+}
+
+#[test]
+fn an_app_being_removed_does_not_start() {
+    let mut shop = Shop::with_clock();
+    shop.player.install("other", "Other", "good");
+    shop.gate.close(passed(Step::Locked));
+    shop.ask_to_remove(CLOCK, false);
+    shop.gate.wait_there();
+    let refused = Change::Refused("Clock is being removed".into());
+    assert_eq!(shop.player.launch(CLOCK), refused);
+    assert_eq!(shop.player.model.screen, Screen::Apps);
+    // Another one does, and the removal goes on under it.
+    assert_eq!(shop.player.launch("other"), Change::Started("Other".into()));
+    shop.gate.open();
+    shop.until("the removal", |s| s.player.ui.apps.removing.is_none());
+    assert_eq!(shop.player.ui.notice, "Clock removed");
+    assert_eq!(shop.player.model.screen, Screen::AppRunning);
+    let refused = Change::Refused("Another app is still closing".into());
+    assert_eq!(shop.player.launch(CLOCK), refused);
+    assert_eq!(shop.left(), (false, true));
+}
+
+#[test]
+fn remove_keeps_the_saved_data_or_not_as_asked() {
+    for state in [false, true] {
+        let mut shop = Shop::with_clock();
+        shop.player.install("other", "Other", "good");
+        let file = shop.storage.0.join("Apps/clock-1.run");
+        assert_eq!(shop.remove(CLOCK, state), "Clock removed");
+        assert_eq!(shop.left(), (false, !state));
+        assert_eq!(shop.listed(), ["Other 1.0"], "only that one");
+        // The file stays, and brings the app back.
+        assert!(file.is_file());
+        assert_eq!(shop.install(&file), "Clock installed");
+        let score = if state { "" } else { "9000" };
+        assert_eq!(shop.player.state("score"), score);
+    }
+}
+
+#[test]
+fn a_remove_that_reborns_end_cuts_off_leaves_all_or_nothing() {
+    let begun = [Step::Unlisted, Step::AppRemoved].map(passed);
+    for at in [Moment::Start, passed(Step::Locked), begun[0], begun[1]] {
+        let mut shop = Shop::with_clock();
+        let before = shop.belongings();
+        shop.gate.close(at);
+        shop.ask_to_remove(CLOCK, true);
+        shop.gate.wait_there();
+        // Now the look before it has ended for certain.
+        let ended = shop.gate.ended();
+        // It holds nothing up.
+        let start = Instant::now();
+        let closing = shop.player.apps.shut_down(true, start);
+        closing.wait(&shop.log);
+        assert!(start.elapsed() < AT_ONCE, "waited for the removal");
+        assert_eq!(shop.logged("app_remove_cut_off").len(), 1);
+        // This is what a cut of the power would leave: all of it, or no app
+        // and all that it saved.
+        let all = !begun.contains(&at);
+        let listed = mogrix_apphost::catalog::installed(&shop.root());
+        assert_eq!(listed.len(), usize::from(all), "{at:?}");
+        assert_eq!(shop.player.state("score"), "9000", "{at:?}");
+        assert_eq!(shop.belongings() == before, all, "{at:?}");
+
+        // Its thread gives up or goes on to the end, should there be time.
+        shop.gate.open();
+        shop.gate.wait("its end", |way| way.ended > ended);
+        assert_eq!(shop.left(), (all, all), "{at:?}");
+        assert_eq!(shop.belongings() == before, all, "{at:?}");
+
+        // Reborn starts again: nothing is in the way.
+        shop.player.apps = AppManager::new(shop.root(), None);
+        shop.set_places(|_| {});
+        shop.look();
+        let file = shop.storage.0.join("Apps/clock-1.run");
+        assert_eq!(shop.install(&file), "Clock installed");
+        assert_eq!(shop.remove(CLOCK, true), "Clock removed");
+        assert_eq!(shop.left(), (false, false));
+    }
+}
+
+#[test]
+fn a_remove_whose_worker_dies_is_reported() {
+    let mut shop = Shop::with_clock();
+    shop.gate.way().dies_at = Some(passed(Step::Locked));
+    assert_eq!(shop.remove(CLOCK, true), NOT_REMOVED);
+    assert_eq!(shop.version(CLOCK), "1");
+    assert_eq!(shop.player.launch(CLOCK), Change::Started("Clock".into()));
+}
+
+#[test]
+fn a_file_that_is_gone_leaves_the_list() {
+    let mut shop = Shop::with_clock();
+    let newer = shop.clock("2");
+    shop.look();
+    assert_eq!(shop.player.ui.apps.waiting.len(), 2);
+    // It goes while its question is open.
+    fs::remove_file(&newer).unwrap();
+    assert_eq!(shop.install(&newer), OTHER);
+    shop.until("the look", |s| s.player.ui.apps.waiting.len() == 1);
+    assert_eq!(shop.listed(), ["Clock 1"]);
 }
