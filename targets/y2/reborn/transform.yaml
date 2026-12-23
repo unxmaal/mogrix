@@ -152,3 +152,49 @@ text_replacements:
           /// The installed apps and the running one (mogrix).
           pub apps: AppsView,
     expected_count: 1
+  - file: crates/reborn-ui/src/lib.rs
+    match: |2
+              "videos" => Screen::Videos,
+    replace: |2
+              "videos" => Screen::Videos,
+              "apps" => Screen::Apps,
+    expected_count: 1
+  # Home's page and the two places that keep its selected row must list the same rows.
+  - file: crates/reborn-ui/src/pages.rs
+    match: |2
+              Screen::Home => Page::rows(home_rows(&m.settings, ui.home_shelves(tracks))),
+    replace: |2
+              Screen::Home => Page::rows(crate::ui_mogrix_apps::with_apps(
+                  home_rows(&m.settings, ui.home_shelves(tracks)),
+                  !ui.apps.list.is_empty(),
+              )),
+    expected_count: 1
+  - file: crates/reborn-ui/src/navigation.rs
+    match: |2
+          pub(crate) fn keep_home_focus(m: &mut AppModel, tracks: &[Track], effect: &Effect) {
+    replace: |2
+          pub(crate) fn keep_home_focus(
+              m: &mut AppModel,
+              tracks: &[Track],
+              effect: &Effect,
+              has_apps: bool,
+          ) {
+    expected_count: 1
+  - file: crates/reborn-ui/src/navigation.rs
+    match: |2
+              let before = pages::home_rows(&m.settings, shelves);
+              let after = pages::home_rows(&after, shelves);
+    replace: |2
+              let rows = |settings| {
+                  let rows = pages::home_rows(settings, shelves);
+                  crate::ui_mogrix_apps::with_apps(rows, has_apps)
+              };
+              let before = rows(&m.settings);
+              let after = rows(&after);
+    expected_count: 1
+  - file: crates/reborn-ui/src/actions.rs
+    match: |2
+                  Self::keep_home_focus(m, tracks, &effect);
+    replace: |2
+                  Self::keep_home_focus(m, tracks, &effect, !self.apps.list.is_empty());
+    expected_count: 1
