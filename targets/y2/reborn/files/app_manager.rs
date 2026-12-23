@@ -811,3 +811,8 @@ mod life_tests;
 #[cfg(test)]
 #[path = "app_installer_tests.rs"]
 mod app_installer_tests;
+
+// The same for `cargo test app_journey`.
+#[cfg(test)]
+#[path = "app_journey_tests.rs"]
+mod app_journey_tests;
