@@ -633,6 +633,16 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Green: The tests use `mogrix-testapp`. `uv run mogrix y2 play <recipe or program path>`, using only Python's `http.server`. An argument with a `/` is a program path; anything else is a recipe name. `HOME` is `$W/play/<name>`, kept between runs. A browser that connects late gets the newest frame at once. The page shows the screen at real size and at double size. The mouse wheel is the click wheel, at most one click each 31 ms. Enter is Select and Escape is Back. Arguments after a program path go to the program. For a recipe name, run its `exec` from the host prefix, with `MOGRIX_APP_DIR` set to that prefix.
 - Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml && uv run pytest -q tests/y2/test_play.py`
 
+### S8 A quick Select in play
+- Kind: code
+- Who: coordinator
+- Needs: L6
+- Files: `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `tests/y2/test_sdl_relative.py`, `tests/y2/test_lbreakouthd_play.py`
+- Red: `test_a_quick_select_is_seen_down_once`, `test_a_lost_host_is_told_after_a_quick_select`, and `test_a_quick_select_launches_the_ball` without its `xfail` mark.
+- Fails with: the button is never seen down
+- Green: When Select goes down and up in one `PumpEvents` in play, leave the up and all that follows it for the next one. In menus, which read events, nothing changes.
+- Test: `uv run mogrix y2 build lbreakouthd --target host && uv run pytest -q tests/y2/test_sdl_relative.py tests/y2/test_lbreakouthd_play.py`
+
 ## Lane B: Building and bundling
 
 ### B1 Recipes and the build command
@@ -776,7 +786,7 @@ One worker at a time. All tests run the game in the pretend player. Pictures go 
 ### L8 Owner plays it (gate G1)
 - Kind: owner
 - Who: owner
-- Needs: L7, S7
+- Needs: L7, S7, S8
 - Do: The coordinator runs `uv run mogrix y2 play lbreakouthd` and gives the owner the address and an SSH tunnel command. The owner answers: Can you read it at real size? Can you tell the power-ups apart? Does the paddle feel right? A no becomes a new task, or a move to LBreakout2 as the plan describes.
 - Test: `test -s docs/y2/evidence/L8.md`
 
