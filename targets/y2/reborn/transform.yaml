@@ -27,6 +27,11 @@ add_files:
   # Close App in the Quick Menu (task R7).
   - from: files/ui_mogrix_apps_quick_tests.rs
     to: crates/reborn-ui/src/ui_mogrix_apps_quick_tests.rs
+  # Where each button goes while an app runs (task R8).
+  - from: files/app_input.rs
+    to: app/reborn/src/app_input.rs
+  - from: files/app_input_tests.rs
+    to: app/reborn/src/app_input_tests.rs
 
 text_replacements:
   # The guard keeps device paths and starting programs inside reborn-platform.
@@ -460,4 +465,14 @@ text_replacements:
               // Over an app there are more rows: the last must still reach full strength (mogrix).
               let step = ui.apps.running.as_ref().map_or(i, |_| i.min(4));
               let entrance = ((shown - step as f32 * 0.06) / 0.7).clamp(0., 1.);
+    expected_count: 1
+
+  # Where each button goes (task R8). Not used until R10, which removes the allow.
+  - file: app/reborn/src/main.rs
+    match: |
+      mod artwork;
+    replace: |
+      #[cfg_attr(not(test), allow(dead_code))]
+      mod app_input;
+      mod artwork;
     expected_count: 1
