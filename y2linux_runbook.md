@@ -816,10 +816,20 @@ One worker at a time. All tests run the game in the pretend player. Pictures go 
 - Green: `waitForConfirmation()` in `src/sdl.cpp` already takes Return as yes and Escape as no, so only the wording needs a rule: change "y/n" in `src/view.cpp` to "Select: quit. Back: keep playing." At "Buy Continue?" it is "Select: continue. Back: end game." At "Restart level?", which needs a keyboard to reach, it is "Select: restart. Back: keep playing." Fix one bug: `waitForConfirmation()` returns -1 when the app is asked to quit, and `View::showInfo` turns that into yes. At "Buy Continue?" that spends the whole score. After Escape the same function waits only for the key to come up and ignores everything else, so a close there is lost: handle `SDL_QUIT` in that loop too. A close must mean no, set `quitReceived`, and leave the game. Make quitting stick everywhere: `waitForInputRelease` and `waitForKey` flush all events and can lose `SDL_QUIT`, and `run()` looks only at `leave`. The simplest way to lose neither `SDL_QUIT` nor `SDL_WINDOWEVENT_HIDDEN` is an `SDL_AddEventWatch` callback that records them when they are posted, whatever is flushed later. Whichever way you choose, check for `SDL_QUIT` before flushing, leave `run()` when `quitReceived` is set, and skip fades from then on, because scores are saved only after them. After its loop `run()` deletes the saved game unless `resumeLater` is set, so a close that is not game over must set `resumeLater` too; a close at "Buy Continue?" is game over and must record the score. One bonus asks for a click on a brick, which the wheel cannot do; see that a press of Select or Back ends that state, so that nobody is stuck in it. `SDL_DestroyWindow` posts `SDL_WINDOWEVENT_HIDDEN` too: that must not open the prompt. On `SDL_WINDOWEVENT_HIDDEN` during play, open the Quit prompt, which pauses the game.
 - Test: `uv run mogrix y2 build lbreakouthd --target host && uv run pytest -q tests/y2/test_lbreakouthd_quit.py`
 
+### L10 A quick Select counts again
+- Kind: code
+- Who: coordinator
+- Needs: L7, S9
+- Files: `targets/y2/lbreakouthd/transform.yaml`, `tests/y2/test_lbreakouthd_play.py`
+- Red: `test_a_quick_select_while_turning_launches_the_ball`; `test_a_quick_select_launches_the_ball` (S8) fails too, since L7.
+- Fails with: no ball fired
+- Green: In play, L7's `mogrix_quit_asked()` reads the events and `SDL_PollEvent` then reads them again, so a press can come and go before the game looks at the button. Take the event with `SDL_PeepEvents`, which reads nothing new. Any later change to the game runs all of its tests.
+- Test: `uv run mogrix y2 build lbreakouthd --target host && uv run pytest -q tests/y2/test_lbreakouthd_play.py tests/y2/test_lbreakouthd_quit.py tests/y2/test_lbreakouthd_menu.py tests/y2/test_lbreakouthd_start.py tests/y2/test_lbreakouthd_defaults.py`
+
 ### L8 Owner plays it (gate G1)
 - Kind: owner
 - Who: owner
-- Needs: L7, S7, S8
+- Needs: L7, L10, S7, S8
 - Do: The coordinator runs `uv run mogrix y2 play lbreakouthd` and gives the owner the address and an SSH tunnel command. The owner answers: Can you read it at real size? Can you tell the power-ups apart? Does the paddle feel right? A no becomes a new task, or a move to LBreakout2 as the plan describes.
 - Test: `test -s docs/y2/evidence/L8.md`
 
