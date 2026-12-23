@@ -2,11 +2,11 @@
 //! test needs exact control of what an app does.
 
 use mogrix_apphost::proto::ProtoError;
-use mogrix_apphost::session::{Event, Fault, Reason, Session};
+use mogrix_apphost::session::{Event, Fault, Key, Reason, Session};
 use mogrix_apphost::spawn::SpawnSpec;
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -556,4 +556,216 @@ while True:
         frames += 1;
     }
     assert_reaped(&mut session, pid);
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+const MILLI: Duration = Duration::from_millis(1);
+/// What a `logged` app has written down for each message of the host's.
+const QUIET: &str = "107 0 0\n";
+const CLOSE: &str = "105 0 0\n";
+const HIDDEN: &str = "106 0 0\n";
+
+/// Writes down every message of the host's, and ignores CLOSE.
+const LOGGER: &str = r#"
+welcome()
+log = ''
+while True:
+    log += '%d %d %d\n' % struct.unpack('<HHi', s.recv(16))
+    note('log', log)
+"#;
+
+fn start_at(folder: &Folder, body: &str, sound: bool, start: Instant) -> Session {
+    let script = format!("{PEER}{body}");
+    let mut spec = spec(folder, "/usr/bin/python3", &["-c", &script]);
+    spec.sound = sound;
+    Session::start(spec, start).unwrap()
+}
+
+/// A welcomed app that writes down what it is told. Its idle time starts at
+/// `start`, which must not be in the past.
+fn logged(folder: &Folder, sound: bool, start: Instant) -> Session {
+    let mut session = start_at(folder, LOGGER, sound, start);
+    greet(&mut session);
+    session
+}
+
+/// Waits until the app has been told exactly this.
+fn assert_told(folder: &Folder, expected: &str) {
+    let mut log = String::new();
+    let end = Instant::now() + LIMIT;
+    while log != expected && Instant::now() < end {
+        sleep(Duration::from_millis(2));
+        log = fs::read_to_string(folder.0.join("log")).unwrap_or_default();
+    }
+    assert_eq!(log, expected);
+}
+
+/// The idle close comes at `due` and not before. `told` is what the app had
+/// been told until now.
+fn assert_idle_close_at(session: &mut Session, folder: &Folder, due: Instant, told: &str) {
+    assert_eq!(session.poll(due - MILLI), []);
+    // Something that is no input, to show that no CLOSE came before it.
+    session.set_visible(false, due - MILLI);
+    assert_told(folder, &format!("{told}{HIDDEN}"));
+    assert_eq!(session.poll(due), []);
+    assert_told(folder, &format!("{told}{HIDDEN}{CLOSE}"));
+}
+
+#[test]
+fn media_keys_are_3_to_5() {
+    let folder = Folder::new();
+    let start = Instant::now() + MINUTE;
+    let mut session = logged(&folder, true, start);
+    for key in [Key::PlayPause, Key::Next, Key::Previous] {
+        session.send_key(key, true, start + 20 * MINUTE);
+        session.send_key(key, false, start + 20 * MINUTE);
+    }
+    let told = "103 3 1\n103 3 0\n103 4 1\n103 4 0\n103 5 1\n103 5 0\n";
+    assert_told(&folder, told);
+    // They are buttons like the others: the idle time starts again.
+    assert_idle_close_at(&mut session, &folder, start + 50 * MINUTE, told);
+}
+
+#[test]
+fn a_sound_app_is_idle_after_30_minutes() {
+    let folder = Folder::new();
+    let start = Instant::now() + MINUTE;
+    let mut session = logged(&folder, true, start);
+    assert_eq!(session.poll(start + 5 * MINUTE), []);
+    assert_idle_close_at(&mut session, &folder, start + 30 * MINUTE, "");
+}
+
+#[test]
+fn other_apps_still_after_5() {
+    let folder = Folder::new();
+    let start = Instant::now() + MINUTE;
+    let mut session = logged(&folder, false, start);
+    // Neither a media button, which it is not sent, nor being heard of.
+    for key in [Key::PlayPause, Key::Next, Key::Previous] {
+        session.send_key(key, true, start + 4 * MINUTE);
+        session.send_key(key, false, start + 4 * MINUTE);
+    }
+    session.keep_alive(start + 4 * MINUTE);
+    assert_idle_close_at(&mut session, &folder, start + 5 * MINUTE, "");
+}
+
+#[test]
+fn keep_alive_puts_the_idle_close_off() {
+    let folder = Folder::new();
+    let start = Instant::now() + 2 * MINUTE;
+    let mut session = logged(&folder, true, start);
+    session.keep_alive(start + 20 * MINUTE);
+    // An earlier time neither panics nor brings the close nearer.
+    session.keep_alive(start + 10 * MINUTE);
+    session.keep_alive(start - MINUTE);
+    assert_eq!(session.poll(start + 30 * MINUTE), []);
+    assert_eq!(session.poll(start - MINUTE), []);
+    assert_idle_close_at(&mut session, &folder, start + 50 * MINUTE, "");
+}
+
+#[test]
+fn the_idle_close_comes_back_without_it() {
+    let folder = Folder::new();
+    let start = Instant::now() + MINUTE;
+    let mut session = logged(&folder, true, start);
+    let mut last = start;
+    for _ in 0..4 {
+        last += 29 * MINUTE;
+        session.keep_alive(last);
+        assert_eq!(session.poll(last), []);
+    }
+    let due = last + 30 * MINUTE;
+    assert_idle_close_at(&mut session, &folder, due, "");
+    // Once closing, being heard changes nothing.
+    session.keep_alive(due + MILLI);
+    assert_eq!(
+        session.poll(due + Duration::from_secs(2)),
+        [Event::Ended(Reason::CloseTimeout)]
+    );
+}
+
+#[test]
+fn quiet_reaches_only_a_live_sound_app() {
+    let folder = Folder::new();
+    let start = Instant::now();
+    let mut session = logged(&folder, true, start);
+    session.quiet();
+    assert_told(&folder, QUIET);
+    session.close(start);
+    session.quiet();
+    session.set_visible(false, start);
+    assert_told(&folder, &format!("{QUIET}{CLOSE}{HIDDEN}"));
+    assert_eq!(
+        session.poll(start + Duration::from_secs(2)),
+        [Event::Ended(Reason::CloseTimeout)]
+    );
+    session.quiet();
+    assert_eq!(session.poll(start + Duration::from_secs(3)), []);
+
+    let folder = Folder::new();
+    let mut session = logged(&folder, false, start);
+    session.quiet();
+    session.set_visible(false, start);
+    assert_told(&folder, HIDDEN);
+}
+
+#[test]
+fn quiet_before_welcome_is_sent_after_it() {
+    let folder = Folder::new();
+    let start = Instant::now();
+    let mut session = start_at(&folder, LOGGER, true, start);
+    session.quiet();
+    greet(&mut session);
+    session.set_visible(false, start);
+    assert_told(&folder, &format!("{QUIET}{HIDDEN}"));
+}
+
+#[test]
+fn take_sound_passes_the_pipe_on() {
+    let start = Instant::now();
+    let body = "welcome()\nos.write(5, b'tone')\nnote('sent')\n";
+    let heard = |session: &mut Session| {
+        let mut bytes = [0; 4];
+        let mut pipe = session.take_sound().expect("no read end");
+        pipe.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"tone");
+        assert!(session.take_sound().is_none(), "given twice");
+    };
+
+    let folder = Folder::new();
+    let mut session = start_at(&folder, &format!("{body}time.sleep(30)"), true, start);
+    greet(&mut session);
+    folder.wait_for("sent");
+    heard(&mut session);
+
+    let folder = Folder::new();
+    let mut session = start_at(&folder, body, true, start);
+    greet(&mut session);
+    assert_eq!(to_the_end(&mut session), [Event::Ended(Reason::Exited(0))]);
+    heard(&mut session);
+
+    let folder = Folder::new();
+    let mut session = logged(&folder, false, start);
+    assert!(session.take_sound().is_none());
+}
+
+#[test]
+fn a_frozen_sound_app_is_ended_by_the_new_messages() {
+    let new: [fn(&mut Session); 2] = [Session::quiet, |session| {
+        session.send_key(Key::Next, true, Instant::now())
+    }];
+    for send in new {
+        let folder = Folder::new();
+        let mut spec = spec(&folder, env!("CARGO_BIN_EXE_mogrix-testapp"), &["freeze"]);
+        spec.sound = true;
+        let mut session = Session::start(spec, Instant::now()).unwrap();
+        greet(&mut session);
+        for _ in 0..100_000 {
+            send(&mut session);
+        }
+        assert_eq!(
+            session.poll(Instant::now()),
+            [Event::Ended(Reason::Io(io::ErrorKind::WouldBlock))]
+        );
+    }
 }
