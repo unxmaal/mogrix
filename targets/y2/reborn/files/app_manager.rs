@@ -2,12 +2,13 @@
 //!
 //! The manager never touches playback. It returns `Change`s, which `apply` puts
 //! on the screen.
+use crate::app_input::{AppInput, Routed};
 use crate::Runtime;
 use mogrix_apphost::catalog::{self, Installed};
 use mogrix_apphost::fsys;
-use mogrix_apphost::session::{Event, Reason, Session};
+use mogrix_apphost::session::{Event, Key, Reason, Session};
 use mogrix_apphost::spawn::{SpawnSpec, User};
-use reborn_core::{Action, AppModel, AppsRequest, NormalizedInput, Screen};
+use reborn_core::{Action, AppModel, AppsRequest, Effect, NormalizedInput, Screen};
 use reborn_observability::{Level, Observer};
 use reborn_ui::{AppRow, Ui};
 use serde_json::json;
@@ -62,6 +63,8 @@ struct Running {
     unpainted: bool,
     /// A picture could not be uploaded: the app is closing.
     broken: bool,
+    /// The app has been told that Select is down, and not yet that it is up.
+    select_down: bool,
 }
 
 impl Running {
@@ -71,6 +74,25 @@ impl Running {
             FRAME_GAP.saturating_sub(now.saturating_duration_since(taken))
         })
     }
+
+    /// An app gets no press of Select before its first picture, as a session
+    /// drops keys until the app is ready, and no release without its press.
+    fn send_key(&mut self, key: Key, down: bool, now: Instant) {
+        if key == Key::Select {
+            let ready = !self.session.frame().is_empty();
+            if self.select_down == down || (down && !ready) {
+                return;
+            }
+            self.select_down = down;
+        }
+        self.session.send_key(key, down, now);
+    }
+
+    /// Asks the app to save and exit, with no button down.
+    fn close(&mut self, now: Instant) {
+        self.send_key(Key::Select, false, now);
+        self.session.close(now);
+    }
 }
 
 /// At most one app at a time.
@@ -79,6 +101,8 @@ pub(crate) struct AppManager {
     /// Who apps run as on the player. `None` in tests and headless.
     user: Option<User>,
     running: Option<Running>,
+    /// The buttons that went down in an app.
+    input: AppInput,
     /// The installed apps are to be read again.
     refresh: bool,
     /// Why the last app did not start or did not end well, for the log.
@@ -101,6 +125,7 @@ impl AppManager {
             root,
             user,
             running: None,
+            input: AppInput::default(),
             refresh: true,
             why: None,
         }
@@ -125,6 +150,7 @@ impl AppManager {
                     taken: None,
                     unpainted: false,
                     broken: false,
+                    select_down: false,
                 });
                 Change::Started(name)
             }
@@ -166,16 +192,21 @@ impl AppManager {
     /// Asks the app to save and exit. `tick` reports its end.
     pub(crate) fn close(&mut self, now: Instant) {
         if let Some(running) = self.running.as_mut() {
-            running.session.close(now);
+            running.close(now);
         }
     }
 
     /// Tells the app what is on the screen. It is `hidden` while the screen is
     /// off or a dialog is open, and closed once another screen has its place.
     fn show(&mut self, screen: Screen, hidden: bool, now: Instant) {
+        if hidden {
+            // On every pass, and before the app hears that it is hidden.
+            let released = self.input.blocked();
+            self.act(released, now);
+        }
         if let Some(running) = self.running.as_mut() {
             if screen != Screen::AppRunning {
-                running.session.close(now);
+                running.close(now);
             }
             running.session.set_visible(!hidden, now);
         }
@@ -186,18 +217,49 @@ impl AppManager {
     /// app has had its part, and what is left for Reborn is returned.
     pub(crate) fn button(
         &mut self,
-        _ui: &Ui,
-        _m: &AppModel,
-        _input: NormalizedInput,
-        _now: Instant,
-        _last_activity: &mut Instant,
-        _full_speed: &mut dyn FnMut(),
+        ui: &Ui,
+        m: &AppModel,
+        input: NormalizedInput,
+        now: Instant,
+        last_activity: &mut Instant,
+        full_speed: &mut dyn FnMut(),
     ) -> Option<Vec<Action>> {
-        None
+        let has_screen = self.running.is_some() && m.screen == Screen::AppRunning;
+        if !has_screen && !self.input.owns(input) {
+            return None;
+        }
+        let routed = self.input.route(input, dialog_open(ui, m), m.screen_off);
+        if routed.contains(&Routed::Reborn) {
+            return None;
+        }
+        if !m.screen_off {
+            *last_activity = now;
+            full_speed();
+        }
+        Some(self.act(routed, now))
     }
 
     /// Reborn's router has forgotten every button, and so do we.
-    pub(crate) fn input_reset(&mut self, _now: Instant) {}
+    pub(crate) fn input_reset(&mut self, now: Instant) {
+        let released = self.input.reset();
+        self.act(released, now);
+    }
+
+    /// Gives the app its part. The music is left for Reborn, as the actions its
+    /// own router has for these buttons.
+    fn act(&mut self, routed: Vec<Routed>, now: Instant) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for routed in routed {
+            match (routed, self.running.as_mut()) {
+                (Routed::Music(effect), _) => actions.extend(music(&effect)),
+                (Routed::Key(key, down), Some(app)) => app.send_key(key, down, now),
+                (Routed::Wheel(clicks), Some(app)) => app.session.send_wheel(clicks, now),
+                (Routed::CloseApp, _) => self.close(now),
+                _ => {}
+            }
+        }
+        actions
+    }
 
     /// `show`, then what the app has to say.
     pub(crate) fn tick(&mut self, screen: Screen, hidden: bool, now: Instant) -> Vec<Change> {
@@ -222,6 +284,8 @@ impl AppManager {
         }
         if matches!(changes.last(), Some(Change::Ended(_))) {
             self.running = None;
+            // The next app must not get the rest of a press.
+            self.input.blocked();
         }
         changes
     }
@@ -400,6 +464,16 @@ impl Runtime {
         self.apps.request(ui, m, request, Instant::now(), &self.log);
     }
 
+    /// Reborn's actions for a button that went down in an app. `None`: this
+    /// input is for Reborn's own router.
+    pub(crate) fn app_input(&mut self, input: NormalizedInput) -> Option<Vec<Action>> {
+        let (ui, m, now) = (&self.ui, &self.model, Instant::now());
+        let (activity, hints) = (&mut self.last_activity, &mut self.interaction_hints);
+        let mut full_speed = || hints.interactive();
+        self.apps
+            .button(ui, m, input, now, activity, &mut full_speed)
+    }
+
     pub(crate) fn apps_pass(&mut self) {
         let (ui, m, now) = (&mut self.ui, &mut self.model, Instant::now());
         let mut paint = self.graphics.as_mut().map(|graphics| {
@@ -433,6 +507,18 @@ pub(crate) fn dialog_open(ui: &Ui, m: &AppModel) -> bool {
         || ui.alert.is_some()
         || ui.pairing.is_some()
         || ui.keyboard.is_some()
+}
+
+/// The action that Reborn's router has for this effect of a music button.
+fn music(effect: &Effect) -> Option<Action> {
+    Some(match effect {
+        Effect::TogglePlayback => Action::PlayPause,
+        Effect::NextTrack => Action::NextTrack,
+        Effect::PreviousTrack => Action::PreviousTrack,
+        Effect::Seek(1) => Action::SeekForward,
+        Effect::Seek(-1) => Action::SeekBackward,
+        _ => return None,
+    })
 }
 
 fn folder(path: &Path, mode: u32) -> io::Result<()> {

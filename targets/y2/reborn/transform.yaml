@@ -477,12 +477,11 @@ text_replacements:
               let entrance = ((shown - step as f32 * 0.06) / 0.7).clamp(0., 1.);
     expected_count: 1
 
-  # Where each button goes (task R8). Not used until R13, which removes the allow.
+  # Where each button goes (task R8).
   - file: app/reborn/src/main.rs
     match: |
       mod artwork;
     replace: |
-      #[cfg_attr(not(test), allow(dead_code))]
       mod app_input;
       mod artwork;
     expected_count: 1
@@ -574,4 +573,22 @@ text_replacements:
     replace: |2
                           renderer.forget_video();
                           self.apps.picture_lost();
+    expected_count: 1
+
+  # Buttons for the running app (task R13): its own go to it before the router sees them.
+  - file: app/reborn/src/main_loop.rs
+    match: |2
+                      let actions = self.action_router.route(&event, !rt.model.screen_off);
+    replace: |2
+                      // A button that is a running app's never reaches the router (mogrix).
+                      let actions = rt
+                          .app_input(event.input)
+                          .unwrap_or_else(|| self.action_router.route(&event, !rt.model.screen_off));
+    expected_count: 1
+  - file: app/reborn/src/main_loop.rs
+    match: |2
+                  self.action_router.reset();
+    replace: |2
+                  self.action_router.reset();
+                  rt.apps.input_reset(Instant::now());
     expected_count: 1
