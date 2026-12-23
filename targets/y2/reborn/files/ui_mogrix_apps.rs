@@ -1,6 +1,7 @@
 //! Apps on Home and the Apps screen: what Ui knows about the installed apps and the running one (mogrix).
 use crate::{
-    canvas::Canvas,
+    canvas::{Canvas, Moving},
+    components,
     text::{self, Face},
     theme::{color, HEIGHT, WIDTH},
     *,
@@ -30,6 +31,15 @@ pub struct WaitingRow {
     pub size: u64,
 }
 
+/// What the owner is being asked, on the Apps screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Question {
+    Install(WaitingRow),
+    Remove(AppRow),
+    /// Whether what the app saved goes too.
+    SavedData(AppRow),
+}
+
 /// The apps as the player last reported them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppsView {
@@ -48,9 +58,19 @@ pub struct AppsView {
     pub refresh_wanted: bool,
     /// Until then Select does nothing: what it was meant for has just gone.
     pub(crate) settling: Option<Instant>,
+    /// Open while the context menu is, for `QUESTION`.
+    pub(crate) question: Option<Question>,
 }
 
-/// Home's rows with Apps just before Settings, the last row, once anything is installed.
+/// What the context menu is open for while it is a question.
+const QUESTION: &str = "app_question";
+/// Of the row of a waiting file, before its path.
+const FILE: &str = "run:";
+/// How long Select does nothing after what it was meant for has gone: longer than it takes to
+/// see that and hold back.
+const SETTLE: Duration = Duration::from_millis(600);
+
+/// Home's rows with Apps just before Settings, the last row, once there is an app or a file.
 pub(crate) fn with_apps(mut rows: Vec<Item>, has_apps: bool) -> Vec<Item> {
     if has_apps {
         rows.insert(rows.len() - 1, pages::row("Apps", "apps", ""));
@@ -58,19 +78,155 @@ pub(crate) fn with_apps(mut rows: Vec<Item>, has_apps: bool) -> Vec<Item> {
     rows
 }
 
-/// The Apps screen: a row for each app, or a line saying there is none.
-pub(crate) fn page(apps: &AppsView) -> pages::Page {
-    if apps.list.is_empty() {
+/// The Apps screen: a row for each app and then for each file to install, or a line saying there
+/// is none.
+pub(crate) fn page(ui: &Ui) -> pages::Page {
+    let apps = &ui.apps;
+    let mut rows: Vec<Item> = apps
+        .list
+        .iter()
+        .map(|a| {
+            let state = if apps.removing.as_ref() == Some(&a.id) {
+                "Removing…".to_owned()
+            } else {
+                shown_version(ui, a)
+            };
+            pages::row(&a.name, &format!("app:{}", a.id), state)
+        })
+        .collect();
+    rows.extend(
+        apps.offered()
+            .map(|w| pages::row(&w.name, &file_key(w), apps.offer(w))),
+    );
+    if rows.is_empty() {
         return pages::Page::hero("No Apps", "Installed apps show up here.");
     }
-    let row = |a: &AppRow| pages::row(&a.name, &format!("app:{}", a.id), a.version.clone());
-    pages::Page::rows(apps.list.iter().map(row).collect())
+    pages::Page::rows(rows)
 }
 
-/// What Select asks for on an app's row. Asked before `route`, whose names an app may share.
-pub(crate) fn select(key: &str) -> Option<Effect> {
-    let id = key.strip_prefix("app:")?;
-    Some(Effect::Apps(reborn_core::AppsRequest::Launch(id.into())))
+fn file_key(file: &WaitingRow) -> String {
+    format!("{FILE}{}", file.path.display())
+}
+
+/// The version as far as it leaves the name whole: a held Select shows all of it.
+fn shown_version(ui: &Ui, app: &AppRow) -> String {
+    if ui.skin.is_some() {
+        // A skin gives the name far less room beside a version.
+        let short = text::width(Face::S20, &app.name) <= 220.;
+        return if short { &app.version } else { "" }.to_owned();
+    }
+    let room = WIDTH - 56. - 16. - text::width(Face::S15, &app.name);
+    text::fit(Face::R11, &app.version, room.max(60.))
+}
+
+/// "3.4 MB", as upstream counts: 1000 bytes to a kB.
+fn size(bytes: u64) -> String {
+    if bytes < 999_500 {
+        format!("{} kB", bytes.div_ceil(1000))
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1e6)
+    }
+}
+
+impl Question {
+    /// The heading, the lines below the app's name, and No and Yes.
+    fn copy(&self, apps: &AppsView) -> (&'static str, Vec<String>, [&'static str; 2]) {
+        let version = |version: &str| format!("Version {version}");
+        match self {
+            Question::Install(file) => match apps.app(&file.id) {
+                Some(old) => (
+                    "Update This App?",
+                    vec![
+                        version(&file.version),
+                        format!("Installed: {}", old.version),
+                        size(file.size),
+                    ],
+                    ["Cancel", "Update"],
+                ),
+                None => (
+                    "Install This App?",
+                    vec![version(&file.version), size(file.size)],
+                    ["Cancel", "Install"],
+                ),
+            },
+            Question::Remove(app) => (
+                "Remove This App?",
+                vec![version(&app.version)],
+                ["Cancel", "Remove"],
+            ),
+            Question::SavedData(_) => (
+                "Keep Its Saved Data?",
+                vec![
+                    "Scores, saved games and settings.".into(),
+                    "Back cancels: the app stays.".into(),
+                ],
+                ["Keep Saved Data", "Delete Saved Data"],
+            ),
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Question::Install(file) => &file.name,
+            Question::Remove(app) | Question::SavedData(app) => &app.name,
+        }
+    }
+}
+
+/// The open question, drawn as Reborn's own dialog but with room for the longest name and
+/// version: a skin's dialog may have only two lines, so there it is Reborn's in the skin's
+/// colours. False if no question is open.
+pub(crate) fn draw_question(c: &mut Canvas, ui: &Ui, m: &AppModel) -> bool {
+    let Some(question) = ui.open_question(m) else {
+        return false;
+    };
+    let (title, facts, choices) = question.copy(&ui.apps);
+    let first = c.draw.len();
+    components::scrim(c, true);
+    let start = c.draw.len();
+    let mut lines = Vec::new();
+    for line in text::wrap(Face::S15, question.name(), 300., 2) {
+        lines.push((line, Face::S15, color::TEXT));
+    }
+    for fact in &facts {
+        for line in text::wrap(Face::R13, fact, 300., 2) {
+            lines.push((line, Face::R13, color::MUTED));
+        }
+    }
+    let h = 74. + lines.len() as f32 * 19. + choices.len() as f32 * 38. + 10.;
+    let (x, y, w) = (70., (HEIGHT - h) / 2., 340.);
+    c.rrect(x, y, w, h, 18., color::SHEET);
+    c.rrect_outline(x, y, w, h, 18., 1., color::GLASS);
+    c.text_center(WIDTH / 2., y + 34., title, Face::S17, color::TEXT);
+    let mut at = y + 62.;
+    for (line, face, ink) in &lines {
+        c.text_center(WIDTH / 2., at, line, *face, *ink);
+        at += 19.;
+    }
+    at += 10.;
+    let removes = !matches!(question, Question::Install(_));
+    for (i, label) in choices.into_iter().enumerate() {
+        let (x, w, focused) = (x + 24., w - 48., m.navigation.modal_focus == i);
+        if focused && removes && i > 0 {
+            let mark = c.draw.len();
+            let (fill, ink) = (color::DANGER, color::INK);
+            components::pill(c, x, at, w, 32., label, Face::S13, fill, ink);
+            c.mark_focus(mark);
+        } else {
+            components::button(c, x, at, w, 32., label, Face::S13, focused);
+        }
+        at += 38.;
+    }
+    let end = c.draw.len();
+    c.mark_moving(Moving::Dialog {
+        scrim: first,
+        start,
+        end,
+    });
+    if let Some(skin) = ui.skin.as_deref() {
+        crate::skin::remap(c, first, &skin.palette, ui.cover_accent());
+    }
+    true
 }
 
 /// A running app has the whole screen: its picture, or a line while none has come. The caller
@@ -155,6 +311,91 @@ pub(crate) fn tile_text(
 }
 
 impl AppsView {
+    /// Whether the Apps screen has anything to show.
+    pub(crate) fn any(&self) -> bool {
+        !self.list.is_empty() || !self.waiting.is_empty()
+    }
+
+    fn app(&self, id: &str) -> Option<&AppRow> {
+        self.list.iter().find(|a| a.id == id)
+    }
+
+    /// Something is being installed or removed.
+    fn busy(&self) -> bool {
+        self.installing.is_some() || self.removing.is_some()
+    }
+
+    fn busy_line(&self) -> &'static str {
+        if self.installing.is_some() {
+            "Wait until the app is installed"
+        } else {
+            "Wait until the app is removed"
+        }
+    }
+
+    /// The files that are listed: not that of a version that is installed.
+    fn offered(&self) -> impl Iterator<Item = &WaitingRow> {
+        self.waiting.iter().filter(|w| {
+            let here = w.trusted && self.app(&w.id).is_some_and(|a| a.version == w.version);
+            !here || self.installing.as_ref() == Some(&w.path)
+        })
+    }
+
+    /// What can be done with a listed file.
+    fn offer(&self, file: &WaitingRow) -> String {
+        if self.installing.as_ref() == Some(&file.path) {
+            return "Installing…".into();
+        }
+        if !file.trusted {
+            return "Not signed".into();
+        }
+        let update = self.app(&file.id).is_some();
+        let verb = if update { "Update" } else { "Install" };
+        let alike = self.offered().filter(|w| w.trusted && w.id == file.id);
+        if alike.count() > 1 {
+            format!("{verb} {}", file.version)
+        } else {
+            verb.into()
+        }
+    }
+
+    /// Whether what this asks about is still there, and the same.
+    fn stands(&self, question: &Question) -> bool {
+        match question {
+            Question::Install(file) => self.offered().any(|w| w == file),
+            Question::Remove(app) | Question::SavedData(app) => self.list.contains(app),
+        }
+    }
+
+    /// The menu of a held Select on this row, or the open question's answers.
+    pub(crate) fn menu(&self, key: Option<&str>) -> Vec<Item> {
+        let key = key.unwrap_or_default();
+        if key == QUESTION {
+            let question = self.question.as_ref().filter(|q| self.stands(q));
+            return question.map_or_else(Vec::new, |q| {
+                let [no, yes] = q.copy(self).2;
+                vec![Item::new(no, "app_no"), Item::new(yes, "app_yes")]
+            });
+        }
+        let app = key.strip_prefix("app:").and_then(|id| self.app(id));
+        if app.is_none() || self.busy() {
+            return Vec::new();
+        }
+        vec![Item::new("Remove", "app_remove")]
+    }
+
+    /// The line under the menu's title: all of the name and the version.
+    pub(crate) fn menu_line(&self, key: &str) -> Option<String> {
+        let app = self.app(key.strip_prefix("app:")?)?;
+        Some(format!("{} {}", app.name, app.version))
+    }
+
+    /// Whether this press was meant for something that has just gone.
+    pub(crate) fn drops(&self, action: Action) -> bool {
+        matches!(action, Action::Select | Action::ContextMenu)
+            && self.settling.is_some_and(|until| Instant::now() < until)
+    }
+
     /// An app installed over SSH shows up on the next visit to Home or Apps.
     pub(crate) fn screen_changed(&mut self, before: Screen, after: Screen) {
         if before != after && matches!(after, Screen::Home | Screen::Apps) {
@@ -164,32 +405,144 @@ impl AppsView {
 }
 
 impl Ui {
-    /// The installed apps as just read. True if anything changed. On Home the same row stays in
-    /// focus when Apps comes or goes above it.
+    /// The installed apps as just read. True if anything changed. The same row stays in focus.
     pub fn set_apps(&mut self, m: &mut AppModel, list: Vec<AppRow>) -> bool {
-        if self.apps.list == list {
-            return false;
+        let changed = self.apps.list != list;
+        if changed {
+            self.change_apps(m, |apps| apps.list = list);
         }
-        let key = |ui: &Ui, m: &AppModel| {
-            let row = ui.rows(m, &m.library.tracks);
-            row.into_iter().nth(m.navigation.focus).map(|r| r.key)
-        };
-        let before = (m.screen == Screen::Home).then(|| key(self, m)).flatten();
-        self.apps.list = list;
-        if let Some(before) = before {
-            let rows = self.rows(m, &m.library.tracks);
-            if let Some(at) = rows.iter().position(|r| r.key == before) {
-                m.navigation.focus = at;
-            }
-        }
-        true
+        changed
     }
 
     /// The files that wait to be installed, as just found. True if anything changed.
-    pub fn set_waiting(&mut self, _m: &mut AppModel, files: Vec<WaitingRow>) -> bool {
+    pub fn set_waiting(&mut self, m: &mut AppModel, files: Vec<WaitingRow>) -> bool {
         let changed = self.apps.waiting != files;
-        self.apps.waiting = files;
+        if changed {
+            self.change_apps(m, |apps| apps.waiting = files);
+        }
         changed
+    }
+
+    /// Changes what is listed, and keeps the row in focus on Home and Apps, also where they wait
+    /// for Back. A menu or question goes with what it is about. If either has gone, a press that
+    /// was meant for it does nothing.
+    fn change_apps(&mut self, m: &mut AppModel, change: impl FnOnce(&mut AppsView)) {
+        let keys = |ui: &Ui, m: &AppModel| {
+            let shelves = ui.home_shelves(&m.library.tracks);
+            let home = with_apps(pages::home_rows(&m.settings, shelves), ui.apps.any());
+            let keys = |rows: Vec<Item>| rows.into_iter().map(|r| r.key).collect::<Vec<_>>();
+            (keys(home), keys(page(ui).rows))
+        };
+        let before = keys(self, m);
+        let files: Vec<(String, String)> = self
+            .apps
+            .waiting
+            .iter()
+            .map(|w| (file_key(w), format!("app:{}", w.id)))
+            .collect();
+        change(&mut self.apps);
+        let after = keys(self, m);
+        // The row's new place, and whether it is the same row.
+        let place = |screen: Screen, at: usize| {
+            let (before, after) = match screen {
+                Screen::Home => (&before.0, &after.0),
+                Screen::Apps => (&before.1, &after.1),
+                _ => return (at, true),
+            };
+            let Some(key) = before.get(at) else {
+                return (at, true);
+            };
+            if let Some(at) = after.iter().position(|k| k == key) {
+                return (at, true);
+            }
+            // An installed file's row becomes the app's.
+            let app = files.iter().find(|(file, _)| file == key);
+            let app = app.and_then(|(_, app)| after.iter().position(|k| k == app));
+            (app.unwrap_or(at.min(after.len().saturating_sub(1))), false)
+        };
+        let (screen, nav) = (m.screen, &mut m.navigation);
+        for frame in nav.history.iter_mut().chain(&mut nav.remembered) {
+            frame.focus = place(frame.screen, frame.focus).0;
+        }
+        let (focus, same) = place(screen, nav.focus);
+        nav.focus = focus;
+        let open = screen == Screen::Apps && nav.modal == Some(Modal::ContextMenu);
+        let gone = open && self.apps.menu(nav.context_key.as_deref()).is_empty();
+        if gone {
+            Self::close_modal(m);
+        }
+        if gone || !same {
+            self.apps.settling = Some(Instant::now() + SETTLE);
+        }
+    }
+
+    /// Select on a row of the Apps screen: starts the app, or asks about the file. Asked before
+    /// `route`, whose names an app may share.
+    pub(crate) fn select_app(&mut self, m: &mut AppModel, key: &str) -> Option<Effect> {
+        if let Some(id) = key.strip_prefix("app:") {
+            let launch = reborn_core::AppsRequest::Launch(id.into());
+            return Some(Effect::Apps(launch));
+        }
+        if !key.starts_with(FILE) {
+            return None;
+        }
+        let file = self.apps.offered().find(|w| file_key(w) == key).cloned();
+        if let Some(file) = file {
+            if !file.trusted {
+                self.flash("This app isn't signed for this player");
+            } else if self.apps.busy() {
+                self.flash(self.apps.busy_line());
+            } else {
+                self.ask(m, Question::Install(file));
+            }
+        }
+        Some(Effect::None)
+    }
+
+    fn ask(&mut self, m: &mut AppModel, question: Question) {
+        self.apps.question = Some(question);
+        // The first answer, No, is in focus.
+        Self::open_modal(m, Modal::ContextMenu);
+        m.navigation.context_target = None;
+        m.navigation.context_key = Some(QUESTION.into());
+    }
+
+    fn open_question(&self, m: &AppModel) -> Option<&Question> {
+        let nav = &m.navigation;
+        let open = m.screen == Screen::Apps
+            && nav.modal == Some(Modal::ContextMenu)
+            && nav.context_key.as_deref() == Some(QUESTION);
+        self.apps.question.as_ref().filter(|_| open)
+    }
+
+    /// Select in the menu of an app, or on an answer.
+    pub(crate) fn app_menu_action(&mut self, m: &mut AppModel, choice: &str) -> Effect {
+        use reborn_core::AppsRequest::{Install, Remove};
+        let question = self.open_question(m).cloned();
+        let key = m.navigation.context_key.take().unwrap_or_default();
+        Self::close_modal(m);
+        let yes = choice == "app_yes";
+        match question {
+            None if choice == "app_remove" => {
+                let app = key.strip_prefix("app:").and_then(|id| self.apps.app(id));
+                if let Some(app) = app.cloned() {
+                    self.ask(m, Question::Remove(app));
+                }
+            }
+            Some(Question::Remove(app)) if yes => self.ask(m, Question::SavedData(app)),
+            // The manager corrects both marks if it could not begin.
+            Some(Question::Install(file)) if yes && !self.apps.busy() => {
+                self.apps.installing = Some(file.path.clone());
+                return Effect::Apps(Install(file.path));
+            }
+            Some(Question::SavedData(app)) if !self.apps.busy() => {
+                self.apps.removing = Some(app.id.clone());
+                let (id, state) = (app.id, yes);
+                return Effect::Apps(Remove { id, state });
+            }
+            _ => {}
+        }
+        Effect::None
     }
 
     /// An app takes the screen.
