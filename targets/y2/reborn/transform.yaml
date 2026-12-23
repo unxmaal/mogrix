@@ -99,3 +99,27 @@ text_replacements:
           AppRunning,
       }
     expected_count: 1
+  - file: crates/reborn-ui/src/screens.rs
+    match: |2
+              Screen::ErrorReports => keys!("error_reports"),
+    replace: |2
+              Screen::ErrorReports => keys!("error_reports"),
+              Screen::Apps => keys!("apps"),
+              Screen::AppRunning => keys!("app"),
+    expected_count: 1
+  - file: crates/reborn-ui/src/screens.rs
+    match: |2
+              Screen::ErrorReports => "Error Reports".into(),
+    replace: |2
+              Screen::ErrorReports => "Error Reports".into(),
+              Screen::Apps => "Apps".into(),
+              Screen::AppRunning => String::new(),
+    expected_count: 1
+  - file: app/reborn/src/runtime/effects.rs
+    match: |2
+                  Effect::Radio(request) => self.radio(request)?,
+    replace: |2
+                  Effect::Radio(request) => self.radio(request)?,
+                  // Apps are not run yet (mogrix).
+                  Effect::Apps(_) => {}
+    expected_count: 1

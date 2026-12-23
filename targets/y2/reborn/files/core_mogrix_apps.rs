@@ -19,7 +19,7 @@ pub enum AppsRequest {
 impl AppsRequest {
     /// Whether this changes which apps are installed.
     pub fn changes_apps(&self) -> bool {
-        todo!()
+        matches!(self, Self::Install(_) | Self::Remove { .. })
     }
 }
 
