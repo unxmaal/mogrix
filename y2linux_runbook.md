@@ -1059,7 +1059,7 @@ Same rules as lane R: one worker at a time.
 ### D2 Install in the background
 - Kind: code
 - Who: sonnet
-- Needs: D1, R13
+- Needs: D1, R14
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/app_installer_tests.rs`
 - Red: `install_does_not_block_the_loop`, `result_message_for_each_error`, `only_one_at_a_time`, `cannot_update_a_running_app`, `list_refreshes_after_install`, `waiting_files_reach_the_ui`, `never_runs_the_stub`.
 - Fails with: `todo!()` in the installer
