@@ -181,6 +181,13 @@ impl Ui {
         true
     }
 
+    /// The files that wait to be installed, as just found. True if anything changed.
+    pub fn set_waiting(&mut self, files: Vec<WaitingRow>) -> bool {
+        let changed = self.apps.waiting != files;
+        self.apps.waiting = files;
+        changed
+    }
+
     /// An app takes the screen.
     pub fn show_app(&mut self, m: &mut AppModel, name: &str) {
         self.apps.running = Some(name.to_owned());
