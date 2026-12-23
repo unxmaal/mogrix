@@ -37,6 +37,11 @@ add_files:
     to: app/reborn/src/app_manager.rs
   - from: files/app_manager_tests.rs
     to: app/reborn/src/app_manager_tests.rs
+  # An app's sound, from its pipe to the decoder's stream (task N4).
+  - from: files/app_sound.rs
+    to: app/reborn/src/app_sound.rs
+  - from: files/app_sound_tests.rs
+    to: app/reborn/src/app_sound_tests.rs
   # The running app in the main loop (task R10).
   - from: files/app_loop_tests.rs
     to: app/reborn/src/app_loop_tests.rs
@@ -726,4 +731,24 @@ text_replacements:
               "\"/proc/",
               "test-only count of open files, threads and children, to find leaks (mogrix)",
           ),
+    expected_count: 1
+
+  # Reading an app's sound (task N4): the module, not yet used, and poll(2) for its thread.
+  - file: app/reborn/src/main.rs
+    match: |
+      mod app_manager;
+      mod artwork;
+    replace: |
+      mod app_manager;
+      // Task N5 uses it.
+      #[allow(dead_code)]
+      mod app_sound;
+      mod artwork;
+    expected_count: 1
+  - file: crates/reborn-platform/src/lib.rs
+    match: |
+      pub use native::{
+    replace: |
+      pub use native::bluetooth_wait;
+      pub use native::{
     expected_count: 1
