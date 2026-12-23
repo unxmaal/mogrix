@@ -845,6 +845,45 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Do: As A2, in a scratch folder: a small SDL2 front end that runs a few of the puzzles in the pretend player at 480x360 with wheel, Select and Back. Try one that needs two directions of movement and one that needs both kinds of click. Write in `docs/y2/evidence/A3.md`: the size of the front end, how each puzzle felt to steer (count the clicks), which puzzles would work and which would not, pictures, and a yes or no. The trial's code is not merged.
 - Test: `test -s docs/y2/evidence/A3.md`
 
+**Puzzles (A4 to A7).** One worker at a time. The trial in `/mnt/build/y2/tmp/A3` is read-only and a source of ideas and code: `front/sdlfe.c` is ours. `docs/y2/evidence/A3.md` says what it found. Prefixes, recipes and rules are as in lane L. The puzzles' own files stay unchanged except through `transform.yaml`. Text on the screen is at least as large as Reborn's small text (11 px), and a cell is never under 20 px.
+
+### A4 Puzzles: the program and its chooser
+- Kind: code
+- Who: sonnet
+- Needs: A3
+- Files: `targets/y2/puzzles/recipe.yaml`, `targets/y2/puzzles/files/*`, `targets/y2/dejavu_fonts/recipe.yaml`, `tests/y2/puzhelpers.py`, `tests/y2/test_puzzles.py`
+- Red: `test_chooser_lists_the_seven_games`, `test_wheel_and_select_open_a_game` (each of the seven draws a board of its own), `test_back_opens_the_menu_and_quit_ends_with_0`, `test_wheel_visits_every_cell_once_and_retraces`, `test_held_wheel_moves_up_and_down_without_a_click`, `test_hold_select_is_the_second_click`, `test_flood_can_be_solved_with_wheel_and_select`, `test_a_board_and_its_undo_survive_a_restart`, `test_an_unreadable_save_starts_a_new_game`, `test_close_saves_and_exits_0_everywhere`, `test_nothing_is_drawn_while_hidden`, `test_hiding_with_select_down_is_no_click`.
+- Fails with: the front end is a stub that opens its window, draws one colour and exits 0 on CLOSE
+- Green: Recipe `puzzles`, version "20261129.8291b01", from `https://www.chiark.greenend.org.uk/~sgtatham/puzzles/puzzles-20261129.8291b01.tar.gz`; compare its files with the trial's before trusting it. Recipe `dejavu_fonts` 2.37 from the project's own GitHub release; only DejaVuSans-Bold and DejaVuSansMono-Bold go into the app. `licenses` name both licences. App id `puzzles`, name `Puzzles`. Games: Net, Mines, Pattern, Flood, Light Up, Untangle, Same Game, with the controls of A3. Files are found through `MOGRIX_APP_DIR`, saves go to `HOME`, each written to a new file and renamed. Compile with `-D_FILE_OFFSET_BITS=64`. Load no preferences: `new_ui(NULL)` crashes in `mines.c`.
+- Test: `uv run mogrix y2 build puzzles --target host && uv run pytest -q tests/y2/test_puzzles.py`
+
+### A5 Puzzles: easy to see
+- Kind: code
+- Who: sonnet
+- Needs: A4
+- Files: `targets/y2/puzzles/recipe.yaml`, `targets/y2/puzzles/transform.yaml`, `targets/y2/puzzles/files/*`, `tests/y2/test_puzzles_look.py`
+- Red: `test_the_cursor_stands_out` (in every cursor game at every size offered, a frame at least 2 px wide around the cell, with a contrast of at least 3 to 1 to what is beside it, on any colour of cell), `test_the_cursor_leaves_no_trace`, `test_untangle_lines_and_points_are_thick`, `test_the_status_line_is_never_cut_off`, `test_mines_clock_wakes_once_a_second`, `test_the_cursor_is_where_it_was_after_a_restart`.
+- Fails with: the cursor's frame is 1 px wide or low in contrast
+- Green: Draw the frame in our front end from `midend_get_cursor_location`, in two colours so that one always shows. Look at every game at every size.
+- Test: `uv run mogrix y2 build puzzles --target host && uv run pytest -q tests/y2/test_puzzles_look.py`
+
+### A6 Puzzles: the other games that work as they are
+- Kind: code
+- Who: sonnet
+- Needs: A5
+- Files: `targets/y2/puzzles/recipe.yaml`, `targets/y2/puzzles/transform.yaml`, `targets/y2/puzzles/files/*`, `tests/y2/test_puzzles.py`, `tests/y2/test_puzzles_more.py`
+- Red: For each game that A3 marks "works" with no wheel rule of its own: `test_opens_moves_and_acts`, `test_every_cell_can_be_reached`, `test_saves_and_returns`; and `test_the_chooser_scrolls_through_all_games`, `test_each_game_says_what_to_do` (one or two sentences, from the menu, in our words).
+- Fails with: the game is not in the chooser
+- Green: A game that turns out not to work well with the wheel is left out and named in the report, not forced. In `test_puzzles.py` change only the list of games.
+- Test: `uv run mogrix y2 build puzzles --target host && uv run pytest -q tests/y2/test_puzzles.py tests/y2/test_puzzles_look.py tests/y2/test_puzzles_more.py`
+
+### A7 Puzzles: ARM bundle
+- Kind: check
+- Who: sonnet
+- Needs: A6, L9
+- Do: As L9, for `puzzles`. Start every game once under qemu, and look at the pictures. Time the slowest new puzzle of each game at each size offered: CLOSE must be answered within 2 seconds even then. Take out sizes that cannot. Record sizes, hashes and times in `docs/y2/evidence/A7.md`.
+- Test: `MOGRIX_Y2_KEY=/mnt/build/y2/test-key.pem uv run mogrix y2 bundle puzzles --target arm`
+
 ## Lane R: Reborn
 
 One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic goes in new files under `targets/y2/reborn/files/`. Keep each edit to an upstream file under about ten lines, with `expected_count: 1`. Before any Cargo command here run `export PKG_CONFIG_PATH=/mnt/build/y2/prefix/hostlibs/lib/pkgconfig LD_LIBRARY_PATH=/mnt/build/y2/prefix/hostlibs/lib`: with Ubuntu's FFmpeg 6, 48 of Reborn's sound and film tests fail (O4). Always run Reborn's Cargo commands from inside its folder, or Cargo misses the vendored crates. `files/<name>.rs` is added as module `<name>` in the `src/` folder of the crate it belongs to: names starting `core_` go to `crates/reborn-core`, `ui_` to `crates/reborn-ui`, and `app_` to `app/reborn`. Every task must also leave `cargo +1.99.0 check --workspace --all-targets` passing. Reborn's own style rules apply: run `cargo fmt` and `clippy` on the transformed tree. Unmodified Reborn already has 11 `cargo fmt` hunks in five files; add none. Run the whole `architecture_guard` test, not one test of it: it also reads our test files, and forbids file, process and time calls in `reborn-core` and `reborn-ui` that a test may be tempted to use. Run Cargo with `-j 4`.
