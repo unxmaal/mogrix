@@ -1132,6 +1132,16 @@ Reborn's FM radio is the pattern: a pipe from `arecord` into `Decoder::open_stre
 - Green: `Manifest.sound: bool`. In a recipe it is `sound: true` under `app`.
 - Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --features testkit --test manifest && uv run pytest -q tests/y2/test_bundle.py tests/y2/test_recipe.py`
 
+### N12 Publishing an app with sound
+- Kind: code
+- Who: haiku
+- Needs: N1, W2
+- Files: `mogrix/y2/publish.py`, `tests/y2/test_publish.py`
+- Red: `test_an_app_with_sound_is_published`, `test_sound_must_be_as_in_the_recipe` (both ways round), `test_a_manifest_with_sound_false_is_refused`.
+- Fails with: the bundle is refused as "not one that mogrix writes"
+- Green: When publish writes the manifest again to compare it, keep `sound`. Compare it with the recipe's, like name, exec and version.
+- Test: `uv run pytest -q tests/y2/test_publish.py`
+
 ### N2 The sound pipe
 - Kind: code
 - Who: sonnet
