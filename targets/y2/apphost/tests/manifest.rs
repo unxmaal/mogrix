@@ -277,3 +277,40 @@ fn not_json_is_refused() {
         "an array is JSON but not an object"
     );
 }
+
+#[test]
+fn sound_is_optional() {
+    let m = Manifest::parse(&bytes(&good())).expect("no sound key");
+    assert!(!m.sound);
+    let m = Manifest::parse(&bytes(&with("sound", json!(true)))).expect("sound: true");
+    assert!(m.sound);
+}
+
+#[test]
+fn sound_must_be_true() {
+    for value in [json!(false), json!(1), json!("true"), json!(null)] {
+        assert_eq!(
+            refused(&with("sound", value.clone())),
+            ManifestError::WrongType("sound"),
+            "sound {value}"
+        );
+    }
+
+    // A `Value` cannot hold a key twice, so these are written by hand.
+    let whole = String::from_utf8(bytes(&good())).unwrap();
+    for twice in [
+        r#""sound":true,"sound":true"#,
+        r#""sound":false,"sound":true"#,
+        r#""sound":null,"sound":true"#,
+        r#""sound":true,"s\u006fund":true"#,
+    ] {
+        let text = format!("{{{twice},{}", &whole[1..]);
+        assert_eq!(
+            Manifest::parse(text.as_bytes()).expect_err(twice),
+            ManifestError::RepeatedField("sound"),
+            "{twice}"
+        );
+    }
+    let message = ManifestError::RepeatedField("sound").to_string();
+    assert_eq!(message, "the app's manifest has sound twice");
+}

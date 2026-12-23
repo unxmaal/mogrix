@@ -4,7 +4,8 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
-from mogrix.y2 import cli, recipe
+from mogrix.y2 import build, bundle, cli, recipe
+from tests.y2.test_bundle_cmd import make, manifest_of
 
 SHA = "0123456789abcdef" * 4
 
@@ -112,6 +113,43 @@ def test_each_missing_app_field_is_named(field):
 def test_bad_values_are_refused(changes, word):
     write("demo", good(**changes))
     refused("demo", word)
+
+
+def test_recipe_sound_reaches_the_manifest(tmp_path, monkeypatch):
+    keys = bundle.bundle_for_test(tmp_path / "keys")
+    monkeypatch.setenv("MOGRIX_Y2_KEY", str(keys.private_key))
+    steps = [
+        'mkdir -p "$PREFIX/bin"',
+        'echo "int main(void) { return 0; }" > demo.c',
+        '$CC $CFLAGS $LDFLAGS -o "$PREFIX/bin/demo" demo.c',
+    ]
+    app = {"id": "demo", "name": "Demo", "exec": "bin/demo"}
+    for asked in (True, False):
+        make(tmp_path, "demo", {"COPYING": "licence\n"}, steps,
+             app=app | ({"sound": True} if asked else {}))
+        assert recipe.load("demo").app.sound is asked
+        build.build("demo", "host", say=lambda text: None)
+        made = bundle.bundle_app("demo", say=lambda text: None)
+        manifest = manifest_of(made.path)
+        assert manifest.get("sound", "absent") == (True if asked else "absent")
+
+
+@pytest.mark.parametrize(
+    "lines, why",
+    [
+        ("sound: false", "must be true"),
+        ("sound: 1", "must be true"),
+        ('sound: "true"', "must be true"),
+        ("sound: null", "must be true"),
+        ("sound:", "must be true"),
+        ("sound: true\n  sound: true", "twice"),
+        ("sound: false\n  sound: true", "twice"),
+    ],
+)
+def test_sound_must_be_true(lines, why):
+    app = f"app:\n  id: demo\n  name: Demo\n  exec: bin/demo\n  {lines}\n"
+    write("demo", yaml.safe_dump(good()) + app)
+    refused("demo", "'app.sound'", why)
 
 
 @pytest.mark.parametrize("text", ["- a list\n", "name: [\n"])
