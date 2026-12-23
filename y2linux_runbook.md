@@ -953,9 +953,9 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Who: sonnet
 - Needs: R10
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_input.rs`, `targets/y2/reborn/files/app_buttons_tests.rs`
-- Red: `input_goes_through_app_input_only_while_an_app_runs`, `release_after_the_app_ended_does_not_reach_reborn`, `app_input_counts_as_activity`, `app_input_asks_for_full_speed`, `input_hooks_are_applied` (each hook call is in the transformed files).
+- Red: `input_goes_through_app_input_only_while_an_app_runs`, `release_after_the_app_ended_does_not_reach_reborn`, `app_input_counts_as_activity`, `app_input_asks_for_full_speed`, `a_held_select_is_released_when_a_dialog_opens`, `a_held_select_is_released_when_the_screen_goes_off`, `input_hooks_are_applied` (each hook call is in the transformed files).
 - Fails with: the hook functions are stubs that do nothing
-- Green: Hook in `input()` in `main_loop.rs`, before `action_router.route`: go through `AppInput` while the screen is `AppRunning` or `AppInput` owns the button. There also update `last_activity` and call `interaction_hints.interactive()`, as the normal path does. Call `AppInput::reset()` where `input_resume` resets `action_router`. `dialog_open` is as in R10.
+- Green: Hook in `input()` in `main_loop.rs`, before `action_router.route`: go through `AppInput` while the screen is `AppRunning` or `AppInput` owns the button. There also update `last_activity` and call `interaction_hints.interactive()`, as the normal path does. Call `AppInput::reset()` where `input_resume` resets `action_router`. On every pass while `dialog_open` or `screen_off`, also call `AppInput::blocked()` and send the app what it returns, or a held Select stays down in the app. `dialog_open` is as in R10.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
 
 ### R14 Sleep and shutdown for the running app
@@ -972,15 +972,15 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Kind: check
 - Who: sonnet
 - Needs: R14
-- Do: On `$W/ours/Y2Reborn` run the test command, `cargo +1.99.0 test -p mogrix-apphost --features testkit` (without the feature its larger tests silently do not run), `cargo +1.99.0 fmt --all -- --check` and `cargo +1.99.0 clippy --workspace --all-targets --locked --offline -- -D warnings`. Every test that passed in O4 must pass, unchanged. Make pictures of Home, Apps, a running app and the Quick Menu with `reborn-preview` or an added preview, and look at them. Save results to `docs/y2/evidence/R11.md`.
+- Do: On `$W/ours/Y2Reborn` run the test command, `cargo +1.99.0 test -p mogrix-apphost --features testkit` (without the feature its larger tests silently do not run), `cargo +1.99.0 fmt --all -- --check` (it fails on upstream's own 11 hunks in 5 files; there must be no others) and `cargo +1.99.0 clippy --workspace --all-targets --locked --offline -- -D warnings`. Every test that passed in O4 must pass, unchanged. Make pictures of Home, Apps, a running app and the Quick Menu with `reborn-preview` or an added preview, and look at them. Save results to `docs/y2/evidence/R11.md`.
 - Test: `cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --workspace --locked --offline`
 
 ### R12 Build it for the player
 - Kind: check
 - Who: sonnet
 - Needs: R11, O5
-- Do: Y2Linux always builds the `Y2Reborn` folder beside it and its build script ignores `Y2_REBORN_SOURCE`, but `reborn.mk` and `ffmpeg9.py` obey it, so make sure it is unset. So clone the branch `y2-tools` of `$W/src/Y2Linux` to `$W/ours/Y2Linux`, copy `.cache` across, and run `python3 tools/production/build.py --output out/y2-build --public` there. This is a full build. Afterwards use `--resume buildroot`. Confirm the new `/usr/bin/reborn` contains the text `Close App`. Record hashes, sizes and the build report in `docs/y2/evidence/R12.md`.
-- Test: `grep -q 'Close App' /mnt/build/y2/ours/Y2Linux/out/y2-build/buildroot/target/usr/bin/reborn && test -s docs/y2/evidence/R12.md`
+- Do: Y2Linux always builds the `Y2Reborn` folder beside it and its build script ignores `Y2_REBORN_SOURCE`, but `reborn.mk` and `ffmpeg9.py` obey it, so make sure it is unset. So clone the branch `y2-tools` of `$W/src/Y2Linux` to `$W/ours/Y2Linux`, copy `.cache` across, and run `python3 tools/production/build.py --output out/y2-build --public` there. This is a full build. Afterwards use `--resume buildroot`. Confirm the new `/usr/bin/reborn` contains the texts `Close App` (R7) and `Another app is still closing` (R9). Record hashes, sizes and the build report in `docs/y2/evidence/R12.md`.
+- Test: `grep -q 'Another app is still closing' /mnt/build/y2/ours/Y2Linux/out/y2-build/buildroot/target/usr/bin/reborn && test -s docs/y2/evidence/R12.md`
 
 ## Lane P: On the player
 
@@ -1012,14 +1012,14 @@ One person and one agent, one step at a time. The player is `root@10.42.0.1` ove
 - Kind: check
 - Who: sonnet
 - Needs: P2
-- Do: Before changing anything, record: idle CPU over 10 minutes with the screen off; CPU while playing; memory of `reborn`; and battery percent over one hour idle. The player charges on USB and has no SSH without it, so run the battery part as a script on the player: start it with `setsid`, let it write the time and `/sys/class/power_supply/BAT0/capacity` and `status` to `/data/mogrix-dev` every minute, unplug, wait, plug in again and fetch the file. Leave out every line whose status is not `Discharging`. Save the exact commands and results to `docs/y2/evidence/P3.md`. R12 must have been built for this same release; if not, stop.
+- Do: Before changing anything, record: idle CPU over 10 minutes with the screen off; CPU while playing; memory of `reborn`; and battery percent over one hour idle. The player charges on USB and has no SSH without it, so run the battery part as a script on the player: first `mkdir -p /data/mogrix-dev`, then start the script with `setsid`, let it write the time and `/sys/class/power_supply/BAT0/capacity` and `status` to `/data/mogrix-dev` every minute, see that the first line is there, unplug, wait, plug in again and fetch the file. Leave out every line whose status is not `Discharging`. Save the exact commands and results to `docs/y2/evidence/P3.md`. R12 must have been built for this same release; if not, stop.
 - Test: `test -s docs/y2/evidence/P3.md`
 
 ### P4 Rehearse going back
 - Kind: check
 - Who: sonnet
 - Needs: P3
-- Do: Copy the original `/usr/bin/reborn` to `/data/mogrix-dev/reborn.orig` and check its hash. First run `mkdir -p /data/mogrix-dev`. Bind-mount that copy over `/usr/bin/reborn`, then take it away again, both times in the order given at the top of this lane. Confirm that a plain restart of the player also undoes the mount. Save the commands, hashes and results to `docs/y2/evidence/P4.md`.
+- Do: Copy the original `/usr/bin/reborn` to `/data/mogrix-dev/reborn.orig` and check its hash. Bind-mount that copy over `/usr/bin/reborn`, then take it away again, both times in the order given at the top of this lane. Confirm that a plain restart of the player also undoes the mount. Save the commands, hashes and results to `docs/y2/evidence/P4.md`.
 - Test: `test -s docs/y2/evidence/P4.md`
 
 ### P5 Start our Reborn
@@ -1098,7 +1098,7 @@ Same rules as lane R: one worker at a time.
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/app_journey_tests.rs`
 - Red: `install_launch_leave_update_remove`, using only simulated inputs and a real host bundle. `hundred_launches_leak_nothing`. If these pass at once, tell the coordinator and convert this to a `check` task.
 - Fails with: the journey stops at its first missing step
-- Green: Fix only what the tests show.
+- Green: Fix only what the tests show. Counting open files needs `"/proc/`, which `architecture_guard` refuses in `app/reborn/src`: add a rule that gives its `ALLOWED` list one more entry for the test file, with its reason, and raises the array's length. Run the whole guard test.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_journey`
 
 ### D5 Whole journey on the player
@@ -1114,31 +1114,46 @@ Same rules as lane R: one worker at a time.
 - Kind: owner
 - Who: owner
 - Needs: P9
-- Do: Yes or no to publishing Y2Linux images with our Reborn, key and update channel. On yes, also say whether images carry the owner's own Last.fm key; without one they have no Last.fm. Also make the update key pair and the app-signing key pair, and keep the private halves outside the repository with a backup. Put them in `targets/y2/y2linux/files/` as `update-key.pub`, `app-key.pub` and `channel-url.txt`. Yes means rebuilding, testing and hosting one for each upstream release we follow. On no, stop this lane and document the SSH-only install.
+- Do: Yes or no to publishing Y2Linux images with our Reborn, key and update channel. On yes, also say whether images carry the owner's own Last.fm key; without one they have no Last.fm. The owner also makes two key pairs on their own computer, keeps the private halves outside every repository and off this server, and has a backup of each. The update key: `python3 tools/update/package.py keygen --private PATH` in Y2Linux, whose folder must have mode 0700; it prints the public half as hex, and openssl's format does not work. The app-signing key: `openssl genpkey -algorithm ed25519 -out PATH`, then `openssl pkey -in PATH -pubout`. The coordinator puts the public halves in `targets/y2/y2linux/files/` as `update-key.pub` (the 64 hex digits) and `app-key.pub`, and writes `channel.json` beside them for the address the owner names, with the same fields as Y2Linux's `tools/update/channel.json`: `manifest_url`, `index_url`, `release_url` with `{tag}`, and `allowed_redirect_hosts`. `F1.md` records the answers, the address and which computer holds the private keys, never the keys. Yes means rebuilding, testing and hosting one for each upstream release we follow. On no, stop this lane and document the SSH-only install.
 - Test: `test -s docs/y2/evidence/F1.md`
 
 ### F2 Our image's differences
 - Kind: code
 - Who: sonnet
 - Needs: F1, D4
-- Files: `targets/y2/y2linux/transform.yaml`, `targets/y2/y2linux/files/*`, `mogrix/y2/firmware.py`, `mogrix/y2/cmd_firmware.py`, `tests/y2/test_firmware.py`
-- Red: `check_rootfs(folder)` is tested on small fake root folders, one good and one bad for each rule: `test_good_rootfs_passes`, `test_upstream_update_key_is_refused`, `test_upstream_channel_is_refused`, `test_missing_app_key_is_refused`, `test_missing_mogrix_app_is_refused`, `test_missing_user_990_is_refused`, `test_official_name_is_refused` (a build id that starts with `Y2LINUX-`, as in `tools/production/release.json`), `test_private_key_is_refused`, `test_lastfm_key_file_is_refused` (`/usr/share/reborn/lastfm-api.json`, unless F1 says the owner supplies their own key). Then `test_rules_apply_to_y2linux`: transform a fresh clone of the pinned Y2Linux and check each changed file.
+- Files: `targets/y2/y2linux/pin.yaml`, `targets/y2/y2linux/transform.yaml`, `targets/y2/y2linux/files/*`, `mogrix/y2/firmware.py`, `mogrix/y2/reborn.py`, `mogrix/y2/cmd_firmware.py`, `tests/y2/test_firmware.py`
+- Red: `check_rootfs(folder)` is tested on small fake root folders, one good and one bad for each rule: `test_good_rootfs_passes`, `test_upstream_update_key_is_refused`, `test_upstream_channel_is_refused`, `test_missing_app_key_is_refused`, `test_missing_mogrix_app_is_refused`, `test_missing_user_990_is_refused`, `test_official_name_is_refused` (a build id that starts with `Y2LINUX-`, as in `tools/production/release.json`), `test_private_key_is_refused`, `test_lastfm_key_file_is_refused` (`/usr/share/reborn/lastfm-api.json`, unless F1 says the owner supplies their own key). Then `test_prepare_twice_keeps_cache_and_builds`, and `test_rules_apply_to_y2linux`: transform a fresh clone of the pinned commit and check each changed file.
 - Fails with: `NotImplementedError` from `check_rootfs`
-- Green: `uv run mogrix y2 firmware prepare` transforms and commits `$W/ours/Y2Linux`, because Y2Linux refuses uncommitted changes. `uv run mogrix y2 firmware check FOLDER` runs `check_rootfs`. The rules change `tools/production/release.json`, `tools/update/trust.json`, `tools/update/channel.json`, `buildroot/package/reborn/reborn.mk` (to install `mogrix-app`) and `buildroot/board/y2/post-build-production.sh`, which installs `/usr/share/mogrix/app-key.pub` and adds user and group `mogrix` with number 990, shell `/bin/false`: the stock image has none. The new image is built and checked in F3.
+- Green: `pin.yaml` names the commit that R12 built: the tip of the local branch `y2-tools` in `$W/src/Y2Linux`, not the tag, which no longer builds (O5). `uv run mogrix y2 firmware prepare` calls `reborn.make_tree` with that source, these rules, `$W/ours/Y2Linux-fw` and `$W/firmware` for the report, and so transforms and commits, because Y2Linux refuses uncommitted changes. It is not R12's `$W/ours/Y2Linux`: `make_tree` refuses a folder it did not make. `make_tree` deletes and commits by a fixed list of exceptions, so give it a `keep` parameter and pass `.cache` and `out`: they survive a second run and are never committed. Running it again gives the same tree. `--sequence N` and `--broken-reborn` are for F3's test builds. `uv run mogrix y2 firmware check FOLDER` runs `check_rootfs`. The rules change `tools/production/release.json`, `tools/update/trust.json`, `tools/update/channel.json`, `buildroot/package/reborn/reborn.mk` (to install `mogrix-app`) and `buildroot/board/y2/post-build-production.sh`, which installs `/usr/share/mogrix/app-key.pub` and adds user and group `mogrix` with number 990, shell `/bin/false`: the stock image has none. The values: in `release.json`, `build_id` is `MOGRIX-` and then upstream's without its `Y2LINUX-`, `update_sequence` is upstream's plus 1 unless `--sequence` gives another, and the rest stays. In `trust.json` both upstream keys go and one comes: id `mogrix-release-1`, purpose `release`, status `active`, `public_key_hex` from `update-key.pub`, `minimum_sequence` 1, `maximum_sequence` 2147483647, `allow_downgrade` false. `channel.json` is F1's file. `--broken-reborn` installs a `/usr/bin/reborn` that ends at once, so that the update's health check fails; `check_rootfs` refuses it, with a red test `test_broken_reborn_is_refused`. The new image is built and checked in F3.
 - Test: `uv run pytest -q tests/y2/test_firmware.py`
 
 ### F3 Check the update package offline
 - Kind: check
 - Who: sonnet
 - Needs: F2
-- Do: Run `mogrix y2 firmware prepare`. Build the image into a new `--output` folder (`--resume buildroot` is refused after the source commit changed), run `mogrix y2 firmware check` on its `buildroot/target` folder, and make the signed update with Y2Linux's own tools. Run its test suite and `validate.py`. Confirm that its update check accepts ours, and refuses the upstream-signed package, a changed byte, and an older version. The second build for F4 needs a higher `update_sequence` in `release.json`. Save the exact signing commands and one PASS or FAIL line for each of these to `docs/y2/evidence/F3.md`.
-- Test: `cd /mnt/build/y2/ours/Y2Linux && python3 tools/build/run.py --output OUTPUT -- sh /project/tools/production/tests.sh && ! grep FAIL ~/projects/github/unxmaal/mogrix/docs/y2/evidence/F3.md` with the new folder for OUTPUT
+- Do: Work in `$W/ours/Y2Linux-fw`, with R12's `.cache` copied across. Make three builds, one after the other, each about 7 GB: **one**, plain; **two**, `--sequence` one higher; **three**, one higher again with `--broken-reborn`. For each:
+  1. `uv run mogrix y2 firmware prepare`, then `python3 tools/production/build.py --output out/NAME --public`. Without `--public` the image holds Bluetooth codecs that may not be published. `--resume buildroot` is refused after the commit changed.
+  2. `uv run mogrix y2 firmware check` on its `buildroot/target`. Build three must be refused, for its Reborn only.
+  3. `python3 tools/production/package.py --build out/NAME --output out/NAME-install --public --stock $W/stock-v3.2.0-fm/official/y2_v3.2.0_FM-20260813`, then `python3 tools/production/validate.py out/NAME-install --build out/NAME`.
+  4. The owner signs, as the key is on their computer: `python3 tools/update/package.py package --image Y2ROOT.img --bootimg BOOTIMG.img --recovery RECOVERY.img --versions metadata/versions.json --private KEY --key-id mogrix-release-1 --sequence N --rollback-allowed --output FOLDER`, with the files of `out/NAME-install`. Ask for this, and never copy the key here.
+
+  Run Y2Linux's test suite on build one. For the update check itself, use the program and test folder that `tests/test_platform_update.py` builds from `tools/update/core.c`, with build one's `trust.json`: it must accept build two, and refuse the upstream-signed package, a changed byte and an older sequence. For F4 also make `out/one-recovery/`: build one's `RECOVERY.img` and the scatter from `make_recovery_scatter` in `tools/production/layout.py`, which selects only RECOVERY. Save the exact commands and one PASS or FAIL line for each check to `docs/y2/evidence/F3.md`.
+- Test: `cd /mnt/build/y2/ours/Y2Linux && python3 tools/build/run.py --output OUTPUT -- sh /project/tools/production/tests.sh ` with build one's folder for OUTPUT, then in your worktree `grep -q PASS docs/y2/evidence/F3.md && ! grep FAIL docs/y2/evidence/F3.md`
 
 ### F4 Update a real player
 - Kind: owner
 - Who: owner
 - Needs: F3, D5
-- Do: Flash our image once, packaged with the owner's SSH key (`package.py --public-key`), using its `MT6582_preserve_data_scatter.txt`; also flash its `RECOVERY.img`, without which updates cannot install. Then, over Wi-Fi from a private test channel: update to a second build, confirm apps and scores survive, try a build that fails its health check and confirm it goes back, and finally return to stock Y2Linux with SP Flash Tool as at the top of lane P: our image no longer trusts upstream's updates. Record what each step erased.
+- Do: All flashing is with SP Flash Tool, Download Only. Stop if it offers to format, or shows other rows than named here.
+  1. **Keep the old RECOVERY first:** read back EMMC_USER from `0x2d80000`, length `0x1000000`, as `docs/architecture/ota-recovery-install.md` in Y2Linux says. Check the size (16777216 bytes) and keep the file with its hash. Without it, do not go on.
+  2. Flash build one with `one-install/MT6582_preserve_data_scatter.txt`, which selects BOOTIMG and ANDROID only. `/data` stays, and with it the SSH key, settings, music and apps.
+  3. Flash `one-recovery/`, which selects RECOVERY only. Updates cannot install without it. Then `y2-platform update probe-recovery` must show "Recovery works".
+  4. Put the signed builds on a private web address over HTTPS and name it in `/data/updates/channel.json` on the player, which overrides the channel in the image. A redirect to a host the image does not list is refused.
+  5. Update to build two over Wi-Fi, and confirm that apps and scores survive.
+  6. Update to build three, whose Reborn does not start, and confirm that the player goes back to build two by itself.
+  7. **Go back to stock Y2Linux:** remove `/data/updates/channel.json`, flash as at the top of lane P, and flash the RECOVERY kept in step 1 with the scatter of step 3. Our image does not trust upstream's updates, so this cannot be done by an update.
+
+  Record what each step erased.
 - Test: `test -s docs/y2/evidence/F4.md`
 
 ### F5 Follow a newer Reborn
