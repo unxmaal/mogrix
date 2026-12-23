@@ -27,7 +27,8 @@
 /* The video driver for apps on the mogrix player. The host hands the app a
    socket (MOGRIX_HOST_FD) and the memory of two screen buffers (MOGRIX_FB_FD).
    The app draws into a buffer it owns and sends FRAME; the buffer is the
-   host's until RELEASE. */
+   host's until RELEASE. CLOSE, or the loss of the host, is SDL_QUIT. After
+   VISIBLE 0 no frame is sent until VISIBLE 1. */
 
 #include <errno.h>
 #include <fcntl.h>
@@ -43,6 +44,7 @@
 #include "../SDL_sysvideo.h"
 #include "../../events/SDL_keyboard_c.h"
 #include "../../events/SDL_mouse_c.h"
+#include "../../events/SDL_events_c.h"
 
 #include "SDL_mogrixvideo.h"
 
@@ -50,6 +52,12 @@
 #define MOGRIX_SURFACE        "_SDL_MogrixSurface"
 #define MOGRIX_WELCOME_LIMIT  5000 /* ms */
 #define MOGRIX_RELEASE_LIMIT  100  /* ms */
+/* The longest that drawing takes while hidden, so that a program that draws
+   all the time does little. */
+#define MOGRIX_HIDDEN_WAIT    100  /* ms */
+/* Once the host is gone, SDL_QUIT comes again this often, for a program that
+   threw it away: nothing else can end it. */
+#define MOGRIX_QUIT_AGAIN     2000 /* ms */
 /* The most clicks that one WHEEL message counts for. In a menu each is two
    events, and SDL's queue holds 65535. */
 #define MOGRIX_WHEEL_LIMIT    100
@@ -73,6 +81,12 @@ static struct
     SDL_bool welcomed;
     SDL_bool gone;      /* nothing more can be sent or will come */
     SDL_bool held[2];   /* the buffers that are the host's */
+    int sent;           /* 1 + the buffer of the last frame, or 0 */
+
+    SDL_bool hidden;      /* by the last VISIBLE read */
+    SDL_bool told_hidden; /* by the last one the program has been told of */
+    SDL_bool repaint;     /* the last frame is to be sent again */
+    Uint64 quit_again;    /* when a lost host is next SDL_QUIT */
 
     int wheel_pixels;
     /* What the down of Select was delivered as, so that the up is the same
@@ -87,6 +101,7 @@ static struct
     /* Messages read and not yet handled by PumpEvents. */
     MOGRIX_Message *queue;
     int queued, handled, capacity;
+    int queued_before; /* what was queued when drawing began */
 
     /* The newest picture, when it could not be sent. */
     SDL_bool has_pending;
@@ -167,6 +182,15 @@ static void MOGRIX_Receive(void)
         } else if (message.type == MOGRIX_WELCOME && message.a == MOGRIX_PROTOCOL_VERSION) {
             mogrix.welcomed = SDL_TRUE;
         } else {
+            /* This takes effect here too, for a program that draws before it
+               looks at its events. */
+            if (message.type == MOGRIX_VISIBLE) {
+                /* The host may have painted over the screen meanwhile. */
+                if (mogrix.hidden && message.b != 0 && mogrix.sent) {
+                    mogrix.repaint = SDL_TRUE;
+                }
+                mogrix.hidden = message.b == 0 ? SDL_TRUE : SDL_FALSE;
+            }
             MOGRIX_Enqueue(&message);
         }
     }
@@ -210,6 +234,11 @@ static void MOGRIX_WaitFor(SDL_bool (*done)(void), Uint32 limit)
         /* Interrupted or not, the loop looks again. */
         (void)poll(&descriptor, 1, (int)(end - now));
     }
+}
+
+static SDL_bool MOGRIX_HasNewMessage(void)
+{
+    return mogrix.queued > mogrix.queued_before ? SDL_TRUE : SDL_FALSE;
 }
 
 /* The number in an environment variable, if it is that of an open descriptor,
@@ -319,19 +348,30 @@ static int MOGRIX_Connect(void)
 static void MOGRIX_Submit(int buffer)
 {
     mogrix.held[buffer] = SDL_TRUE;
-    mogrix.has_pending = SDL_FALSE; /* nothing older may follow */
+    mogrix.sent = 1 + buffer;
+    /* Nothing older may follow. */
+    mogrix.has_pending = SDL_FALSE;
+    mogrix.repaint = SDL_FALSE;
     MOGRIX_Send(MOGRIX_FRAME, (Uint16)buffer);
 }
 
-/* Send the picture that had to wait, if there now is a buffer for it. */
+/* Send the picture that had to wait, if there now is a buffer for it. Failing
+   that, send the last frame again if it is due: it is still in its buffer. */
 static void MOGRIX_Flush(void)
 {
     const int buffer = MOGRIX_FreeBuffer();
 
-    if (mogrix.has_pending && buffer >= 0) {
-        SDL_memcpy(mogrix.memory + buffer * MOGRIX_BUFFER_SIZE, mogrix.pending,
-                   MOGRIX_BUFFER_SIZE);
-        MOGRIX_Submit(buffer);
+    if (mogrix.hidden) {
+        return;
+    }
+    if (mogrix.has_pending) {
+        if (buffer >= 0) {
+            SDL_memcpy(mogrix.memory + buffer * MOGRIX_BUFFER_SIZE, mogrix.pending,
+                       MOGRIX_BUFFER_SIZE);
+            MOGRIX_Submit(buffer);
+        }
+    } else if (mogrix.repaint && !mogrix.held[mogrix.sent - 1]) {
+        MOGRIX_Submit(mogrix.sent - 1);
     }
 }
 
@@ -385,14 +425,23 @@ static int MOGRIX_UpdateWindowFramebuffer(_THIS, SDL_Window *window, const SDL_R
     if (!surface) {
         return SDL_SetError("Couldn't find mogrix surface for window");
     }
+    mogrix.queued_before = mogrix.queued;
     MOGRIX_Receive();
-    if (!MOGRIX_HasFreeBuffer()) {
+    if (!mogrix.hidden && !MOGRIX_HasFreeBuffer()) {
         MOGRIX_WaitFor(MOGRIX_HasFreeBuffer, MOGRIX_RELEASE_LIMIT);
+    }
+    if (mogrix.hidden) {
+        /* Nothing can come from a host that is gone, so just sleep. */
+        if (mogrix.gone) {
+            SDL_Delay(MOGRIX_HIDDEN_WAIT);
+        } else {
+            MOGRIX_WaitFor(MOGRIX_HasNewMessage, MOGRIX_HIDDEN_WAIT);
+        }
     }
     if (mogrix.gone) {
         return 0;
     }
-    buffer = MOGRIX_FreeBuffer();
+    buffer = mogrix.hidden ? -1 : MOGRIX_FreeBuffer();
     if (buffer < 0) {
         /* The frame is dropped, but the program may draw no other, so the
            picture is kept for PumpEvents. It is copied now: the surface may
@@ -489,10 +538,52 @@ static void MOGRIX_HandleKey(Uint16 button, Sint32 down)
     }
 }
 
+/* Tell the program that it cannot be seen, or can again. The window events are
+   pushed, as SDL_SendWindowEvent would leave fullscreen and change the window's
+   size. */
+static void MOGRIX_HandleVisible(_THIS, SDL_bool visible)
+{
+    const SDL_bool hidden = visible ? SDL_FALSE : SDL_TRUE;
+    SDL_Window *window;
+
+    if (hidden == mogrix.told_hidden) {
+        return;
+    }
+    mogrix.told_hidden = hidden;
+    if (hidden) {
+        /* The host may give no up for a button that is held now. */
+        MOGRIX_HandleSelect(0);
+        MOGRIX_HandleBack(0);
+    }
+    if (SDL_GetEventState(SDL_WINDOWEVENT) != SDL_ENABLE) {
+        return;
+    }
+    for (window = _this->windows; window; window = window->next) {
+        SDL_Event event;
+
+        SDL_zero(event);
+        event.type = SDL_WINDOWEVENT;
+        event.window.event = hidden ? SDL_WINDOWEVENT_HIDDEN : SDL_WINDOWEVENT_SHOWN;
+        event.window.windowID = window->id;
+        SDL_PushEvent(&event);
+    }
+}
+
+static void MOGRIX_Quit(void)
+{
+    SDL_SendQuit();
+    mogrix.quit_again = SDL_GetTicks64() + MOGRIX_QUIT_AGAIN;
+}
+
 static void MOGRIX_HandleMessage(_THIS, const MOGRIX_Message *message)
 {
-    (void)_this;
     switch (message->type) {
+    case MOGRIX_VISIBLE:
+        MOGRIX_HandleVisible(_this, message->b != 0 ? SDL_TRUE : SDL_FALSE);
+        break;
+    case MOGRIX_CLOSE:
+        MOGRIX_Quit();
+        break;
     case MOGRIX_WHEEL:
         MOGRIX_HandleWheel(message->b);
         break;
@@ -514,6 +605,11 @@ static void MOGRIX_PumpEvents(_THIS)
         MOGRIX_HandleMessage(_this, &message);
     }
     mogrix.handled = mogrix.queued = 0;
+    /* After what the host had sent. It is not due again at once after a
+       CLOSE. */
+    if (mogrix.gone && SDL_GetTicks64() >= mogrix.quit_again) {
+        MOGRIX_Quit();
+    }
     MOGRIX_Flush();
 }
 
