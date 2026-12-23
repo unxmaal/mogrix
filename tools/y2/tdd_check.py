@@ -306,6 +306,7 @@ def _test_commit(
     # Directly under wt/, so that the mcm-engine link stays a sibling.
     tree = Path(tempfile.mkdtemp(prefix=f"check-{task.id}-", dir=work / "wt"))
     scratch = Path(tempfile.mkdtemp(prefix="check-", dir=work / "tmp"))
+    scratch.chmod(0o711)  # tests that start an app as another user work in it
     try:
         _git(repo, "worktree", "add", "--quiet", "--detach", str(tree), commit)
         prefix = scratch / "prefix"
