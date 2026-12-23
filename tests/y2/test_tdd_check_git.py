@@ -295,6 +295,11 @@ def test_owner_task_runs_only_its_test(repo):
         repo.check(make_task(kind="owner", files=[], test="false"))
 
 
+def test_another_user_can_reach_a_file_in_the_temporary_folder(repo):
+    """Tests start apps as user 990, who may pass but not list or write."""
+    repo.check(make_task(kind="owner", files=[], test='test "$(stat -c %a "$TMPDIR")" = 711'))
+
+
 def test_files_may_be_globs(repo):
     repo.pair()
 
