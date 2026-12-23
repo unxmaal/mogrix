@@ -666,6 +666,16 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Green: When Select goes down and up in one `PumpEvents` in play, leave the up and all that follows it for the next one. In menus, which read events, nothing changes.
 - Test: `uv run mogrix y2 build lbreakouthd --target host && uv run pytest -q tests/y2/test_sdl_relative.py tests/y2/test_lbreakouthd_play.py`
 
+### S9 Waiting for events costs nothing
+- Kind: code
+- Who: sonnet
+- Needs: S8, A5
+- Files: `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `targets/y2/puzzles/files/sdlfe.c`, `tests/y2/sdlapp.c`, `tests/y2/test_sdl_wait.py`
+- Red: `test_waiting_does_not_wake` (a program in `SDL_WaitEvent`, in `SDL_WaitEventTimeout` with 60 s, and hidden: under 2 wakeups a second each, counted over 3 s in every thread's `/proc/<pid>/task/*/status`), `test_an_event_ends_the_wait` (wheel, key, CLOSE, VISIBLE and a host that goes away, each within 50 ms), `test_a_short_timeout_is_kept` (100 ms, neither early nor 50 ms late), `test_an_event_from_another_thread_ends_the_wait` (`SDL_PushEvent` from a thread, and from an `SDL_AddTimer` callback), `test_a_message_read_while_drawing_is_not_slept_on`, `test_a_quit_that_is_due_again_comes`, `test_a_picture_that_had_to_wait_is_sent`.
+- Fails with: about 900 wakeups a second
+- Green: Without `WaitEventTimeout` in the driver, SDL looks for events every millisecond, in every app. Give the device `WaitEventTimeout` and `SendWakeupEvent`; SDL uses the first only if both are there, and a window exists. Wait with `poll` on the socket and on an `eventfd`, which `SendWakeupEvent` writes to. Return at once if messages are already queued; wait no longer than until a quit is due again; a host that is gone leaves its socket readable for ever, so do not poll it then. Then take out `wait_event` and `MOGRIX_HOST_FD` from `sdlfe.c`: a program must not read the driver's socket behind its back.
+- Test: `uv run mogrix y2 build sdl2 --target host && uv run mogrix y2 build puzzles --target host && uv run pytest -q tests/y2/test_sdl_wait.py tests/y2/test_sdl_lifecycle.py tests/y2/test_sdl_relative.py tests/y2/test_sdl_keys.py tests/y2/test_puzzles.py tests/y2/test_puzzles_look.py`
+
 ## Lane B: Building and bundling
 
 ### B1 Recipes and the build command
@@ -870,7 +880,7 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 ### A6 Puzzles: the other games that work as they are
 - Kind: code
 - Who: sonnet
-- Needs: A5
+- Needs: S9
 - Files: `targets/y2/puzzles/recipe.yaml`, `targets/y2/puzzles/transform.yaml`, `targets/y2/puzzles/files/*`, `tests/y2/test_puzzles.py`, `tests/y2/test_puzzles_more.py`
 - Red: For each game that A3 marks "works" with no wheel rule of its own: `test_opens_moves_and_acts`, `test_every_cell_can_be_reached`, `test_saves_and_returns`; and `test_the_chooser_scrolls_through_all_games`, `test_each_game_says_what_to_do` (one or two sentences, from the menu, in our words).
 - Fails with: the game is not in the chooser
