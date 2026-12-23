@@ -1135,10 +1135,10 @@ Same rules as lane R: one worker at a time.
 - Kind: code
 - Who: sonnet
 - Needs: D3
-- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/app_journey_tests.rs`
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/app_journey_tests.rs`, `targets/y2/reborn/files/app_installer_tests.rs`
 - Red: `install_launch_leave_update_remove`, using only simulated inputs and a real host bundle. `hundred_launches_leak_nothing`. If these pass at once, tell the coordinator and convert this to a `check` task.
 - Fails with: the journey stops at its first missing step
-- Green: Fix only what the tests show. Counting open files needs `"/proc/`, which `architecture_guard` refuses in `app/reborn/src`: add a rule that gives its `ALLOWED` list one more entry for the test file, with its reason, and raises the array's length. Run the whole guard test.
+- Green: Fix only what the tests show. In `app_installer_tests.rs` change only `no_install_wakes_the_loop`, in the red commit: it failed once in 6 runs (7 jobs ended, 6 expected), probably because it reads the count before the previous job is marked as ended. Find the cause first. Counting open files needs `"/proc/`, which `architecture_guard` refuses in `app/reborn/src`: add a rule that gives its `ALLOWED` list one more entry for the test file, with its reason, and raises the array's length. Run the whole guard test.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_journey`
 
 ### D5 Whole journey on the player
