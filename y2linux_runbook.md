@@ -977,69 +977,77 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 
 ## Lane P: On the player
 
-One person and one agent, one step at a time. The player is `root@10.42.0.1` over USB. No player work before December 25.
+One person and one agent, one step at a time. The player is `root@10.42.0.1` over USB, the only place where it answers. No player work before December 25.
+
+- **Swap Reborn** always in this order: `/etc/init.d/S90reborn stop`; wait until `pidof reborn` and `pidof reborn-supervise` print nothing; `mount --bind` or `umount`; `/etc/init.d/S90reborn start`. `umount` fails while Reborn runs. Do not use `restart`.
+- **Every start of the player drops the mount.** Do P5's mount again after each one, and check with `grep -q 'Close App' /usr/bin/reborn`.
+- **If our Reborn fails five times** the screen says "Couldn't Start" and, on battery, the player turns off after ten minutes. Turn it on again: the mount is gone and the old Reborn starts.
+- **If SSH does not answer after sleep,** turn the player off and on.
+- **If the player does not start at all,** flash `/mnt/build/y2/power-images/Y2Linux/out/a-baseline-install/MT6582_preserve_data_scatter.txt` with SP Flash Tool. It keeps settings, music and the SSH key.
+- Never accept a Software Update during this lane.
+- The worker says what to press and look at; the owner presses the buttons and answers.
 
 ### P1 Choose the player (gate G2)
 - Kind: owner
 - Who: owner
 - Needs: L8, L9, R12
-- Do: Name one player. Agree in writing that Y2Linux will erase its Android and data partitions. Keep the stock v3.2.0 FM firmware folder; Y2Linux's `docs/BUILDING.md` section 3 lists the hashes to check. Never write another player's calibration data. The owner agreed on 2026-12-23 to their Y2 being erased.
+- Do: Say that the comparison of the power images A, B and C is finished, and which Reborn this lane is measured against. Our rules are pinned to 49c05d3b, which is A; for B or C, first move `pin.yaml` to its commit and repeat R11 and R12. Name one player. Agree in writing that Y2Linux will erase its Android and data partitions. Keep the stock v3.2.0 FM firmware folder; Y2Linux's `docs/BUILDING.md` section 3 lists the hashes to check. Never write another player's calibration data. The owner agreed on 2026-12-23 to their Y2 being erased.
 - Test: `test -s docs/y2/evidence/P1.md`
 
 ### P2 Install stock Y2Linux with SSH
 - Kind: owner
 - Who: owner
 - Needs: P1
-- Do: If the player already runs one of the images made for the power comparison (`/mnt/build/y2/power-images`), put image A back with its `MT6582_preserve_data_scatter.txt` instead: it is unmodified Reborn with the owner's key. Otherwise: Make a first-install package with the owner's public key (`docs/BUILDING.md` section 6) and flash it following `docs/INSTALL.md`. Play one song. Record the version shown under Settings.
-- Test: `ssh root@10.42.0.1 cat /etc/y2linux/versions.json`
+- Do: If the player already runs one of the images made for the power comparison (`/mnt/build/y2/power-images/Y2Linux/out/*-install`), flash the one chosen in P1 with its `MT6582_preserve_data_scatter.txt`, which ticks only BOOTIMG and ANDROID. Otherwise use the same package's `MT6582_Android_scatter.txt` and follow its `install.md`; this erases settings, apps and radio firmware. All of these hold the owner's key: do not build another. Play one song. Record the version shown under Settings.
+- Test: `ssh root@10.42.0.1 cat /etc/y2linux/versions.json` names the `reborn_source_commit` chosen in P1
 
 ### P3 Measure stock Reborn
 - Kind: check
 - Who: sonnet
 - Needs: P2
-- Do: Before changing anything, record: idle CPU over 10 minutes with the screen off; CPU while playing; memory of `reborn`; and battery percent over one hour idle. Save the exact commands and results to `docs/y2/evidence/P3.md`. R12 must have been built for this same release; if not, stop.
+- Do: Before changing anything, record: idle CPU over 10 minutes with the screen off; CPU while playing; memory of `reborn`; and battery percent over one hour idle. The player charges on USB and has no SSH without it, so run the battery part as a script on the player: start it with `setsid`, let it write the time and `/sys/class/power_supply/BAT0/capacity` and `status` to `/data/mogrix-dev` every minute, unplug, wait, plug in again and fetch the file. Leave out every line whose status is not `Discharging`. Save the exact commands and results to `docs/y2/evidence/P3.md`. R12 must have been built for this same release; if not, stop.
 - Test: `test -s docs/y2/evidence/P3.md`
 
 ### P4 Rehearse going back
 - Kind: check
 - Who: sonnet
 - Needs: P3
-- Do: Copy the original `/usr/bin/reborn` to `/data/mogrix-dev/reborn.orig` and check its hash. Bind-mount that copy over `/usr/bin/reborn`, restart with `/etc/init.d/S90reborn`, then unmount and restart. Confirm that a plain restart of the player also undoes the mount. Save the commands, hashes and results to `docs/y2/evidence/P4.md`.
+- Do: Copy the original `/usr/bin/reborn` to `/data/mogrix-dev/reborn.orig` and check its hash. First run `mkdir -p /data/mogrix-dev`. Bind-mount that copy over `/usr/bin/reborn`, then take it away again, both times in the order given at the top of this lane. Confirm that a plain restart of the player also undoes the mount. Save the commands, hashes and results to `docs/y2/evidence/P4.md`.
 - Test: `test -s docs/y2/evidence/P4.md`
 
 ### P5 Start our Reborn
 - Kind: check
 - Who: sonnet
 - Needs: P4
-- Do: Copy our `reborn` and `mogrix-app` to `/data/mogrix-dev`, and bind-mount `reborn` as in P4. `mogrix-app` is in `out/y2-build/buildroot/build/reborn-*/target/armv7-unknown-linux-gnueabihf/release/`. Run `mkdir -p /usr/share/mogrix`, then copy the test public key to `app-key.pub` there. If the root filesystem is read-only, stop and report. Restart Reborn. With no apps installed, Home must look like stock. Play music for five minutes. Save the results to `docs/y2/evidence/P5.md`.
-- Test: `ssh root@10.42.0.1 'pidof reborn && tail -n 20 /data/logs/system.log'`
+- Do: Copy our `reborn` and `mogrix-app` to `/data/mogrix-dev`, and bind-mount `reborn` as in P4. `mogrix-app` is in `out/y2-build/buildroot/build/reborn-*/target/armv7-unknown-linux-gnueabihf/release/`. Run `mkdir -p /usr/share/mogrix`, then copy the test public key there as `app-key.pub` (make it with `openssl pkey -in /mnt/build/y2/test-key.pem -pubout`). If the root filesystem is read-only, stop and report. Start Reborn. With no apps installed, Home must look like stock. Play music for five minutes. Save the results to `docs/y2/evidence/P5.md`.
+- Test: `ssh root@10.42.0.1 'grep -q "Close App" /usr/bin/reborn && pidof reborn && tail -n 20 /data/logs/system.log'`
 
 ### P6 Test app: draw, crash and freeze
 - Kind: check
 - Who: sonnet
 - Needs: P5
-- Do: For each mode make a folder with the ARM `bin/mogrix-testapp`, a script `bin/run` (mode 755, first line `#!/bin/sh`) containing `exec "$MOGRIX_APP_DIR/bin/mogrix-testapp" MODE`, and `licenses/`. Bundle each with `make_run` and the test key, and install with `PATH=/data/mogrix-dev:$PATH sh <file>.run`. For each of its modes: launch from the Apps menu with music playing, then recover. Record PASS or FAIL for: picture, wheel, Select, Back, held Back, held Power, crash, freeze, and music not stopping.
-- Test: `grep -c PASS docs/y2/evidence/P6.md`
+- Do: The modes are `good`, `crash` and `freeze`; the ids are `test-good`, `test-crash` and `test-freeze`. For each mode make a folder with the ARM `bin/mogrix-testapp`, a script `bin/run` (mode 755, first line `#!/bin/sh`) containing `exec "$MOGRIX_APP_DIR/bin/mogrix-testapp" MODE`, and `licenses/` with mogrix's licence in it (an empty folder is refused). Bundle each from Python with `make_run(folder, manifest, key, out)` in `mogrix/y2/bundle.py` and the test key, and install with `PATH=/data/mogrix-dev:$PATH sh <file>.run`. For each of its modes: launch from the Apps menu with music playing, then recover. Record PASS or FAIL for: picture, wheel, Select, Back, held Back, held Power, crash, freeze, and music not stopping.
+- Test: `test $(grep -c PASS docs/y2/evidence/P6.md) -ge 9 && ! grep FAIL docs/y2/evidence/P6.md`
 
 ### P7 Play LBreakoutHD
 - Kind: owner
 - Who: owner
 - Needs: P6
-- Do: Install the L9 bundle as in P6 and play for ten minutes with music, through several track changes. Film it. Answer: readable, paddle feel, smooth, any sound dropouts?
+- Do: Install the bundle named at the end of `docs/y2/evidence/L9.md` as in P6 and play for ten minutes with music, through several track changes. Film it. Answer: readable, paddle feel, smooth, any sound dropouts?
 - Test: `test -s docs/y2/evidence/P7.md`
 
 ### P8 Measure and stress
 - Kind: check
 - Who: sonnet
 - Needs: P7
-- Do: Record frame rate, CPU and memory while playing. Launch and quit 20 times and compare open files, processes and memory. Then test sleep and wake, five idle minutes, unplugging USB, a low battery warning, ten minutes of a game without a button pressed for five of them (does the platform slow it down?), and restarting the player with the high score kept.
+- Do: Record frame rate, CPU and memory while playing. Launch and quit 20 times and compare open files, processes and memory. Then test, unplugged and with results written on the player as in P3, sleep and wake, five idle minutes, unplugging USB, a low battery warning, ten minutes of a game without a button pressed for five of them (does the platform slow it down?), and restarting the player with the high score kept.
 - Test: `test -s docs/y2/evidence/P8.md`
 
 ### P9 Compare with stock
 - Kind: check
 - Who: sonnet
 - Needs: P8
-- Do: Repeat P3 exactly, with our Reborn and no app running. Put both sets of numbers side by side. The owner decides whether any difference is acceptable.
+- Do: Repeat P3 exactly, unplugged, with our Reborn and no app running. Put both sets of numbers side by side, and note that image A has the private Bluetooth codecs while R12 is `--public`. The owner decides whether any difference is acceptable.
 - Test: `test -s docs/y2/evidence/P9.md`
 
 ## Lane D: Installing on the player itself
@@ -1061,9 +1069,9 @@ Same rules as lane R: one worker at a time.
 - Who: sonnet
 - Needs: D1, R14
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/app_installer_tests.rs`
-- Red: `install_does_not_block_the_loop`, `result_message_for_each_error`, `only_one_at_a_time`, `cannot_update_a_running_app`, `list_refreshes_after_install`, `waiting_files_reach_the_ui`, `never_runs_the_stub`.
+- Red: `install_does_not_block_the_loop`, `result_message_for_each_error`, `only_one_at_a_time`, `cannot_update_a_running_app`, `list_refreshes_after_install`, `waiting_files_reach_the_ui`, `never_runs_the_stub` (change the stub so that running it would create a file), `installer_hooks_are_applied` (each hook call is in the transformed files).
 - Fails with: `todo!()` in the installer
-- Green: One worker thread that calls `mogrix-apphost`. `Refresh` also calls `waiting()` and puts the result in `ui.apps`. Tests get their `.run` files from `testkit`: add `mogrix-apphost` with that feature to Reborn's `[dev-dependencies]`. They must not start programs themselves, because the architecture guard forbids it.
+- Green: Messages: trusted key wrong or signature bad, "This app isn't signed for this player"; file damaged or cut short, "The file is damaged. Copy it again."; no space, "Not enough space"; app running, "Close the app first"; anything else, "Couldn't install the app". One worker thread that calls `mogrix-apphost`. `Refresh` also calls `waiting()` and puts the result in `ui.apps`. Tests get their `.run` files from `testkit`: add `mogrix-apphost` with that feature to Reborn's `[dev-dependencies]`. They must not start programs themselves, because the architecture guard forbids it.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_installer`
 
 ### D3 Install, update and remove screens
@@ -1071,9 +1079,9 @@ Same rules as lane R: one worker at a time.
 - Who: sonnet
 - Needs: D2
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/ui_mogrix_apps_install_tests.rs`
-- Red: Using only wheel, Select and Back: `waiting_file_is_listed_as_install_or_update`, `confirmation_shows_name_version_and_size`, `cancel_is_the_default`, `untrusted_cannot_be_installed`, `hold_select_offers_remove`, `remove_asks_about_saved_data`, `apps_row_shows_on_home_when_a_file_is_waiting`.
+- Red: Using only wheel, Select and Back: `waiting_file_is_listed_as_install_or_update`, `confirmation_shows_name_version_and_size`, `cancel_is_the_default`, `untrusted_cannot_be_installed`, `hold_select_offers_remove`, `remove_asks_about_saved_data`, `apps_row_shows_on_home_when_a_file_is_waiting`, `confirming_sends_install` (the effect comes out, with the file's path).
 - Fails with: no Install row for a waiting file
-- Green: Reuse Reborn's confirmation dialog and context menu.
+- Green: Reborn's confirmation dialog cannot be used: `ConfirmAction` is a fixed list and `confirm_copy` returns fixed text. Draw the confirmation as a view of the Apps screen in `ui_mogrix_apps.rs`, looking like that dialog. It needs a heading "Install This App?", which D5 looks for. Reuse the context menu for Remove.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn-ui mogrix_apps`
 
 ### D4 Whole journey without a player
@@ -1090,7 +1098,7 @@ Same rules as lane R: one worker at a time.
 - Kind: owner
 - Who: owner
 - Needs: D4, P9
-- Do: After R11 and R12 are repeated, copy the `.run` into `Apps` over USB, unplug, then install, play, update and remove using only the player's controls. Film it.
+- Do: After R11 and R12 are repeated, check that the new `reborn` contains `Install This App?`, copy it to `/data/mogrix-dev` and mount it as in P5. Make two builds of the `.run`, so that updating can be tried. Then copy the `.run` into `Apps` over USB, unplug, then install, play, update and remove using only the player's controls. Film it.
 - Test: `test -s docs/y2/evidence/D5.md`
 
 ## Lane F: Firmware and updates
@@ -1099,7 +1107,7 @@ Same rules as lane R: one worker at a time.
 - Kind: owner
 - Who: owner
 - Needs: P9
-- Do: Yes or no to publishing Y2Linux images with our Reborn, key and update channel. On yes, also say whether images carry the owner's own Last.fm key; without one they have no Last.fm. Also make the update key pair and the app-signing key pair, and keep the private halves outside the repository with a backup. Put both public keys and the update channel's address in `targets/y2/y2linux/files/`. Yes means rebuilding, testing and hosting one for each upstream release we follow. On no, stop this lane and document the SSH-only install.
+- Do: Yes or no to publishing Y2Linux images with our Reborn, key and update channel. On yes, also say whether images carry the owner's own Last.fm key; without one they have no Last.fm. Also make the update key pair and the app-signing key pair, and keep the private halves outside the repository with a backup. Put them in `targets/y2/y2linux/files/` as `update-key.pub`, `app-key.pub` and `channel-url.txt`. Yes means rebuilding, testing and hosting one for each upstream release we follow. On no, stop this lane and document the SSH-only install.
 - Test: `test -s docs/y2/evidence/F1.md`
 
 ### F2 Our image's differences
@@ -1109,21 +1117,21 @@ Same rules as lane R: one worker at a time.
 - Files: `targets/y2/y2linux/transform.yaml`, `targets/y2/y2linux/files/*`, `mogrix/y2/firmware.py`, `mogrix/y2/cmd_firmware.py`, `tests/y2/test_firmware.py`
 - Red: `check_rootfs(folder)` is tested on small fake root folders, one good and one bad for each rule: `test_good_rootfs_passes`, `test_upstream_update_key_is_refused`, `test_upstream_channel_is_refused`, `test_missing_app_key_is_refused`, `test_missing_mogrix_app_is_refused`, `test_missing_user_990_is_refused`, `test_official_name_is_refused` (a build id that starts with `Y2LINUX-`, as in `tools/production/release.json`), `test_private_key_is_refused`, `test_lastfm_key_file_is_refused` (`/usr/share/reborn/lastfm-api.json`, unless F1 says the owner supplies their own key). Then `test_rules_apply_to_y2linux`: transform a fresh clone of the pinned Y2Linux and check each changed file.
 - Fails with: `NotImplementedError` from `check_rootfs`
-- Green: `uv run mogrix y2 firmware prepare` transforms and commits `$W/ours/Y2Linux`, because Y2Linux refuses uncommitted changes. `uv run mogrix y2 firmware check FOLDER` runs `check_rootfs`. The rules change `tools/production/release.json`, `tools/update/trust.json`, `tools/update/channel.json`, `buildroot/package/reborn/reborn.mk` (to install `mogrix-app`) and `buildroot/board/y2/post-build-production.sh`. The new image is built and checked in F3.
+- Green: `uv run mogrix y2 firmware prepare` transforms and commits `$W/ours/Y2Linux`, because Y2Linux refuses uncommitted changes. `uv run mogrix y2 firmware check FOLDER` runs `check_rootfs`. The rules change `tools/production/release.json`, `tools/update/trust.json`, `tools/update/channel.json`, `buildroot/package/reborn/reborn.mk` (to install `mogrix-app`) and `buildroot/board/y2/post-build-production.sh`, which installs `/usr/share/mogrix/app-key.pub` and adds user and group `mogrix` with number 990, shell `/bin/false`: the stock image has none. The new image is built and checked in F3.
 - Test: `uv run pytest -q tests/y2/test_firmware.py`
 
 ### F3 Check the update package offline
 - Kind: check
 - Who: sonnet
 - Needs: F2
-- Do: Run `mogrix y2 firmware prepare`. Build the image, run `mogrix y2 firmware check` on its `buildroot/target` folder, and make the signed update with Y2Linux's own tools. Run its test suite and `validate.py`. Confirm that its update check accepts ours, and refuses the upstream-signed package, a changed byte, and an older version. Save to `docs/y2/evidence/F3.md`.
-- Test: `cd /mnt/build/y2/ours/Y2Linux && python3 tools/build/run.py --output out/y2-build -- sh /project/tools/production/tests.sh`
+- Do: Run `mogrix y2 firmware prepare`. Build the image into a new `--output` folder (`--resume buildroot` is refused after the source commit changed), run `mogrix y2 firmware check` on its `buildroot/target` folder, and make the signed update with Y2Linux's own tools. Run its test suite and `validate.py`. Confirm that its update check accepts ours, and refuses the upstream-signed package, a changed byte, and an older version. The second build for F4 needs a higher `update_sequence` in `release.json`. Save the exact signing commands and one PASS or FAIL line for each of these to `docs/y2/evidence/F3.md`.
+- Test: `cd /mnt/build/y2/ours/Y2Linux && python3 tools/build/run.py --output OUTPUT -- sh /project/tools/production/tests.sh && ! grep FAIL ~/projects/github/unxmaal/mogrix/docs/y2/evidence/F3.md` with the new folder for OUTPUT
 
 ### F4 Update a real player
 - Kind: owner
 - Who: owner
 - Needs: F3, D5
-- Do: Flash our image once. Then, over Wi-Fi from a private test channel: update to a second build, confirm apps and scores survive, try a build that fails its health check and confirm it goes back, and finally return to stock Y2Linux. Record what each step erased.
+- Do: Flash our image once, packaged with the owner's SSH key (`package.py --public-key`), using its `MT6582_preserve_data_scatter.txt`; also flash its `RECOVERY.img`, without which updates cannot install. Then, over Wi-Fi from a private test channel: update to a second build, confirm apps and scores survive, try a build that fails its health check and confirm it goes back, and finally return to stock Y2Linux with SP Flash Tool as at the top of lane P: our image no longer trusts upstream's updates. Record what each step erased.
 - Test: `test -s docs/y2/evidence/F4.md`
 
 ### F5 Follow a newer Reborn
