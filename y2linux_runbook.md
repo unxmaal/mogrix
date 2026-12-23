@@ -209,7 +209,7 @@ Every message is 8 bytes, little-endian: `u16 type, u16 a, i32 b`.
 | Volume Up, Volume Down | Handled by Reborn, as normal |
 | Screen off | Reborn's own screen-off layout: Power wakes; Select, Back and the wheel do nothing by default; media and volume keys work |
 
-While the Quick Menu or any other Reborn dialog, alert, pairing question or keyboard is open, the app gets no input and is sent VISIBLE 0, then VISIBLE 1 when it closes. Its last frame stays behind the dialog. Toasts and the battery banner are not dialogs. A button belongs to whoever saw it go down, until it is released.
+While the Quick Menu or any other Reborn dialog, alert, pairing question or keyboard is open, the app gets no input and is sent VISIBLE 0, then VISIBLE 1 when it closes. Its last frame stays behind the dialog. Toasts and the battery banner are not dialogs. A button belongs to whoever saw it go down, until it is released. An app that is hidden while Select is down gets SDL's release first and `SDL_WINDOWEVENT_HIDDEN` right after it, the order SDL uses when a window loses the keyboard. So a port that acts on the release must look for a waiting HIDDEN event first, or opening the Quick Menu gives a false click (A3).
 
 ## 2.5 The `.run` file
 
