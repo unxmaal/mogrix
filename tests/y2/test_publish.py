@@ -563,3 +563,46 @@ def test_nothing_is_sent_over_the_network(tmp_path, keys, monkeypatch):
             r"|\b(scp|rsync|ssh|curl)\b\s*[\"']",
             source,
         ), name
+
+
+def with_sound(on):
+    """APP, with the optional key 'sound' only when `on` is true."""
+    return {**APP, **({"sound": True} if on else {})}
+
+
+def resigned(made, keys, sound):
+    """The same bundle, its manifest's 'sound' set to `sound` and signed again."""
+    data = made.read_bytes()
+    start = bundle._STUB_LEN + bundle._SIGNATURE_LEN
+    manifest = json.loads(data[start:bundle._HEADER_LEN])
+    manifest["sound"] = sound
+    section = json.dumps(manifest, separators=(",", ":")).encode()
+    section = section.ljust(bundle._MANIFEST_LEN, b"\n")
+    signature = bundle._sign(str(keys.private_key), section)
+    made.write_bytes(
+        data[:bundle._STUB_LEN] + signature + section + data[bundle._HEADER_LEN:]
+    )
+
+
+def test_an_app_with_sound_is_published(tmp_path, keys):
+    make_recipes(app=with_sound(True))
+    made = make_bundle(tmp_path, keys, app=with_sound(True))
+    out = tmp_path / "web" / "y2"
+    ok(keys, out)
+    assert (out / "tiny.run").read_bytes() == made.read_bytes()
+
+
+@pytest.mark.parametrize("in_bundle, in_recipe", [(True, False), (False, True)])
+def test_sound_must_be_as_in_the_recipe(tmp_path, keys, in_bundle, in_recipe):
+    make_recipes(app=with_sound(in_recipe))
+    make_bundle(tmp_path, keys, app=with_sound(in_bundle))
+    output = failed(tmp_path, keys)
+    assert "tiny.run" in output and "sound" in output
+
+
+def test_a_manifest_with_sound_false_is_refused(tmp_path, keys):
+    make_recipes(app=with_sound(True))
+    made = make_bundle(tmp_path, keys, app=with_sound(True))
+    resigned(made, keys, False)
+    output = failed(tmp_path, keys)
+    assert "tiny.run" in output and "sound" in output

@@ -153,10 +153,9 @@ def _verify(name: str, data: bytes, key) -> tuple[dict, bytes]:
         fail("its signature does not verify with this key")
 
     manifest = _manifest(data)
+    names = [*bundle._FIELDS, *(["sound"] if "sound" in manifest else [])]
     try:
-        fields = bundle._check_fields(
-            {field: manifest[field] for field in bundle._FIELDS}
-        )
+        fields = bundle._check_fields({field: manifest[field] for field in names})
     except (KeyError, bundle.BundleError) as error:
         fail(f"its manifest is not valid: {error}")
     payload = data[bundle._HEADER_LEN:]
@@ -216,6 +215,11 @@ def _app(name: str, data: bytes, key, say) -> _App:
     ):
         if fields[field] != value:
             changed(f"its {field} is {fields[field]!r}, the recipe's is {value!r}")
+    if fields.get("sound", False) != one.app.sound:
+        changed(
+            f"its sound is {fields.get('sound', False)!r}, "
+            f"the recipe's is {one.app.sound!r}"
+        )
     wanted = recipes.order(one.name)
     expected = {f"licenses/{r.name}/{each}" for r in wanted for each in r.licenses}
     if {f for f in files if f.startswith("licenses/")} != expected:
