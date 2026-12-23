@@ -404,6 +404,7 @@ fn journey() {
     });
     sleep(LOOK);
     reborn.install(&second, "2");
+    assert_eq!(reborn.row(&first), None, "an older file is no update");
 
     // What it saved is there for the new version.
     assert_eq!(reborn.state("counter"), "1");

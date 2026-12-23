@@ -559,3 +559,113 @@ fn a_question_gives_way_to_reborns_own() {
     assert_eq!(press(&mut ui, &mut m), Effect::None);
     assert_eq!(ui.apps.installing, None);
 }
+
+/// What the Apps screen lists with this version installed and a file of that one waiting.
+fn listed(installed: &str, waiting: &str) -> Vec<String> {
+    let installed = app("chess", "Chess", installed);
+    let (ui, m) = on_apps(&[installed], &[file("chess", "Chess", waiting)]);
+    rows(&ui, &m)
+}
+
+fn assert_offered(installed: &str, waiting: &str) {
+    let expected = [format!("Chess | {installed}"), "Chess | Update".into()];
+    assert_eq!(listed(installed, waiting), expected, "{waiting:?} waits");
+}
+
+fn assert_hidden(installed: &str, waiting: &str) {
+    let expected = [format!("Chess | {installed}")];
+    assert_eq!(listed(installed, waiting), expected, "{waiting:?} waits");
+}
+
+#[test]
+fn an_older_file_is_not_offered() {
+    for (newer, older) in [
+        ("1.10", "1.9"),
+        ("1.2.4", "1.2.3"),
+        ("1.2.1", "1.2"),
+        ("2.0-1", "1.9+7"),
+        // A part that only differs in its zeros, or is empty on both sides, decides nothing.
+        ("1.2.5", "1.02.1"),
+        ("1.2.1", "1.02"),
+        ("1..3", "1..2"),
+    ] {
+        assert_hidden(newer, older);
+        assert_offered(older, newer);
+    }
+    // It does not count when rows are told apart by version.
+    let (old, new) = (file("chess", "Chess", "1.2"), file("chess", "Chess", "1.4"));
+    let (mut ui, mut m) = on_apps(&[app("chess", "Chess", "1.3")], &[old.clone(), new]);
+    assert_eq!(rows(&ui, &m), ["Chess | 1.3", "Chess | Update"]);
+    // One that is being installed stays.
+    ui.apps.installing = Some(old.path.clone());
+    let shown = rows(&ui, &m);
+    assert_eq!(shown[1], "Chess | Installing…", "{shown:?}");
+    // With only an older file, Home's Apps row still leads to the app.
+    ui.apps.installing = None;
+    ui.set_waiting(&mut m, vec![old]);
+    back(&mut ui, &mut m);
+    focus(&mut ui, &mut m, "Apps");
+    press(&mut ui, &mut m);
+    assert_eq!(rows(&ui, &m), ["Chess | 1.3"]);
+}
+
+#[test]
+fn an_unclear_order_is_offered() {
+    for (one, other) in [
+        ("1.0-beta", "1.0"),
+        ("a", "b"),
+        ("1.x", "1.2"),
+        ("1.02", "1.2"),
+        ("1.2", "1-2"),
+        ("1..2", "1.2"),
+        ("1.", "1"),
+    ] {
+        assert_offered(one, other);
+        assert_offered(other, one);
+    }
+}
+
+#[test]
+fn an_older_file_is_offered_once_the_app_is_removed() {
+    let (mut ui, mut m) = on_apps(
+        &[app("chess", "Chess", "1.10")],
+        &[file("chess", "Chess", "1.9")],
+    );
+    assert_eq!(rows(&ui, &m), ["Chess | 1.10"]);
+    ui.set_apps(&mut m, Vec::new());
+    assert_eq!(rows(&ui, &m), ["Chess | Install"]);
+}
+
+#[test]
+fn huge_numbers_do_not_overflow() {
+    // 32 digits, the most a version may have, and either side of what 64 bits hold.
+    for (newer, older) in [
+        (
+            "99999999999999999999999999999999",
+            "99999999999999999999999999999998",
+        ),
+        ("10000000000000000000000000000000", "9"),
+        ("18446744073709551616", "18446744073709551615"),
+        ("1.00000000000000000000000000000002", "1.1"),
+    ] {
+        assert_hidden(newer, older);
+        assert_offered(older, newer);
+    }
+    // Nothing a version may hold stops the list.
+    let odd = [
+        ".",
+        "..",
+        "+-.+-.",
+        "0",
+        "00.00",
+        "1..2",
+        "Z+9-a.0",
+        "00000000000000000000000000000000",
+        "................................",
+    ];
+    for installed in odd {
+        for waiting in odd {
+            assert!(!listed(installed, waiting).is_empty());
+        }
+    }
+}
