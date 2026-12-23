@@ -7,7 +7,7 @@ use mogrix_apphost::catalog::{self, Installed};
 use mogrix_apphost::fsys;
 use mogrix_apphost::session::{Event, Reason, Session};
 use mogrix_apphost::spawn::{SpawnSpec, User};
-use reborn_core::{AppModel, AppsRequest, Screen};
+use reborn_core::{Action, AppModel, AppsRequest, NormalizedInput, Screen};
 use reborn_observability::{Level, Observer};
 use reborn_ui::{AppRow, Ui};
 use serde_json::json;
@@ -180,6 +180,24 @@ impl AppManager {
             running.session.set_visible(!hidden, now);
         }
     }
+
+    /// Where this input goes while an app has the screen, or its button went
+    /// down there. `None`: to Reborn's router, as without an app. Otherwise the
+    /// app has had its part, and what is left for Reborn is returned.
+    pub(crate) fn button(
+        &mut self,
+        _ui: &Ui,
+        _m: &AppModel,
+        _input: NormalizedInput,
+        _now: Instant,
+        _last_activity: &mut Instant,
+        _full_speed: &mut dyn FnMut(),
+    ) -> Option<Vec<Action>> {
+        None
+    }
+
+    /// Reborn's router has forgotten every button, and so do we.
+    pub(crate) fn input_reset(&mut self, _now: Instant) {}
 
     /// `show`, then what the app has to say.
     pub(crate) fn tick(&mut self, screen: Screen, hidden: bool, now: Instant) -> Vec<Change> {
@@ -445,3 +463,7 @@ mod tests;
 #[cfg(test)]
 #[path = "app_loop_tests.rs"]
 mod loop_tests;
+
+#[cfg(test)]
+#[path = "app_buttons_tests.rs"]
+mod buttons_tests;
