@@ -212,6 +212,19 @@ impl AppManager {
         }
     }
 
+    /// Whether there is an app, which there is until its end has been reported.
+    pub(crate) fn app_open(&self) -> bool {
+        false
+    }
+
+    /// Tells the app that it is hidden, without waiting for the next pass.
+    pub(crate) fn hide(&mut self, _now: Instant) {}
+
+    /// Reborn is about to end: asks the app to save and exit, without waiting.
+    pub(crate) fn shut_down(&mut self, _powering_off: bool, _now: Instant) -> Closing {
+        Closing
+    }
+
     /// Where this input goes while an app has the screen, or its button went
     /// down there. `None`: to Reborn's router, as without an app. Otherwise the
     /// app has had its part, and what is left for Reborn is returned.
@@ -457,6 +470,15 @@ impl AppManager {
     }
 }
 
+/// An app that is closing while Reborn saves and ends.
+#[must_use = "the app is given its time by `wait`"]
+pub(crate) struct Closing;
+
+impl Closing {
+    /// Waits until the app is over, or its time is.
+    pub(crate) fn wait(self, _log: &Observer) {}
+}
+
 /// The hooks in Reborn's own files.
 impl Runtime {
     pub(crate) fn apps_request(&mut self, request: AppsRequest) {
@@ -553,3 +575,7 @@ mod loop_tests;
 #[cfg(test)]
 #[path = "app_buttons_tests.rs"]
 mod buttons_tests;
+
+#[cfg(test)]
+#[path = "app_life_tests.rs"]
+mod life_tests;

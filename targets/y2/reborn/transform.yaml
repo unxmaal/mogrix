@@ -43,6 +43,9 @@ add_files:
   # Buttons for the running app (task R13).
   - from: files/app_buttons_tests.rs
     to: app/reborn/src/app_buttons_tests.rs
+  # Sleep and shutdown for the running app (task R14).
+  - from: files/app_life_tests.rs
+    to: app/reborn/src/app_life_tests.rs
 
 text_replacements:
   # The guard keeps device paths and starting programs inside reborn-platform.
