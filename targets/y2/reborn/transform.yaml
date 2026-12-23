@@ -24,6 +24,9 @@ add_files:
   # Drawing a running app (task R6).
   - from: files/ui_mogrix_apps_draw_tests.rs
     to: crates/reborn-ui/src/ui_mogrix_apps_draw_tests.rs
+  # Close App in the Quick Menu (task R7).
+  - from: files/ui_mogrix_apps_quick_tests.rs
+    to: crates/reborn-ui/src/ui_mogrix_apps_quick_tests.rs
 
 text_replacements:
   # The guard keeps device paths and starting programs inside reborn-platform.
@@ -299,4 +302,62 @@ text_replacements:
                       }
                       let slides = moved && !app && !m.screen_off;
                       if slides && self.transition.get().is_none() && !old.is_empty() {
+    expected_count: 1
+
+  # Close App in the Quick Menu (task R7).
+  - file: crates/reborn-ui/src/views_quick.rs
+    match: |
+      fn tile(key: &str, four: bool) -> (f32, f32, f32, f32) {
+    replace: |
+      pub(crate) fn tile(key: &str, keys: &[&str]) -> (f32, f32, f32, f32) {
+          let four = keys.len() >= 4;
+    expected_count: 1
+  - file: crates/reborn-ui/src/views_quick.rs
+    match: |2
+          focus_frame(c, ui, rows.get(focus), four(m));
+    replace: |2
+          let keys: &[&str] = if four(m) { &[""; 4] } else { &[] };
+          focus_frame(c, ui, rows.get(focus), keys);
+    expected_count: 1
+  - file: crates/reborn-ui/src/views_quick.rs
+    match: |2
+              _ => action_tile(c, ui, row, four(m)),
+    replace: |2
+              _ => action_tile(c, ui, row, keys),
+    expected_count: 1
+  - file: crates/reborn-ui/src/views_quick.rs
+    match: |
+      fn focus_frame(c: &mut Canvas, ui: &Ui, row: Option<&Item>, four: bool) {
+    replace: |
+      fn focus_frame(c: &mut Canvas, ui: &Ui, row: Option<&Item>, keys: &[&str]) {
+    expected_count: 1
+  - file: crates/reborn-ui/src/views_quick.rs
+    match: |2
+          let (x, y, w, h) = tile(&row.key, four);
+    replace: |2
+          let (x, y, w, h) = tile(&row.key, keys);
+    expected_count: 1
+  - file: crates/reborn-ui/src/views_quick.rs
+    match: |2
+      fn radio_tile(c: &mut Canvas, ui: &Ui, row: &Item) {
+          let (x, y, w, h) = tile(&row.key, false);
+    replace: |2
+      fn radio_tile(c: &mut Canvas, ui: &Ui, row: &Item) {
+          let (x, y, w, h) = tile(&row.key, &[]);
+    expected_count: 1
+  - file: crates/reborn-ui/src/views_quick.rs
+    match: |2
+      fn brightness(c: &mut Canvas, ui: &Ui, m: &AppModel, row: &Item) {
+          let (x, y, w, h) = tile(&row.key, false);
+    replace: |2
+      fn brightness(c: &mut Canvas, ui: &Ui, m: &AppModel, row: &Item) {
+          let (x, y, w, h) = tile(&row.key, &[]);
+    expected_count: 1
+  - file: crates/reborn-ui/src/views_quick.rs
+    match: |
+      fn action_tile(c: &mut Canvas, ui: &Ui, row: &Item, four: bool) {
+          let (x, y, w, _) = tile(&row.key, four);
+    replace: |
+      fn action_tile(c: &mut Canvas, ui: &Ui, row: &Item, keys: &[&str]) {
+          let (x, y, w, _) = tile(&row.key, keys);
     expected_count: 1

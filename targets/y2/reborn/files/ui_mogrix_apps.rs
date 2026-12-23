@@ -129,3 +129,7 @@ mod list_tests;
 #[cfg(test)]
 #[path = "ui_mogrix_apps_draw_tests.rs"]
 mod draw_tests;
+
+#[cfg(test)]
+#[path = "ui_mogrix_apps_quick_tests.rs"]
+mod quick_tests;
