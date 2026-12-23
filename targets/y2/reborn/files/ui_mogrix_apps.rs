@@ -141,6 +141,27 @@ impl AppsView {
 }
 
 impl Ui {
+    /// The installed apps as just read. True if anything changed. On Home the same row stays in
+    /// focus when Apps comes or goes above it.
+    pub fn set_apps(&mut self, m: &mut AppModel, list: Vec<AppRow>) -> bool {
+        if self.apps.list == list {
+            return false;
+        }
+        let key = |ui: &Ui, m: &AppModel| {
+            let row = ui.rows(m, &m.library.tracks);
+            row.into_iter().nth(m.navigation.focus).map(|r| r.key)
+        };
+        let before = (m.screen == Screen::Home).then(|| key(self, m)).flatten();
+        self.apps.list = list;
+        if let Some(before) = before {
+            let rows = self.rows(m, &m.library.tracks);
+            if let Some(at) = rows.iter().position(|r| r.key == before) {
+                m.navigation.focus = at;
+            }
+        }
+        true
+    }
+
     /// An app takes the screen.
     pub fn show_app(&mut self, m: &mut AppModel, name: &str) {
         self.apps.running = Some(name.to_owned());

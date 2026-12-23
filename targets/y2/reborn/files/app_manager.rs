@@ -2,20 +2,33 @@
 //!
 //! The manager never touches playback. It returns `Change`s, which `apply` puts
 //! on the screen.
+use crate::Runtime;
 use mogrix_apphost::catalog::{self, Installed};
+use mogrix_apphost::fsys;
 use mogrix_apphost::session::{Event, Reason, Session};
 use mogrix_apphost::spawn::{SpawnSpec, User};
-use reborn_core::{AppModel, Screen};
-use reborn_ui::Ui;
+use reborn_core::{AppModel, AppsRequest, Screen};
+use reborn_observability::{Level, Observer};
+use reborn_ui::{AppRow, Ui};
+use serde_json::json;
 use std::{
     fs, io,
+    os::fd::BorrowedFd,
     os::unix::fs::{chown, PermissionsExt},
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// The most processes an app may have on the player.
 const PROCESS_LIMIT: u32 = 32;
+/// The shortest time between two pictures of an app, as between two of Reborn's
+/// own frames. Nothing else slows an app down.
+const FRAME_GAP: Duration = Duration::from_millis(34);
+/// The size of an app's picture.
+const PICTURE: (u32, u32) = (480, 360);
+
+/// Puts an app's picture in the renderer, or with `None` takes it away.
+pub(crate) type Paint<'a> = &'a mut dyn FnMut(Option<&[u8]>) -> Result<(), String>;
 
 /// Something for the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +56,21 @@ pub(crate) fn apply(ui: &mut Ui, m: &mut AppModel, change: &Change) {
 struct Running {
     name: String,
     session: Session,
+    /// When the newest picture came.
+    taken: Option<Instant>,
+    /// The renderer does not have the newest picture.
+    unpainted: bool,
+    /// A picture could not be uploaded: the app is closing.
+    broken: bool,
+}
+
+impl Running {
+    /// How long the next picture still has to wait.
+    fn rest(&self, now: Instant) -> Duration {
+        self.taken.map_or(Duration::ZERO, |taken| {
+            FRAME_GAP.saturating_sub(now.saturating_duration_since(taken))
+        })
+    }
 }
 
 /// At most one app at a time.
@@ -51,14 +79,30 @@ pub(crate) struct AppManager {
     /// Who apps run as on the player. `None` in tests and headless.
     user: Option<User>,
     running: Option<Running>,
+    /// The installed apps are to be read again.
+    refresh: bool,
+    /// Why the last app did not start or did not end well, for the log.
+    why: Option<String>,
 }
 
 impl AppManager {
+    /// Reborn's own manager. `data` is Reborn's data folder, which holds the
+    /// apps of a headless run.
+    pub(crate) fn for_reborn(data: &Path, headless: bool) -> Self {
+        if headless {
+            Self::new(data.join("apps"), None)
+        } else {
+            Self::new("/data/apps".into(), Some(fsys::app_user()))
+        }
+    }
+
     pub(crate) fn new(root: PathBuf, user: Option<User>) -> Self {
         AppManager {
             root,
             user,
             running: None,
+            refresh: true,
+            why: None,
         }
     }
 
@@ -78,10 +122,16 @@ impl AppManager {
                 self.running = Some(Running {
                     name: name.clone(),
                     session,
+                    taken: None,
+                    unpainted: false,
+                    broken: false,
                 });
                 Change::Started(name)
             }
-            Err(_) => Change::Refused(did_not_start(&name)),
+            Err(error) => {
+                self.why = Some(error.to_string());
+                Change::Refused(did_not_start(&name))
+            }
         }
     }
 
@@ -120,21 +170,34 @@ impl AppManager {
         }
     }
 
-    /// One pass of the main loop, with what is on the screen. An app is hidden
-    /// while the screen is off, and closed once another screen has its place.
-    pub(crate) fn tick(&mut self, screen: Screen, screen_off: bool, now: Instant) -> Vec<Change> {
+    /// Tells the app what is on the screen. It is `hidden` while the screen is
+    /// off or a dialog is open, and closed once another screen has its place.
+    fn show(&mut self, screen: Screen, hidden: bool, now: Instant) {
+        if let Some(running) = self.running.as_mut() {
+            if screen != Screen::AppRunning {
+                running.session.close(now);
+            }
+            running.session.set_visible(!hidden, now);
+        }
+    }
+
+    /// `show`, then what the app has to say.
+    pub(crate) fn tick(&mut self, screen: Screen, hidden: bool, now: Instant) -> Vec<Change> {
+        self.show(screen, hidden, now);
         let Some(running) = self.running.as_mut() else {
             return Vec::new();
         };
-        if screen != Screen::AppRunning {
-            running.session.close(now);
-        }
-        running.session.set_visible(!screen_off, now);
         let mut changes = Vec::new();
         for event in running.session.poll(now) {
             match event {
-                Event::Frame => changes.push(Change::Frame),
+                Event::Frame => {
+                    running.taken = Some(now);
+                    running.unpainted = true;
+                    changes.push(Change::Frame);
+                }
                 Event::Ended(reason) => {
+                    self.why = (reason != Reason::Exited(0))
+                        .then(|| format!("{}: {reason:?}", running.name));
                     changes.push(Change::Ended(message(&running.name, reason)));
                 }
             }
@@ -152,6 +215,206 @@ impl AppManager {
             .as_ref()
             .map_or(&[], |running| running.session.frame())
     }
+
+    /// Does what the owner asked for. An app that has started has the screen
+    /// when this returns, or the next `pass` would close it.
+    pub(crate) fn request(
+        &mut self,
+        ui: &mut Ui,
+        m: &mut AppModel,
+        request: AppsRequest,
+        now: Instant,
+        log: &Observer,
+    ) {
+        match request {
+            AppsRequest::Refresh => self.refresh = true,
+            AppsRequest::Launch(id) => {
+                let change = self.launch(&id, now);
+                apply(ui, m, &change);
+                if let Change::Refused(message) = change {
+                    let fields = json!({"app": id, "why": self.why.take()});
+                    log.emit(
+                        Level::Warn,
+                        "core",
+                        "app_not_started",
+                        &message,
+                        None,
+                        fields,
+                    );
+                }
+            }
+            AppsRequest::Close => self.close(now),
+            // Not offered yet.
+            AppsRequest::Install(_) | AppsRequest::Remove { .. } => {}
+        }
+    }
+
+    /// The manager's part of a pass of the main loop, just before it draws.
+    /// `paint` is `None` without a renderer. Returns whether to draw again.
+    pub(crate) fn pass(
+        &mut self,
+        ui: &mut Ui,
+        m: &mut AppModel,
+        now: Instant,
+        mut paint: Option<Paint>,
+        log: &Observer,
+    ) -> bool {
+        let mut redraw = false;
+        let hidden = m.screen_off || dialog_open(ui, m);
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|app| !app.rest(now).is_zero())
+        {
+            self.show(m.screen, hidden, now);
+        } else {
+            for change in self.tick(m.screen, hidden, now) {
+                apply(ui, m, &change);
+                redraw = true;
+                if matches!(change, Change::Ended(_)) {
+                    self.ended(ui, paint.as_mut(), log);
+                }
+            }
+        }
+        redraw |= self.paint(m, now, paint.as_mut(), log);
+        // After an end, which asks for it too.
+        if std::mem::take(&mut ui.apps.refresh_wanted) | std::mem::take(&mut self.refresh) {
+            redraw |= ui.set_apps(m, self.rows());
+        }
+        redraw
+    }
+
+    fn ended(&mut self, ui: &Ui, paint: Option<&mut Paint>, log: &Observer) {
+        self.refresh = true;
+        if let Some(why) = self.why.take() {
+            let fields = json!({ "why": why });
+            log.emit(
+                Level::Warn,
+                "core",
+                "app_ended",
+                "An app did not end well",
+                None,
+                fields,
+            );
+        }
+        // With a film on the screen the texture is the film's.
+        if let Some(paint) = paint.filter(|_| ui.video.width == 0) {
+            let _ = paint(None);
+        }
+    }
+
+    /// Uploads the newest picture if the renderer lacks it and it can be seen.
+    fn paint(
+        &mut self,
+        m: &AppModel,
+        now: Instant,
+        paint: Option<&mut Paint>,
+        log: &Observer,
+    ) -> bool {
+        let (Some(running), Some(paint)) = (self.running.as_mut(), paint) else {
+            return false;
+        };
+        let seen = m.screen == Screen::AppRunning && !m.screen_off;
+        if !seen || !running.unpainted || running.broken {
+            return false;
+        }
+        running.unpainted = false;
+        if let Err(error) = paint(Some(self.frame())) {
+            if let Some(running) = self.running.as_mut() {
+                running.broken = true;
+            }
+            self.close(now);
+            let (message, fields) = ("An app's picture failed", json!({ "why": error }));
+            log.emit(
+                Level::Error,
+                "graphics",
+                "app_picture",
+                message,
+                None,
+                fields,
+            );
+        }
+        true
+    }
+
+    /// The renderer lost the app's picture: the next `pass` uploads it again.
+    pub(crate) fn picture_lost(&mut self) {
+        if let Some(running) = self.running.as_mut() {
+            running.unpainted = !running.session.frame().is_empty();
+        }
+    }
+
+    /// What the main loop waits for, given how long it would wait without an app:
+    /// the app's news too, unless it is too soon for its next picture.
+    pub(crate) fn wait(
+        &self,
+        interval: Duration,
+        now: Instant,
+    ) -> (Duration, Option<BorrowedFd<'_>>) {
+        let Some(running) = &self.running else {
+            return (interval, None);
+        };
+        let rest = running.rest(now);
+        if rest.is_zero() {
+            (interval, Some(running.session.fd()))
+        } else {
+            (interval.min(rest), None)
+        }
+    }
+
+    fn rows(&self) -> Vec<AppRow> {
+        let row = |app: Installed| AppRow {
+            id: app.manifest.id,
+            name: app.manifest.name,
+            version: app.manifest.version,
+        };
+        catalog::installed(&self.root)
+            .into_iter()
+            .map(row)
+            .collect()
+    }
+}
+
+/// The hooks in Reborn's own files.
+impl Runtime {
+    pub(crate) fn apps_request(&mut self, request: AppsRequest) {
+        let (ui, m) = (&mut self.ui, &mut self.model);
+        self.apps.request(ui, m, request, Instant::now(), &self.log);
+    }
+
+    pub(crate) fn apps_pass(&mut self) {
+        let (ui, m, now) = (&mut self.ui, &mut self.model, Instant::now());
+        let mut paint = self.graphics.as_mut().map(|graphics| {
+            |picture: Option<&[u8]>| match picture {
+                Some(rgba) => graphics.video(rgba, PICTURE.0, PICTURE.1),
+                None => {
+                    graphics.forget_video();
+                    Ok(())
+                }
+            }
+        });
+        let paint = paint.as_mut().map(|paint| paint as Paint);
+        if self.apps.pass(ui, m, now, paint, &self.log) {
+            self.dirty.mark_render();
+        }
+    }
+}
+
+/// An output change that failed puts back the model from before it. An app that
+/// started or ended meanwhile did so all the same.
+pub(crate) fn keep_app_screen(live: &mut AppModel, previous: &mut AppModel) {
+    if [live.screen, previous.screen].contains(&Screen::AppRunning) {
+        previous.screen = live.screen;
+        previous.navigation = std::mem::take(&mut live.navigation);
+    }
+}
+
+/// Whether something of Reborn's is open that takes the buttons.
+pub(crate) fn dialog_open(ui: &Ui, m: &AppModel) -> bool {
+    m.navigation.modal.is_some()
+        || ui.alert.is_some()
+        || ui.pairing.is_some()
+        || ui.keyboard.is_some()
 }
 
 fn folder(path: &Path, mode: u32) -> io::Result<()> {
@@ -178,3 +441,7 @@ fn message(name: &str, reason: Reason) -> Option<String> {
 #[cfg(test)]
 #[path = "app_manager_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "app_loop_tests.rs"]
+mod loop_tests;

@@ -37,6 +37,9 @@ add_files:
     to: app/reborn/src/app_manager.rs
   - from: files/app_manager_tests.rs
     to: app/reborn/src/app_manager_tests.rs
+  # The running app in the main loop (task R10).
+  - from: files/app_loop_tests.rs
+    to: app/reborn/src/app_loop_tests.rs
 
 text_replacements:
   # The guard keeps device paths and starting programs inside reborn-platform.
@@ -144,8 +147,7 @@ text_replacements:
                   Effect::Radio(request) => self.radio(request)?,
     replace: |2
                   Effect::Radio(request) => self.radio(request)?,
-                  // Apps are not run yet (mogrix).
-                  Effect::Apps(_) => {}
+                  Effect::Apps(request) => self.apps_request(request),
     expected_count: 1
 
   # Apps on Home (task R4): the module, what Ui knows of apps, and the row.
@@ -472,7 +474,7 @@ text_replacements:
               let entrance = ((shown - step as f32 * 0.06) / 0.7).clamp(0., 1.);
     expected_count: 1
 
-  # Where each button goes (task R8). Not used until R10, which removes the allow.
+  # Where each button goes (task R8). Not used until R13, which removes the allow.
   - file: app/reborn/src/main.rs
     match: |
       mod artwork;
@@ -482,14 +484,91 @@ text_replacements:
       mod artwork;
     expected_count: 1
 
-  # The running app (task R9). Not used until R10, which removes the allow.
+  # The running app (task R9).
   - file: app/reborn/src/main.rs
     match: |
       mod app_input;
       mod artwork;
     replace: |
       mod app_input;
-      #[cfg_attr(not(test), allow(dead_code))]
       mod app_manager;
       mod artwork;
+    expected_count: 1
+
+  # The running app in the main loop (task R10): the manager, its three hooks, and the
+  # places where its picture or its screen would be lost.
+  - file: app/reborn/src/main.rs
+    match: |2
+          graphics: Option<Renderer>,
+          graphics_recovery: graphics_recovery::Recovery,
+    replace: |2
+          graphics: Option<Renderer>,
+          /// The installed apps and the running one (mogrix).
+          apps: app_manager::AppManager,
+          graphics_recovery: graphics_recovery::Recovery,
+    expected_count: 1
+  - file: app/reborn/src/main_loop.rs
+    match: |2
+              graphics,
+              graphics_recovery: graphics_recovery::Recovery::default(),
+    replace: |2
+              graphics,
+              apps: app_manager::AppManager::for_reborn(&root, headless),
+              graphics_recovery: graphics_recovery::Recovery::default(),
+    expected_count: 1
+  - file: app/reborn/src/main_loop.rs
+    match: |2
+              rt.lyrics_tick();
+              self.render(rt);
+    replace: |2
+              rt.lyrics_tick();
+              rt.apps_pass();
+              self.render(rt);
+    expected_count: 1
+  - file: app/reborn/src/main_loop.rs
+    match: |2
+              let quiet = !prewarming
+    replace: |2
+              // An app's news ends the wait too, but not before its next picture is due (mogrix).
+              let (interval, app) = rt.apps.wait(interval, Instant::now());
+              let quiet = !prewarming
+    expected_count: 1
+  - file: app/reborn/src/main_loop.rs
+    match: |2
+                  .wait_with(interval, std::iter::once(self.server.wake_fd()))
+    replace: |2
+                  .wait_with(interval, std::iter::once(self.server.wake_fd()).chain(app))
+    expected_count: 1
+  # Straight to effect_inner, or no app could start while audio does.
+  - file: app/reborn/src/runtime/effects.rs
+    match: |2
+                      | Effect::SetScreenTimeout(_)
+              ) {
+                  return self.effect_inner(e);
+    replace: |2
+                      | Effect::SetScreenTimeout(_)
+                      | Effect::Apps(_)
+              ) {
+                  return self.effect_inner(e);
+    expected_count: 1
+  - file: app/reborn/src/runtime/audio.rs
+    match: |2
+          previous.platform = std::mem::take(&mut live.platform);
+    replace: |2
+          previous.platform = std::mem::take(&mut live.platform);
+          app_manager::keep_app_screen(live, previous);
+    expected_count: 1
+  - file: app/reborn/src/runtime/sleep.rs
+    match: |2
+              self.graphics = Some(Renderer::open(&reborn_ui::atlases(), self.log.clone())?);
+    replace: |2
+              self.graphics = Some(Renderer::open(&reborn_ui::atlases(), self.log.clone())?);
+              self.apps.picture_lost();
+    expected_count: 1
+  - file: app/reborn/src/video.rs
+    match: |2
+                          renderer.forget_video();
+    replace: |2
+                          renderer.forget_video();
+                          self.apps.picture_lost();
     expected_count: 1
