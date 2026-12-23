@@ -89,3 +89,7 @@ mod tests;
 #[cfg(test)]
 #[path = "ui_mogrix_apps_list_tests.rs"]
 mod list_tests;
+
+#[cfg(test)]
+#[path = "ui_mogrix_apps_draw_tests.rs"]
+mod draw_tests;

@@ -21,6 +21,9 @@ add_files:
   # The Apps screen (task R5).
   - from: files/ui_mogrix_apps_list_tests.rs
     to: crates/reborn-ui/src/ui_mogrix_apps_list_tests.rs
+  # Drawing a running app (task R6).
+  - from: files/ui_mogrix_apps_draw_tests.rs
+    to: crates/reborn-ui/src/ui_mogrix_apps_draw_tests.rs
 
 text_replacements:
   # The guard keeps device paths and starting programs inside reborn-platform.
