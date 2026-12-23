@@ -1,5 +1,11 @@
 //! Apps on Home and the Apps screen: what Ui knows about the installed apps and the running one (mogrix).
-use crate::*;
+use crate::{
+    canvas::Canvas,
+    text::Face,
+    theme::{color, HEIGHT, WIDTH},
+    *,
+};
+use reborn_graphics::{Quad, Tex};
 
 /// One installed app, as the Apps screen lists it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,6 +48,36 @@ pub(crate) fn page(apps: &AppsView) -> pages::Page {
 pub(crate) fn select(key: &str) -> Option<Effect> {
     let id = key.strip_prefix("app:")?;
     Some(Effect::Apps(reborn_core::AppsRequest::Launch(id.into())))
+}
+
+/// A running app has the whole screen: its picture, or a line while none has come. The caller
+/// draws the dialogs over it, as they hold the buttons. `None`: another screen, or the screen is
+/// off or an update has it, which come first.
+pub(crate) fn draw(ui: &Ui, m: &AppModel) -> Option<Canvas> {
+    let updating = ui.update_run
+        || matches!(
+            m.platform.busy,
+            Some(
+                reborn_core::PlatformTask::UpdateApply | reborn_core::PlatformTask::UpdateRollback
+            )
+        );
+    if m.screen != Screen::AppRunning || m.screen_off || updating {
+        return None;
+    }
+    ui.skin_animated.set(false);
+    let mut c = Canvas::new();
+    if ui.apps.has_frame {
+        // White leaves the app's own colours as they are.
+        c.draw.push(Quad {
+            tex: Tex::Video,
+            ..Quad::rect(0., 0., WIDTH, HEIGHT, 0xFFFF_FFFF)
+        });
+    } else {
+        c.rect(0., 0., WIDTH, HEIGHT, 0x0000_00FF);
+        let (x, y) = (WIDTH / 2., HEIGHT / 2.);
+        c.text_mid_center(x, y, "Starting…", Face::S13, color::MUTED);
+    }
+    Some(c)
 }
 
 impl AppsView {
@@ -89,3 +125,7 @@ mod tests;
 #[cfg(test)]
 #[path = "ui_mogrix_apps_list_tests.rs"]
 mod list_tests;
+
+#[cfg(test)]
+#[path = "ui_mogrix_apps_draw_tests.rs"]
+mod draw_tests;
