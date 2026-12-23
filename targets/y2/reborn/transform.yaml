@@ -274,3 +274,29 @@ text_replacements:
     replace: |2
           pub(crate) fn hero(title: impl Into<String>, body: impl Into<String>) -> Self {
     expected_count: 1
+
+  # Drawing a running app (task R6): its picture under the dialogs, with no slide in or out.
+  - file: crates/reborn-ui/src/screens.rs
+    match: |2
+      pub fn draw(ui: &Ui, m: &AppModel, tracks: &[Track], has_art: bool) -> Vec<Quad> {
+    replace: |2
+      pub fn draw(ui: &Ui, m: &AppModel, tracks: &[Track], has_art: bool) -> Vec<Quad> {
+          // A running app is the same in every skin (mogrix).
+          if let Some(mut c) = crate::ui_mogrix_apps::draw(ui, m) {
+              overlays(&mut c, ui, m, tracks);
+              crate::motion::apply(ui, m, &mut c);
+              return c.finish();
+          }
+    expected_count: 1
+  - file: crates/reborn-ui/src/drawing.rs
+    match: |2
+                      if moved && !m.screen_off && self.transition.get().is_none() && !old.is_empty() {
+    replace: |2
+                      // A running app comes and goes at once, ending a slide under way (mogrix).
+                      let app = moved && [screen, here.0].contains(&Screen::AppRunning);
+                      if app {
+                          *self.slide.borrow_mut() = None;
+                      }
+                      let slides = moved && !app && !m.screen_off;
+                      if slides && self.transition.get().is_none() && !old.is_empty() {
+    expected_count: 1
