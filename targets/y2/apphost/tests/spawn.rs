@@ -341,6 +341,20 @@ fn process_limit_is_set_when_asked() {
 }
 
 #[test]
+fn the_app_is_ended_before_reborn() {
+    const ADJ: &str = "/proc/self/oom_score_adj";
+    let folder = Folder::new();
+    let ours = fs::read_to_string(ADJ).unwrap();
+    assert_ne!(ours.trim(), "800", "this test proves nothing");
+    // More open files than an app may have, as Reborn can have.
+    let _many: Vec<_> = (0..80).map(|_| fs::File::open(ADJ).unwrap()).collect();
+    let mut app = spawn(shell(&folder.0, &format!("exec cat {ADJ}"))).unwrap();
+    finish_with_0(&mut app, &folder);
+    assert_eq!(folder.read("app.log").trim(), "800");
+    assert_eq!(fs::read_to_string(ADJ).unwrap(), ours);
+}
+
+#[test]
 fn no_new_privs_is_on() {
     let ours = fs::read_to_string("/proc/self/status").unwrap();
     assert!(

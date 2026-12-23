@@ -359,6 +359,14 @@ fn run_child(
             // Before Linux 5.11 there is no such call or no such flag.
             must!(close_listed_on_exec());
         }
+        // When memory runs out the app is ended, not its host. Before the limit
+        // on open files, which the host's own may exceed until exec, and before
+        // the change of user, which makes this file root's. Not worth failing for.
+        let adj = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY);
+        if adj != -1 {
+            libc::write(adj, c"800".as_ptr().cast(), 3);
+            libc::close(adj);
+        }
         for (resource, limit) in [
             (libc::RLIMIT_NOFILE, Some(64)),
             (libc::RLIMIT_CORE, Some(0)),
