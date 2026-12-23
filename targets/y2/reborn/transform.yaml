@@ -32,6 +32,11 @@ add_files:
     to: app/reborn/src/app_input.rs
   - from: files/app_input_tests.rs
     to: app/reborn/src/app_input_tests.rs
+  # The running app (task R9).
+  - from: files/app_manager.rs
+    to: app/reborn/src/app_manager.rs
+  - from: files/app_manager_tests.rs
+    to: app/reborn/src/app_manager_tests.rs
 
 text_replacements:
   # The guard keeps device paths and starting programs inside reborn-platform.
@@ -474,5 +479,17 @@ text_replacements:
     replace: |
       #[cfg_attr(not(test), allow(dead_code))]
       mod app_input;
+      mod artwork;
+    expected_count: 1
+
+  # The running app (task R9). Not used until R10, which removes the allow.
+  - file: app/reborn/src/main.rs
+    match: |
+      mod app_input;
+      mod artwork;
+    replace: |
+      mod app_input;
+      #[cfg_attr(not(test), allow(dead_code))]
+      mod app_manager;
       mod artwork;
     expected_count: 1
