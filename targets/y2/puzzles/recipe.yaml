@@ -7,9 +7,17 @@ licenses: [LICENCE]
 needs: [sdl2, sdl2_ttf, dejavu_fonts]
 steps:
   - |
-    $CC $CPPFLAGS $CFLAGS -O2 -std=gnu99 -D_FILE_OFFSET_BITS=64 -D_REENTRANT \
-      -I"$PREFIX/include/SDL2" mogrix/sdlfe.c $LDFLAGS -lSDL2_ttf -lSDL2 -lm \
-      -o puzzles
+    # One program from the front end, what all puzzles share and seven of
+    # them. The names in files/generated-games.h must match the games here.
+    core="combi divvy draw-poly drawing dsf findloop grid latin laydomino \
+      loopgen malloc matching midend misc penrose penrose-legacy ps random \
+      sort printing tdq tree234 version hat spectre"
+    games="net mines pattern flood lightup untangle samegame"
+    sources=
+    for one in $core $games; do sources="$sources $one.c"; done
+    $CC $CPPFLAGS $CFLAGS -O2 -std=gnu99 -D_FILE_OFFSET_BITS=64 -DCOMBINED \
+      -D_REENTRANT -I. -Imogrix -I"$PREFIX/include/SDL2" mogrix/sdlfe.c $sources \
+      $LDFLAGS -lSDL2_ttf -lSDL2 -lm -o puzzles
   - |
     mkdir -p "$PREFIX/bin" "$PREFIX/share/puzzles"
     cp puzzles "$PREFIX/bin/"

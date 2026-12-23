@@ -1,0 +1,7 @@
+GAME(net)
+GAME(mines)
+GAME(pattern)
+GAME(flood)
+GAME(lightup)
+GAME(untangle)
+GAME(samegame)
