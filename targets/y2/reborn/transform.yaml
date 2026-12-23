@@ -741,7 +741,7 @@ text_replacements:
     replace: |
       mod app_manager;
       // Task N5 uses it.
-      #[cfg_attr(not(test), allow(dead_code))]
+      #[allow(dead_code)]
       mod app_sound;
       mod artwork;
     expected_count: 1
