@@ -268,3 +268,224 @@ text_replacements:
       		if (!SDL_HasEvents(SDL_FIRSTEVENT, SDL_LASTEVENT))
       			SDL_Delay(16);
     expected_count: 1
+
+  # The player has no keyboard to answer y or n with: Select is yes and Back
+  # is no, as Return and Escape are already.
+  - file: src/view.cpp
+    match: '_("Restart level? y/n")'
+    replace: '_("Restart level? Select: restart. Back: keep playing.")'
+    expected_count: 1
+
+  - file: src/view.cpp
+    match: '_("Quit Game? y/n")'
+    replace: '_("Quit Game? Select: quit. Back: keep playing.")'
+    expected_count: 1
+
+  - file: src/view.cpp
+    match: '_("Buy Continue? y/n")'
+    replace: '_("Buy Continue? Select: continue. Back: end game.")'
+    expected_count: 1
+
+  # The player can close the game or hide it at any moment.
+  # mogrix/mogrix_quit.h notes both, and everything that waits asks it, so that
+  # a close is never lost and ends every wait: it is never a yes.
+  - file: src/view.cpp
+    match: |
+      #include "view.h"
+    replace: |
+      #include "view.h"
+      #include "../libgame/mogrix/mogrix_quit.h"
+    expected_count: 1
+
+  - file: src/sdl.cpp
+    match: |
+      #include "sdl.h"
+    replace: |
+      #include "sdl.h"
+      #include "../libgame/mogrix/mogrix_quit.h"
+    expected_count: 1
+
+  # Before the window is made, which already reads events.
+  - file: src/view.cpp
+    match: |
+      	if (TTF_Init() < 0)
+    replace: |
+      	mogrix_watch_events();
+      	if (TTF_Init() < 0)
+    expected_count: 1
+
+  # The game: a close keeps it, to be resumed, unless it is over, which the
+  # rest of the loop sees to. A hidden game is asked whether to quit, as Back
+  # does, which pauses it.
+  - file: src/view.cpp
+    match: |
+      		/* handle events */
+      		if (SDL_PollEvent(&ev)) {
+      			if (ev.type == SDL_QUIT) {
+      				quitReceived = true;
+      				leave = true;
+      				resumeLater = true;
+      			}
+    replace: |
+      		if (mogrix_quit_asked()) {
+      			quitReceived = true;
+      			resumeLater = true;
+      			break;
+      		}
+      		bool askToQuit = mogrix_take_hidden();
+
+      		/* handle events */
+      		if (SDL_PollEvent(&ev)) {
+    expected_count: 1
+
+  - file: src/view.cpp
+    match: |
+      				case SDL_SCANCODE_ESCAPE:
+      					text.clear();
+      					text.push_back(_("Quit Game? Select: quit. Back: keep playing."));
+      					text.push_back(_("(No hiscore entry yet, game can be resumed later.)"));
+      					if (showInfo(text,WT_YESNO)) {
+      						leave = true;
+      						resumeLater = true;
+      					}
+      					ticks.reset();
+      					break;
+      				default:
+      					break;
+      				}
+      			}
+      		}
+    replace: |
+      				case SDL_SCANCODE_ESCAPE:
+      					askToQuit = true;
+      					break;
+      				default:
+      					break;
+      				}
+      			}
+      		}
+
+      		if (askToQuit) {
+      			text.clear();
+      			text.push_back(_("Quit Game? Select: quit. Back: keep playing."));
+      			text.push_back(_("(No hiscore entry yet, game can be resumed later.)"));
+      			if (showInfo(text,WT_YESNO)) {
+      				leave = true;
+      				resumeLater = true;
+      			}
+      			ticks.reset();
+      		}
+    expected_count: 1
+
+  # No fades once the game is to quit: what it saves, it saves after them.
+  - file: src/view.cpp
+    match: "for (uint8_t alpha = 255; alpha > 0; alpha -= 5) {"
+    replace: "for (uint8_t alpha = 255; alpha > 0 && !mogrix_quit_asked(); alpha -= 5) {"
+    expected_count: 1
+
+  # -1, which means quit, is not a yes.
+  - file: src/view.cpp
+    match: |
+      	if (type == WT_YESNO)
+      		ret = waitForConfirmation();
+      	else
+      		ret = waitForKey(type);
+      	grabInput(1);
+    replace: |
+      	if (type == WT_YESNO)
+      		ret = waitForConfirmation() == 1;
+      	else
+      		ret = waitForKey(type);
+      	grabInput(1);
+    expected_count: 1
+
+  # The menus.
+  - file: src/view.cpp
+    match: |
+      	while (!quitReceived) {
+      		/* handle events */
+      		newEvent = false;
+    replace: |
+      	while (!quitReceived && !mogrix_quit_asked()) {
+      		/* handle events */
+      		newEvent = false;
+    expected_count: 1
+
+  # Messages and high scores, the wait for buttons to be let go after a fade,
+  # and the choice of a brick.
+  - file: src/view.cpp
+    match: |
+      	SDL_FlushEvents(SDL_FIRSTEVENT,SDL_LASTEVENT);
+      	while (!leave) {
+    replace: |
+      	SDL_FlushEvents(SDL_FIRSTEVENT,SDL_LASTEVENT);
+      	while (!leave && !mogrix_quit_asked()) {
+    expected_count: 1
+
+  - file: src/view.cpp
+    match: |
+      	SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+      	while (!leave) {
+    replace: |
+      	SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+      	while (!leave && !mogrix_quit_asked()) {
+    expected_count: 1
+
+  - file: src/view.cpp
+    match: |
+      	waitForInputRelease();
+      	while (!leave) {
+    replace: |
+      	waitForInputRelease();
+      	while (!leave && !mogrix_quit_asked()) {
+    expected_count: 1
+
+  # A yes-or-no prompt, and its wait for Escape to be let go.
+  - file: src/sdl.cpp
+    match: |
+      	SDL_StartTextInput();
+      	while (!done) {
+      		if (SDL_PollEvent(&event)) {
+      			switch (event.type) {
+      			case SDL_QUIT:
+      				done = true;
+      				ret = -1;
+      				break;
+      			case SDL_KEYDOWN:
+      				switch (event.key.keysym.scancode) {
+      				case SDL_SCANCODE_ESCAPE: /* ESC = cancel */
+    replace: |
+      	SDL_StartTextInput();
+      	while (!done && !mogrix_quit_asked()) {
+      		if (SDL_PollEvent(&event)) {
+      			switch (event.type) {
+      			case SDL_KEYDOWN:
+      				switch (event.key.keysym.scancode) {
+      				case SDL_SCANCODE_ESCAPE: /* ESC = cancel */
+    expected_count: 1
+
+  - file: src/sdl.cpp
+    match: |
+      		while (!done) {
+      			if (SDL_WaitEvent(&event) && event.type == SDL_KEYUP
+    replace: |
+      		while (!done && !mogrix_quit_asked()) {
+      			if (SDL_WaitEventTimeout(&event, 20) && event.type == SDL_KEYUP
+    expected_count: 1
+
+  - file: src/sdl.cpp
+    match: |
+      			done = true;
+      		}
+      	}
+
+      	return ret;
+      }
+    replace: |
+      			done = true;
+      		}
+      	}
+
+      	return mogrix_quit_asked() ? -1 : ret;
+      }
+    expected_count: 1
