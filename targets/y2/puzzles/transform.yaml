@@ -1,7 +1,41 @@
 # Our SDL2 front end, files/sdlfe.c, goes into the puzzles' source as it is.
-# No upstream file is changed.
+# The few changes to upstream files are below, each with its reason.
 project: puzzles
 
 add_files:
   - from: files
     to: mogrix
+
+text_replacements:
+  # The front end draws an animation every 20 ms and a clock once a second,
+  # and the midend's timer does not say which of the two it is on for.
+  - file: midend.c
+    match: |
+      bool midend_wants_statusbar(midend *me)
+    replace: |
+      bool midend_is_animating(midend *me)
+      {
+          return me->anim_time > 0 || me->flash_time > 0;
+      }
+
+      bool midend_wants_statusbar(midend *me)
+    expected_count: 1
+  - file: puzzles.h
+    match: |
+      bool midend_wants_statusbar(midend *me);
+    replace: |
+      bool midend_wants_statusbar(midend *me);
+      bool midend_is_animating(midend *me);
+    expected_count: 1
+  # Mines takes no cursor key on a board that is lost or won, so the wheel did
+  # nothing there and the saved cursor could not be put back after a restart.
+  # Moving the cursor changes nothing on the board.
+  - file: mines.c
+    match: |2
+          if (from->dead || from->won)
+      	return NULL;		       /* no further moves permitted */
+    replace: |2
+          if ((from->dead || from->won) &&
+              !(IS_CURSOR_MOVE(button) && ds->grid->has_cursor))
+      	return NULL;		       /* no further moves permitted */
+    expected_count: 1
