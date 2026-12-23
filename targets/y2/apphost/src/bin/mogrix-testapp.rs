@@ -126,6 +126,7 @@ fn log_line(message: ToApp) -> String {
         ToApp::Wheel { clicks } => format!("WHEEL {clicks}"),
         ToApp::Close => "CLOSE".to_owned(),
         ToApp::Visible { visible } => format!("VISIBLE {}", u8::from(visible)),
+        ToApp::Quiet => "QUIET".to_owned(),
     }
 }
 
@@ -316,6 +317,7 @@ fn serve(
                 }
                 return Ok(());
             }
+            ToApp::Quiet => {}
         }
         screen.draw(socket)?;
     }

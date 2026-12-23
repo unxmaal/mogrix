@@ -3,7 +3,7 @@
 use crate::proto::{FromApp, ProtoError, ToApp};
 use crate::spawn::{spawn, App, SpawnSpec};
 use crate::sys;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, PipeReader};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
@@ -66,6 +66,9 @@ pub enum Reason {
 pub enum Key {
     Select,
     Back,
+    PlayPause,
+    Next,
+    Previous,
 }
 
 /// How an app broke the protocol.
@@ -196,6 +199,7 @@ impl Session {
         let key = match key {
             Key::Select => 1,
             Key::Back => 2,
+            Key::PlayPause | Key::Next | Key::Previous => todo!(),
         };
         self.input(ToApp::Key { key, down }, now);
     }
@@ -203,6 +207,21 @@ impl Session {
     /// Turns of the wheel, clockwise positive. Otherwise as `send_key`.
     pub fn send_wheel(&mut self, clicks: i32, now: Instant) {
         self.input(ToApp::Wheel { clicks }, now);
+    }
+
+    /// Tells an app with sound to stop it.
+    pub fn quiet(&mut self) {
+        todo!()
+    }
+
+    /// Puts the idle close of an app with sound off.
+    pub fn keep_alive(&mut self, _now: Instant) {
+        todo!()
+    }
+
+    /// The read end of the app's sound pipe.
+    pub fn take_sound(&mut self) -> Option<PipeReader> {
+        todo!()
     }
 
     /// Whether the app can be seen, which it can at first. A change made before

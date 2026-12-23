@@ -107,3 +107,11 @@ fn host_refuses_host_messages() {
     let hello = FromApp::Hello { version: 1 }.encode();
     assert!(ToApp::decode(&hello).is_err());
 }
+
+#[test]
+fn quiet_is_107() {
+    let bytes = [0x6b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    assert_eq!(ToApp::Quiet.encode(), bytes);
+    assert_eq!(ToApp::decode(&bytes), Ok(ToApp::Quiet));
+    assert_eq!(FromApp::decode(&bytes), Err(ProtoError::UnknownType(107)));
+}

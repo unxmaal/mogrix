@@ -35,6 +35,8 @@ pub enum ToApp {
     Close,
     /// Type 106. `b` = 1 or 0.
     Visible { visible: bool },
+    /// Type 107. Stop your sound.
+    Quiet,
 }
 
 fn pack(t: u16, a: u16, b: i32) -> [u8; 8] {
@@ -91,6 +93,7 @@ impl ToApp {
             ToApp::Wheel { clicks } => pack(104, 0, clicks),
             ToApp::Close => pack(105, 0, 0),
             ToApp::Visible { visible } => pack(106, 0, i32::from(visible)),
+            ToApp::Quiet => todo!(),
         }
     }
 
@@ -106,6 +109,7 @@ impl ToApp {
             104 => Ok(ToApp::Wheel { clicks: b }),
             105 => Ok(ToApp::Close),
             106 => Ok(ToApp::Visible { visible: flag(b)? }),
+            107 => todo!(),
             other => Err(ProtoError::UnknownType(other)),
         }
     }
