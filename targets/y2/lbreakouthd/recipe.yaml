@@ -8,6 +8,9 @@ steps:
   - |
     # Setting CFLAGS turns off configure's own -O2.
     export CFLAGS="$CFLAGS -O2" CXXFLAGS="$CXXFLAGS -O2"
+    # The 32-bit readdir fails on folder positions that need 64 bits, and the
+    # game then crashes on an empty list of themes.
+    export CPPFLAGS="${CPPFLAGS:-} -D_FILE_OFFSET_BITS=64"
     if [ "$TARGET" = arm ]; then set -- --host="$HOST"; fi
     # The data is found through MOGRIX_APP_DIR, and high scores go to HOME:
     # these folders must not exist where the game runs.
