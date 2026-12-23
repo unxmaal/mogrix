@@ -1,0 +1,829 @@
+//! Installing from `.run` files made by `testkit`, through the functions that
+//! Reborn's main loop calls. Build `mogrix-testapp` first:
+//! `cargo build -p mogrix-apphost --bins`.
+//!
+//! A gate holds the installer's thread at one step, so that no test depends on
+//! how fast it is. The waits are real and have a deadline.
+use super::tests::{starting, testapp, Folder, Player};
+use super::{AppManager, Change};
+use crate::app_installer::{Failure, Installer, Moment, Places, Watch};
+use mogrix_apphost::bundle::BundleError;
+use mogrix_apphost::fsys::Lock;
+use mogrix_apphost::install::{InstallError, Step};
+use mogrix_apphost::testkit::{Builder, TestKey};
+use mogrix_apphost::unpack::UnpackError;
+use reborn_core::{AppsRequest, Screen};
+use reborn_observability::Observer;
+use reborn_ui::WaitingRow;
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    fs,
+    io::{self, ErrorKind},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+const LIMIT: Duration = Duration::from_secs(10);
+const MS: Duration = Duration::from_millis(1);
+/// Far less than `LIMIT`, which a call that waited for the gate would take.
+const AT_ONCE: Duration = Duration::from_millis(500);
+
+const NOT_SIGNED: &str = "This app isn't signed for this player";
+const DAMAGED: &str = "The file is damaged. Copy it again.";
+const NO_SPACE: &str = "Not enough space";
+const RUNNING: &str = "Close the app first";
+const OTHER: &str = "Couldn't install the app";
+
+thread_local! {
+    /// The start lock, while an installer's thread has it: `openssl` is started
+    /// and programs are written.
+    static HELD: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+}
+
+/// Where the installer's thread is held up.
+#[derive(Default)]
+struct Gate(Mutex<Way>, Condvar);
+
+#[derive(Default)]
+struct Way {
+    closed_at: Option<Moment>,
+    /// The thread stands at the gate.
+    there: bool,
+    /// The thread dies here, once.
+    dies_at: Option<Moment>,
+    /// How many jobs have ended.
+    ended: usize,
+}
+
+impl Gate {
+    /// Also after a test has failed, for the clearing up.
+    fn way(&self) -> MutexGuard<'_, Way> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn close(&self, at: Moment) {
+        self.way().closed_at = Some(at);
+    }
+
+    fn open(&self) {
+        self.way().closed_at = None;
+        self.1.notify_all();
+    }
+
+    fn wait(&self, what: &str, done: impl Fn(&Way) -> bool) {
+        let way = self.way();
+        let (_way, late) = self
+            .1
+            .wait_timeout_while(way, LIMIT, |way| !done(way))
+            .unwrap();
+        assert!(!late.timed_out(), "timed out waiting for {what}");
+    }
+
+    fn wait_there(&self) {
+        self.wait("the installer at the gate", |way| way.there);
+    }
+
+    fn ended(&self) -> usize {
+        self.way().ended
+    }
+
+    fn pass(&self, moment: Moment) {
+        let mut way = self.way();
+        if moment == Moment::End {
+            way.ended += 1;
+        }
+        if way.dies_at == Some(moment) {
+            way.dies_at = None;
+            drop(way);
+            panic!("this test wants the installer's thread to die");
+        }
+        if way.closed_at == Some(moment) {
+            way.there = true;
+            self.1.notify_all();
+            // Not for ever, should the test have failed.
+            let wait = self
+                .1
+                .wait_timeout_while(way, 2 * LIMIT, |way| way.closed_at == Some(moment));
+            way = wait.unwrap().0;
+            way.there = false;
+        }
+        drop(way);
+        self.1.notify_all();
+    }
+
+    fn watch(self: Arc<Gate>) -> Watch {
+        Arc::new(move |moment| {
+            match moment {
+                Moment::Passed(Step::Unpacked) | Moment::End => HELD.set(None),
+                _ => {}
+            }
+            self.pass(moment);
+            if moment == Moment::Start {
+                HELD.set(Some(starting()));
+            }
+        })
+    }
+}
+
+/// The player, a storage with an `Apps` folder, and the main loop as far as
+/// apps are concerned.
+struct Shop {
+    player: Player,
+    gate: Arc<Gate>,
+    key: TestKey,
+    storage: Folder,
+    log: Observer,
+    logs: Folder,
+}
+
+impl Shop {
+    fn new() -> Shop {
+        let logs = Folder::new();
+        let key = {
+            let _starting = starting();
+            TestKey::new().unwrap()
+        };
+        let mut shop = Shop {
+            player: Player::new(),
+            gate: Arc::default(),
+            key,
+            storage: Folder::new(),
+            log: Observer::new(&logs.0).unwrap(),
+            logs,
+        };
+        fs::create_dir(shop.storage.0.join("Apps")).unwrap();
+        shop.set_places(|_| {});
+        shop.look();
+        shop
+    }
+
+    /// The same with Clock 1 installed, which has saved something.
+    fn with_clock() -> Shop {
+        let mut shop = Shop::new();
+        let file = shop.clock("1");
+        assert_eq!(shop.install(&file), "Clock installed");
+        fs::write(shop.root().join("state/clock/score"), "9000").unwrap();
+        shop.look();
+        shop.player.ui.notice.clear();
+        shop
+    }
+
+    /// An installer that starts afresh, with this changed.
+    fn set_places(&mut self, change: impl FnOnce(&mut Places)) {
+        let key = self.key.public().to_owned();
+        let mut places = Places::new(self.root(), key, vec![self.storage.0.clone()]);
+        places.watch = Some(self.gate.clone().watch());
+        change(&mut places);
+        self.player.apps.installer = Installer::new(places);
+    }
+
+    fn root(&self) -> PathBuf {
+        self.player.folder.0.clone()
+    }
+
+    /// A good app that runs the test app.
+    fn app(id: &str, name: &str, version: &str) -> Builder {
+        let program = format!("#!/bin/sh\nexec '{}' good\n", testapp().display());
+        Builder::new()
+            .id(id)
+            .name(name)
+            .version(version)
+            .exec("bin/run")
+            .file("bin/run", program.as_bytes())
+            .file("share/version", version.as_bytes())
+    }
+
+    /// Writes this app's `.run` file to storage.
+    fn put(&self, file: &str, app: &Builder) -> PathBuf {
+        let path = self.storage.0.join("Apps").join(file);
+        let _starting = starting();
+        app.write(&self.key, &path).unwrap();
+        path
+    }
+
+    fn clock(&self, version: &str) -> PathBuf {
+        let file = format!("clock-{version}.run");
+        self.put(&file, &Shop::app("clock", "Clock", version))
+    }
+
+    fn request(&mut self, request: AppsRequest) {
+        let start = Instant::now();
+        let p = &mut self.player;
+        p.apps
+            .request(&mut p.ui, &mut p.model, request, start, &self.log);
+        assert!(start.elapsed() < AT_ONCE, "a request held up the main loop");
+    }
+
+    fn ask(&mut self, file: &Path) {
+        self.request(AppsRequest::Install(file.to_owned()));
+    }
+
+    /// One pass of the main loop. Returns whether to draw again.
+    fn pass(&mut self) -> bool {
+        let start = Instant::now();
+        let p = &mut self.player;
+        let redraw = p.apps.pass(&mut p.ui, &mut p.model, start, None, &self.log);
+        assert!(start.elapsed() < AT_ONCE, "a pass was held up");
+        redraw
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&Shop) -> bool) {
+        let end = Instant::now() + LIMIT;
+        self.pass();
+        while !done(self) {
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            sleep(2 * MS);
+            self.pass();
+        }
+    }
+
+    /// Installs this file and returns what is said about it.
+    fn install(&mut self, file: &Path) -> String {
+        self.player.ui.notice.clear();
+        self.ask(file);
+        self.until("the result", |shop| {
+            shop.player.ui.apps.installing.is_none() && !shop.player.ui.notice.is_empty()
+        });
+        self.player.ui.notice.clone()
+    }
+
+    /// Reads storage again, and waits until the installer has nothing to do.
+    fn look(&mut self) {
+        self.request(AppsRequest::Refresh);
+        self.until("the look", |shop| shop.player.apps.installer.idle());
+    }
+
+    /// The installed version of this app, by its own files.
+    fn version(&self, id: &str) -> String {
+        let file = self.root().join(id).join("current/share/version");
+        fs::read_to_string(file).unwrap_or_default()
+    }
+
+    fn listed(&self) -> Vec<String> {
+        let list = &self.player.ui.apps.list;
+        list.iter()
+            .map(|app| format!("{} {}", app.name, app.version))
+            .collect()
+    }
+
+    /// All that no failed install may change: Clock, what it saved and the
+    /// files in storage.
+    fn belongings(&self) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
+        let mut found = BTreeMap::new();
+        let root = self.root();
+        for folder in ["clock", "state"] {
+            read_tree(&root.join(folder), &mut found);
+        }
+        read_tree(&self.storage.0, &mut found);
+        found
+    }
+
+    fn logged(&self, event: &str) -> Vec<String> {
+        let events = self.log.events(100, None, None, None);
+        let lines = events.into_iter().filter(|e| e.event == event);
+        lines
+            .map(|e| format!("{} {}", e.message, e.fields))
+            .collect()
+    }
+}
+
+impl Drop for Shop {
+    fn drop(&mut self) {
+        self.gate.open();
+        let end = Instant::now() + LIMIT;
+        // A look cut off by the end of the tests would leave its files.
+        let installer = &mut self.player.apps.installer;
+        while !installer.idle() && Instant::now() < end {
+            installer.news();
+            sleep(MS);
+        }
+        // The log's own thread would make its folder again.
+        let file = self.logs.0.join("reborn-current.jsonl");
+        let lines = self.log.events(1000, None, None, None).len();
+        while fs::read_to_string(&file)
+            .unwrap_or_default()
+            .lines()
+            .count()
+            < lines
+            && Instant::now() < end
+        {
+            sleep(MS);
+        }
+    }
+}
+
+/// Every file, folder and link below, with its mode and its bytes.
+fn read_tree(path: &Path, found: &mut BTreeMap<PathBuf, (u32, Vec<u8>)>) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    let bytes = if meta.is_dir() {
+        for entry in fs::read_dir(path).unwrap() {
+            read_tree(&entry.unwrap().path(), found);
+        }
+        Vec::new()
+    } else if meta.is_symlink() {
+        let to = fs::read_link(path).unwrap();
+        to.into_os_string().into_encoded_bytes()
+    } else {
+        fs::read(path).unwrap()
+    };
+    found.insert(path.to_owned(), (meta.permissions().mode(), bytes));
+}
+
+fn passed(step: Step) -> Moment {
+    Moment::Passed(step)
+}
+
+#[test]
+fn install_does_not_block_the_loop() {
+    let mut shop = Shop::with_clock();
+    let file = shop.clock("2");
+    // Before the file is even opened, and halfway. `request` and `pass` check
+    // that they return at once.
+    for at in [Moment::Start, passed(Step::Unpacked)] {
+        shop.gate.close(at);
+        shop.ask(&file);
+        shop.gate.wait_there();
+        assert!(shop.pass(), "it shows that it is under way");
+        assert_eq!(shop.player.ui.apps.installing.as_ref(), Some(&file));
+        for _ in 0..20 {
+            assert!(!shop.pass(), "nothing new to draw");
+        }
+        assert_eq!(shop.player.ui.notice, "");
+        assert_eq!(shop.version("clock"), "1");
+        shop.gate.open();
+        shop.until("the result", |s| s.player.ui.apps.installing.is_none());
+        assert_eq!(shop.player.ui.notice, "Clock installed");
+        assert_eq!(shop.version("clock"), "2");
+        let first = shop.storage.0.join("Apps/clock-1.run");
+        shop.install(&first);
+        shop.player.ui.notice.clear();
+        shop.look();
+    }
+}
+
+#[test]
+fn no_install_wakes_the_loop() {
+    let mut shop = Shop::with_clock();
+    let file = shop.clock("2");
+    let assert_quiet = |shop: &Shop| {
+        for ms in [0, 5, 50, 250, 1000] {
+            let (wait, fd) = shop.player.apps.wait(ms * MS, Instant::now());
+            assert_eq!((wait, fd.is_none()), (ms * MS, true));
+        }
+    };
+    assert_quiet(&shop);
+    shop.gate.close(passed(Step::Unpacked));
+    shop.ask(&file);
+    shop.gate.wait_there();
+    shop.pass();
+    assert_quiet(&shop);
+    shop.gate.open();
+    shop.until("the result", |s| s.player.ui.apps.installing.is_none());
+    shop.look();
+    assert_quiet(&shop);
+    // With nothing asked for, nothing is done.
+    let ended = shop.gate.ended();
+    for _ in 0..20 {
+        assert!(!shop.pass());
+        sleep(MS);
+    }
+    assert_eq!(shop.gate.ended(), ended);
+}
+
+#[test]
+fn result_message_for_each_error() {
+    let mut shop = Shop::with_clock();
+    let good = shop.clock("2");
+    let bytes = fs::read(&good).unwrap();
+    let changed = |at: usize| {
+        let mut bytes = bytes.clone();
+        bytes[at] ^= 1;
+        bytes
+    };
+    let write = |name: &str, bytes: &[u8]| {
+        let path = shop.storage.0.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    let clock = || Shop::app("clock", "Clock", "2");
+    let cases = [
+        // Cut in the header, in the payload, and one byte of each changed.
+        (write("header.run", &bytes[..9000]), DAMAGED),
+        (write("short.run", &bytes[..bytes.len() - 1]), DAMAGED),
+        (write("payload.run", &changed(bytes.len() - 20)), DAMAGED),
+        (write("manifest.run", &changed(8300)), NOT_SIGNED),
+        (write("signature.run", &changed(8200)), NOT_SIGNED),
+        // Signed, but of no use here.
+        (shop.put("arch.run", &clock().arch("mips")), OTHER),
+        (shop.put("own.run", &clock().file("app.json", b"{}")), OTHER),
+        (shop.put("exec.run", &clock().exec("bin/none")), OTHER),
+        (shop.storage.0.join("gone.run"), OTHER),
+        (shop.storage.0.join("Apps"), OTHER),
+    ];
+    let before = shop.belongings();
+    for (file, message) in &cases {
+        assert_eq!(shop.install(file), *message, "{file:?}");
+        assert_eq!(shop.belongings(), before, "{file:?}");
+    }
+    // Each is logged with the reason that the screen leaves out.
+    let logged = shop.logged("app_not_installed");
+    assert_eq!(logged.len(), cases.len());
+    assert!(
+        logged[2].contains("its contents were changed"),
+        "{logged:?}"
+    );
+
+    // Another key, no key, and a file that is none.
+    let other = {
+        let _starting = starting();
+        TestKey::new().unwrap()
+    };
+    let keys = [
+        other.public().to_owned(),
+        shop.storage.0.join("no.pub"),
+        good.clone(),
+    ];
+    for key in keys {
+        shop.set_places(|places| places.key = key);
+        assert_eq!(shop.install(&good), NOT_SIGNED);
+    }
+    shop.set_places(|places| places.free_space = |_| Ok(96 << 20));
+    assert_eq!(shop.install(&good), NO_SPACE);
+    assert_eq!(shop.belongings(), before);
+
+    // What a test cannot bring about.
+    let error = |kind: ErrorKind| io::Error::from(kind);
+    let full = ErrorKind::StorageFull;
+    let short = ErrorKind::UnexpectedEof;
+    let install = |e: InstallError| Failure::Install(e);
+    for (failure, message) in [
+        (install(InstallError::Io(error(full))), NO_SPACE),
+        (install(InstallError::State(error(full))), NO_SPACE),
+        (
+            install(InstallError::Unpack(UnpackError::Io(error(full)))),
+            NO_SPACE,
+        ),
+        (
+            install(InstallError::Unpack(UnpackError::WrongHash)),
+            DAMAGED,
+        ),
+        (
+            install(InstallError::Unpack(UnpackError::Truncated)),
+            DAMAGED,
+        ),
+        (
+            install(InstallError::Unpack(UnpackError::Archive(error(short)))),
+            DAMAGED,
+        ),
+        (Failure::Bundle(BundleError::Openssl(error(short))), DAMAGED),
+        (
+            Failure::Bundle(BundleError::Openssl(error(ErrorKind::NotFound))),
+            OTHER,
+        ),
+        (install(InstallError::Io(error(short))), OTHER),
+        (install(InstallError::Busy), OTHER),
+        (Failure::AppRunning, RUNNING),
+        (Failure::Underway, OTHER),
+        (Failure::Worker("no memory".into()), OTHER),
+    ] {
+        assert_eq!(failure.message(), message, "{failure:?}");
+    }
+    // Nothing of all this is in the way of a good one.
+    shop.set_places(|_| {});
+    assert_eq!(shop.install(&good), "Clock installed");
+}
+
+#[test]
+fn only_one_at_a_time() {
+    let mut shop = Shop::new();
+    let clock = shop.clock("1");
+    let other = shop.put("other.run", &Shop::app("other", "Other", "1"));
+    shop.gate.close(Moment::Start);
+    shop.ask(&clock);
+    shop.gate.wait_there();
+    shop.ask(&other);
+    assert_eq!(shop.player.ui.notice, OTHER);
+    shop.pass();
+    assert_eq!(shop.player.ui.apps.installing.as_ref(), Some(&clock));
+    shop.gate.open();
+    shop.until("the first", |s| s.player.ui.apps.installing.is_none());
+    assert_eq!(shop.player.ui.notice, "Clock installed");
+    shop.look();
+    assert_eq!(shop.listed(), ["Clock 1"], "the second was not kept");
+    assert_eq!(shop.install(&other), "Other installed");
+
+    // `mogrix-app` may be at work too.
+    let lock = Lock::take(&shop.root().join(".lock")).unwrap().unwrap();
+    let newer = shop.clock("2");
+    assert_eq!(shop.install(&newer), OTHER);
+    drop(lock);
+    assert_eq!(shop.install(&newer), "Clock installed");
+}
+
+#[test]
+fn cannot_update_a_running_app() {
+    let mut shop = Shop::with_clock();
+    let newer = shop.clock("2");
+    let other = shop.put("other.run", &Shop::app("other", "Other", "1"));
+    let before = shop.belongings();
+    assert_eq!(shop.player.launch("clock"), Change::Started("Clock".into()));
+    shop.player.first_frame();
+    assert_eq!(shop.install(&newer), RUNNING);
+    assert_eq!(shop.version("clock"), "1");
+    for (path, was) in &before {
+        if !path.starts_with(shop.root().join("state")) {
+            assert_eq!(shop.belongings().get(path), Some(was), "{path:?}");
+        }
+    }
+    // Another app is not in its way, and the running one goes on.
+    assert_eq!(shop.install(&other), "Other installed");
+    assert_eq!(shop.player.model.screen, Screen::AppRunning);
+    assert!(!shop.player.state("messages").contains("CLOSE"));
+
+    shop.request(AppsRequest::Close);
+    shop.until("the end", |s| !s.player.apps.app_open());
+    assert_eq!(shop.install(&newer), "Clock installed");
+    assert_eq!(shop.version("clock"), "2");
+
+    // One that did not start is not running.
+    let state = shop.root().join("state/clock");
+    fs::rename(&state, shop.root().join("state/kept")).unwrap();
+    fs::write(&state, "in the way").unwrap();
+    let refused = Change::Refused("Clock did not start".into());
+    assert_eq!(shop.player.launch("clock"), refused);
+    fs::remove_file(&state).unwrap();
+    assert_eq!(shop.install(&newer), "Clock installed");
+}
+
+#[test]
+fn an_app_does_not_start_while_it_is_updated() {
+    let mut shop = Shop::with_clock();
+    let newer = shop.clock("2");
+    shop.player.install("other", "Other", "good");
+    for at in [Step::Unpacked, Step::Switched] {
+        shop.gate.close(passed(at));
+        shop.ask(&newer);
+        shop.gate.wait_there();
+        let refused = Change::Refused("Clock is being updated".into());
+        assert_eq!(shop.player.launch("clock"), refused);
+        assert_eq!(shop.player.model.screen, Screen::Apps);
+        assert!(!shop.player.apps.app_open());
+        // Another one does, and the update goes on under it.
+        let started = Change::Started("Other".into());
+        assert_eq!(shop.player.launch("other"), started);
+        shop.gate.open();
+        shop.until("the result", |s| s.player.ui.apps.installing.is_none());
+        assert_eq!(shop.player.ui.notice, "Clock installed");
+        assert_eq!(shop.player.model.screen, Screen::AppRunning);
+        shop.request(AppsRequest::Close);
+        shop.until("the end", |s| !s.player.apps.app_open());
+    }
+    let started = Change::Started("Clock".into());
+    assert_eq!(shop.player.launch("clock"), started);
+    shop.player.first_frame();
+    assert_eq!(shop.version("clock"), "2");
+}
+
+#[test]
+fn list_refreshes_after_install() {
+    let mut shop = Shop::new();
+    let first = shop.clock("1");
+    // Asking for an app that is not there does not keep it from coming.
+    let refused = Change::Refused("That app is not installed".into());
+    assert_eq!(shop.player.launch("clock"), refused);
+    assert_eq!(shop.listed(), [""; 0]);
+    assert_eq!(shop.install(&first), "Clock installed");
+    // In the same pass that says so, with no visit to Home or Apps.
+    assert_eq!(shop.listed(), ["Clock 1"]);
+
+    fs::write(shop.root().join("state/clock/score"), "9000").unwrap();
+    let second = shop.clock("2");
+    assert_eq!(shop.install(&second), "Clock installed");
+    assert_eq!(shop.listed(), ["Clock 2"]);
+    assert_eq!(shop.player.state("score"), "9000");
+    assert!(first.is_file() && second.is_file(), "the files stay");
+    // Storage is looked at again too.
+    shop.until("the files", |s| s.player.ui.apps.waiting.len() == 2);
+}
+
+#[test]
+fn waiting_files_reach_the_ui() {
+    let mut shop = Shop::new();
+    assert_eq!(shop.player.ui.apps.waiting, []);
+    let clock = shop.clock("1");
+    let apps = shop.storage.0.join("Apps");
+    let mut bytes = fs::read(&clock).unwrap();
+    let size = bytes.len() as u64;
+    bytes[8200] ^= 1;
+    let bad = apps.join("bad.run");
+    fs::write(&bad, &bytes).unwrap();
+
+    // Not on the main loop's thread, which `pass` checks.
+    shop.gate.close(Moment::Start);
+    shop.request(AppsRequest::Refresh);
+    shop.pass();
+    shop.gate.wait_there();
+    assert!(!shop.pass());
+    assert_eq!(shop.player.ui.apps.waiting, []);
+    let ended = shop.gate.ended();
+    // Another look that is asked for meanwhile comes after it.
+    shop.request(AppsRequest::Refresh);
+    shop.pass();
+    shop.gate.open();
+    shop.gate.wait("the look", |way| way.ended > ended);
+    let row = WaitingRow {
+        path: clock.clone(),
+        trusted: true,
+        id: "clock".into(),
+        name: "Clock".into(),
+        version: "1".into(),
+        size,
+    };
+    // Nothing that an unsigned file says of itself is shown.
+    let unsigned = WaitingRow {
+        path: bad.clone(),
+        name: "bad.run".into(),
+        size,
+        ..WaitingRow::default()
+    };
+    shop.until("the files", |s| !s.player.ui.apps.waiting.is_empty());
+    assert_eq!(shop.player.ui.apps.waiting, [unsigned, row.clone()]);
+    shop.gate
+        .wait("the second look", |way| way.ended > ended + 1);
+    assert!(!shop.pass(), "the same files are not drawn again");
+
+    // A visit to Home or Apps looks too.
+    fs::remove_file(&bad).unwrap();
+    shop.player.ui.apps.refresh_wanted = true;
+    shop.until("the change", |s| s.player.ui.apps.waiting.len() == 1);
+    assert_eq!(shop.player.ui.apps.waiting, [row]);
+}
+
+#[test]
+fn never_runs_the_stub() {
+    let mut shop = Shop::new();
+    let ran = shop.storage.0.join("ran");
+    let stub = format!("#!/bin/sh\n: >'{}'\n", ran.display());
+    let app = Shop::app("clock", "Clock", "1").stub(stub.as_bytes());
+    let good = shop.put("good.run", &app);
+    let bad = shop.storage.0.join("Apps/bad.run");
+    let mut bytes = fs::read(&good).unwrap();
+    bytes[8200] ^= 1;
+    fs::write(&bad, bytes).unwrap();
+    for file in [&good, &bad] {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    shop.look();
+    assert_eq!(shop.player.ui.apps.waiting.len(), 2);
+    assert_eq!(shop.install(&bad), NOT_SIGNED);
+    assert_eq!(shop.install(&good), "Clock installed");
+    assert_eq!(shop.player.launch("clock"), Change::Started("Clock".into()));
+    shop.player.first_frame();
+    assert!(!ran.exists());
+}
+
+#[test]
+fn an_install_that_reborns_end_cuts_off_changes_nothing() {
+    for powering_off in [true, false] {
+        for at in [Moment::Start, passed(Step::Unpacked), passed(Step::Synced)] {
+            let mut shop = Shop::with_clock();
+            let newer = shop.clock("2");
+            let before = shop.belongings();
+            let ended = shop.gate.ended();
+            shop.gate.close(at);
+            shop.ask(&newer);
+            shop.gate.wait_there();
+
+            // It holds nothing up.
+            let start = Instant::now();
+            let closing = shop.player.apps.shut_down(powering_off, start);
+            closing.wait(&shop.log);
+            assert!(start.elapsed() < AT_ONCE, "waited for the install");
+            assert_eq!(shop.logged("app_install_cut_off").len(), 1);
+            // This is what a cut of the power would leave.
+            assert_eq!(shop.belongings(), before, "{at:?}");
+
+            // Its thread gives up, should Reborn take a while to end.
+            shop.gate.open();
+            shop.gate.wait("its end", |way| way.ended > ended);
+            assert_eq!(shop.belongings(), before, "{at:?}");
+
+            // Reborn starts again: nothing is in the way.
+            shop.player.apps = AppManager::new(shop.root(), None);
+            shop.set_places(|_| {});
+            shop.pass();
+            assert_eq!(shop.listed(), ["Clock 1"]);
+            assert_eq!(shop.install(&newer), "Clock installed");
+            assert_eq!(shop.version("clock"), "2");
+            assert_eq!(shop.player.state("score"), "9000");
+            assert!(!shop.root().join(".tmp-clock").exists());
+        }
+    }
+}
+
+#[test]
+fn an_install_that_is_all_but_done_goes_on_when_reborn_ends() {
+    let mut shop = Shop::with_clock();
+    let newer = shop.clock("2");
+    let ended = shop.gate.ended();
+    shop.gate.close(passed(Step::StateReady));
+    shop.ask(&newer);
+    shop.gate.wait_there();
+    let closing = shop.player.apps.shut_down(true, Instant::now());
+    shop.gate.open();
+    shop.gate.wait("its end", |way| way.ended > ended);
+    assert_eq!(shop.version("clock"), "2");
+    closing.wait(&shop.log);
+    assert_eq!(shop.logged("app_installed").len(), 1);
+    assert_eq!(shop.logged("app_install_cut_off"), [""; 0]);
+}
+
+#[test]
+fn an_install_outlives_sleep_and_is_told_in_the_light() {
+    let mut shop = Shop::with_clock();
+    let newer = shop.clock("2");
+    let ended = shop.gate.ended();
+    shop.gate.close(passed(Step::Unpacked));
+    shop.ask(&newer);
+    shop.gate.wait_there();
+    shop.pass();
+
+    // `prepare_sleep` asks this, and must not be held up.
+    let start = Instant::now();
+    shop.player.apps.hide(start);
+    assert!(start.elapsed() < AT_ONCE);
+    // As in a suspend, the thread stands still, and then goes on.
+    shop.player.model.screen_off = true;
+    for _ in 0..5 {
+        assert!(!shop.pass());
+    }
+    assert_eq!(shop.version("clock"), "1");
+    shop.gate.open();
+    shop.gate.wait("its end", |way| way.ended > ended);
+    assert!(!shop.pass(), "nobody would see it");
+    assert_eq!(shop.player.ui.notice, "");
+
+    shop.player.model.screen_off = false;
+    assert!(shop.pass());
+    assert_eq!(shop.player.ui.notice, "Clock installed");
+    assert_eq!(shop.listed(), ["Clock 2"]);
+    assert_eq!(shop.player.ui.apps.installing, None);
+}
+
+#[test]
+fn a_dead_worker_is_reported_and_replaced() {
+    let mut shop = Shop::with_clock();
+    let newer = shop.clock("2");
+    shop.gate.way().dies_at = Some(passed(Step::Unpacked));
+    let before = shop.belongings();
+    assert_eq!(shop.install(&newer), OTHER);
+    assert_eq!(shop.belongings(), before);
+    // It no longer claims the app.
+    assert_eq!(shop.player.launch("clock"), Change::Started("Clock".into()));
+    shop.request(AppsRequest::Close);
+    shop.until("the end", |s| !s.player.apps.app_open());
+    assert_eq!(shop.install(&newer), "Clock installed");
+}
+
+/// Without the comments, and with one space for each gap.
+fn code(source: &str) -> String {
+    let lines = source.lines().map(|l| l.split("//").next().unwrap());
+    let words = lines.flat_map(str::split_whitespace);
+    words.collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn installer_hooks_are_applied() {
+    let main_loop = code(include_str!("main_loop.rs"));
+    let manager = code(include_str!("app_manager.rs"));
+    let cargo = include_str!("../Cargo.toml");
+    let (product, tests) = cargo.split_once("[dev-dependencies]").unwrap();
+    assert!(!product.contains("testkit"), "never on the player");
+    for (source, hook) in [
+        (&code(include_str!("main.rs")), "mod app_installer;"),
+        (
+            &code(include_str!("runtime/effects.rs")),
+            "Effect::Apps(request) => self.apps_request(request),",
+        ),
+        (&main_loop, "rt.apps_pass(); self.render(rt);"),
+        (&main_loop, "let closing = rt.apps.shut_down("),
+        (&tests.to_owned(), "features = [\"testkit\"]"),
+        // The player's own places.
+        (
+            &manager,
+            "app_installer::KEY.into()); let storage = STORAGE",
+        ),
+        (&manager, "Installer::new(Places::new(root, key, storage))"),
+        (&manager, "let install = self.installer.stop();"),
+    ] {
+        assert_eq!(source.matches(hook).count(), 1, "{hook}");
+    }
+    let key = "/usr/share/mogrix/app-key.pub";
+    assert_eq!(crate::app_installer::KEY, key);
+}

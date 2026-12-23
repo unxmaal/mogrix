@@ -3,6 +3,7 @@
 //! The manager never touches playback. It returns `Change`s, which `apply` puts
 //! on the screen.
 use crate::app_input::{AppInput, Routed};
+use crate::app_installer::{self, Installer, Places};
 use crate::Runtime;
 use mogrix_apphost::catalog::{self, Installed};
 use mogrix_apphost::fsys;
@@ -114,6 +115,7 @@ pub(crate) struct AppManager {
     running: Option<Running>,
     /// The buttons that went down in an app.
     input: AppInput,
+    installer: Installer,
     /// The installed apps are to be read again.
     refresh: bool,
     /// Why the last app did not start or did not end well, for the log.
@@ -132,7 +134,9 @@ impl AppManager {
     }
 
     pub(crate) fn new(root: PathBuf, user: Option<User>) -> Self {
+        let key = app_installer::KEY.into();
         AppManager {
+            installer: Installer::new(Places::new(root.clone(), key, Vec::new())),
             root,
             user,
             running: None,
@@ -376,8 +380,11 @@ impl AppManager {
                 }
             }
             AppsRequest::Close => self.close(now),
+            AppsRequest::Install(file) => {
+                let _ = self.installer.install(file);
+            }
             // Not offered yet.
-            AppsRequest::Install(_) | AppsRequest::Remove { .. } => {}
+            AppsRequest::Remove { .. } => {}
         }
     }
 
@@ -656,3 +663,8 @@ mod buttons_tests;
 #[cfg(test)]
 #[path = "app_life_tests.rs"]
 mod life_tests;
+
+// Named so that `cargo test app_installer` finds them. Here, for `tests`' helpers.
+#[cfg(test)]
+#[path = "app_installer_tests.rs"]
+mod app_installer_tests;
