@@ -94,7 +94,11 @@ def wait_for(sim: HostSim, what: str, ready, timeout=LIMIT) -> bytes:
             left = end - time.monotonic()
             if left <= 0:
                 raise TimeoutError(f"not within {timeout} s")
-            frame = sim.wait_frame(left)
+            try:
+                frame = sim.wait_frame(min(left, 0.05))
+            except TimeoutError:
+                # One that came before the wait began is not waited for.
+                frame = sim.latest_frame()
         return frame
     except (TimeoutError, AppEnded) as error:
         raise AssertionError(f"no {what}: {error}") from None
