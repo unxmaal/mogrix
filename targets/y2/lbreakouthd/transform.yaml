@@ -6,6 +6,56 @@ add_files:
   - from: files
     to: libgame/mogrix
 
+# The menu items that need a keyboard or a mouse, or that the player has no use
+# for. Each block is whole items of View::createMenus, with one of the two
+# separators that would otherwise meet.
+remove_blocks:
+  # Choices of menus that are removed.
+  - file: src/view.cpp
+    start: const char *fpsLimitNames[]
+    end: const int channelNums[]
+    expected_count: 1
+
+  # New Game: custom levels, then players and their names.
+  - file: src/view.cpp
+    start: mNewGame->add(new MenuItem(_("Start Custom Levels"),
+    end: AID_STARTCUSTOM));
+    expected_count: 1
+
+  - file: src/view.cpp
+    start: mNewGame->add(new MenuItemRange(_("Players"),
+    end: mNewGame->add(new MenuItemSep());
+    expected_count: 1
+
+  # The Controls, Graphics and Audio menus, and the menu that led to them.
+  - file: src/view.cpp
+    start: mControls->add(new MenuItemKey(_("Left"),"", config.k_left));
+    end: mOptions->add(new MenuItemBack(rootMenu.get()));
+    expected_count: 1
+
+  # Advanced, now Settings: all but Paddle Style, Ball Layer and Bonus Levels.
+  - file: src/view.cpp
+    start: mAdv->add(new MenuItemList(_("Ball Fire Angle"),
+    end: AID_MAXBALLSPEEDCHANGED,config.maxballspeed_int1000,700,1200,50));
+    expected_count: 1
+
+  - file: src/view.cpp
+    start: mAdv->add(new MenuItemList(_("BCC Type"),
+    end: AID_NONE,config.bcc_type,
+    expected_count: 1
+
+  # The level editor.
+  - file: src/view.cpp
+    start: mEditor->add(new MenuItemEdit(_("Create New Set"),
+    end: mEditor->add(new MenuItemBack(rootMenu.get()));
+    expected_count: 1
+
+  # Main menu: Help, which describes keys and the mouse, and Editor.
+  - file: src/view.cpp
+    start: rootMenu->add(new MenuItem(_("Help"), "", AID_HELP));
+    end: rootMenu->add(new MenuItemSub(_("Editor"), mEditor));
+    expected_count: 1
+
 text_replacements:
   # Stop at once without the app folder, before anything is written.
   - file: src/main.cpp
@@ -112,6 +162,97 @@ text_replacements:
   - file: src/config.cpp
     match: theme = "Standard";
     replace: theme = "Classic";
+    expected_count: 1
+
+  # The player has a wheel, Select and Back: the menus keep only what can be
+  # used with those. Return steps a value on, as Right does, and the last value
+  # is followed by the first, so no value needs Left.
+  - file: src/menu.h
+    match: |
+      			if (ev.key.keysym.scancode == SDL_SCANCODE_RIGHT)
+      				mod = 1;
+    replace: |
+      			if (ev.key.keysym.scancode == SDL_SCANCODE_RIGHT ||
+      					ev.key.keysym.scancode == SDL_SCANCODE_RETURN)
+      				mod = 1;
+    expected_count: 1
+
+  # Settings is what upstream calls Advanced, directly under the main menu.
+  # The graphics menu is gone: its pointer stays a real menu.
+  - file: src/view.cpp
+    match: "Menu *mNewGame, *mOptions, *mAudio, *mGraphics, *mControls, *mMouse, *mAdv, *mEditor;"
+    replace: "Menu *mNewGame, *mAdv;"
+    expected_count: 1
+
+  - file: src/view.cpp
+    match: |
+      	mOptions = new Menu(theme);
+      	mAudio = new Menu(theme);
+      	mGraphics = new Menu(theme);
+      	graphicsMenu = mGraphics; /* needed to return after mode/theme change */
+      	mControls = new Menu(theme);
+      	mMouse = new Menu(theme);
+      	mAdv = new Menu(theme);
+      	mEditor = new Menu(theme);
+    replace: |
+      	graphicsMenu = rootMenu.get(); /* needed to return after mode/theme change */
+      	mAdv = new Menu(theme);
+    expected_count: 1
+
+  - file: src/view.cpp
+    match: mAdv->add(new MenuItemBack(mOptions));
+    replace: mAdv->add(new MenuItemBack(rootMenu.get()));
+    expected_count: 1
+
+  - file: src/view.cpp
+    match: rootMenu->add(new MenuItemSub(_("Settings"), mOptions));
+    replace: rootMenu->add(new MenuItemSub(_("Settings"), mAdv));
+    expected_count: 1
+
+  # The player has no H key.
+  - file: src/view.cpp
+    match: |
+      	/* add a hint about pressing h for highscores */
+      	if (layout == VL_CLASSIC) {
+      		theme.fSmall.setAlign(ALIGN_X_CENTER | ALIGN_Y_CENTER);
+      		theme.fSmall.write(v2s(517),v2s(330),
+      				_("Press H during game for highscores."));
+      	}
+
+    replace: ""
+    expected_count: 1
+
+  # Upstream destroys the renderer and quits SDL in ~View, before the textures
+  # that View holds are destroyed. That reads freed memory, and with the smaller
+  # menus it crashed on Quit, before the settings were saved. SDL is quit once
+  # the view is gone, which frees the window and renderer too.
+  - file: src/view.cpp
+    match: |
+      	delete mw;
+      	mixer.close();
+    replace: |
+      	mixer.close();
+    expected_count: 1
+
+  - file: src/view.cpp
+    match: |
+      	_loginfo("Finalizing SDL\n");
+      	TTF_Quit();
+      	SDL_Quit();
+    replace: ""
+    expected_count: 1
+
+  - file: src/main.cpp
+    match: |
+      	View view(config, cgame);
+      	view.runMenu();
+    replace: |
+      	{
+      		View view(config, cgame);
+      		view.runMenu();
+      	}
+      	TTF_Quit();
+      	SDL_Quit();
     expected_count: 1
 
   # The player's display does not hold a program back, so the menu waits
