@@ -146,6 +146,24 @@ def test_signature_verifies_with_openssl(staged, key, tmp_path):
     assert verify(data[8256:16383]) != 0
 
 
+def test_no_key_gives_the_same_bytes(staged, key, tmp_path):
+    data = build(staged, key, tmp_path).path.read_bytes()
+    sha = hashlib.sha256(data[16384:]).hexdigest()
+    expected = (
+        '{"schema":1,"id":"lbreakouthd","name":"LBreakoutHD","version":"1.2.4",'
+        f'"build":"{sha[:8]}","abi":1,"arch":"x86_64","exec":"bin/game",'
+        f'"payload_size":{len(data) - 16384},"payload_sha256":"{sha}"}}'
+    ).encode()
+    assert data[8256:16384] == expected.ljust(8128, b"\n")
+
+
+@pytest.mark.parametrize("value", [False, 1, "true", None])
+def test_sound_must_be_true(staged, key, tmp_path, value):
+    with pytest.raises(BundleError, match="'sound' must be true"):
+        build(staged, key, tmp_path, sound=value)
+    assert not (tmp_path / "game.run").exists()
+
+
 # The payload
 
 

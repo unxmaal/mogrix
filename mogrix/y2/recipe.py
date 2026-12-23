@@ -28,6 +28,7 @@ class App:
     id: str
     name: str
     exec: str  # relative to the prefix, and to MOGRIX_APP_DIR
+    sound: bool = False  # it hands its sound to the player
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,15 @@ def _is_relative(path: str, parts_refused: tuple[str, ...]) -> bool:
     return bool(path) and not any(p in parts_refused for p in path.split("/"))
 
 
+def _sound_twice(text: bytes) -> bool:
+    """Whether 'sound' is under 'app' twice. The loaded data keeps only one."""
+    return any(
+        [k.value for k, _ in app.value].count("sound") > 1
+        for key, app in yaml.compose(text, yaml.SafeLoader).value
+        if key.value == "app" and isinstance(app, yaml.MappingNode)
+    )
+
+
 def load(name: str) -> Recipe:
     """Read one recipe. Raise RecipeError if anything about it is wrong."""
     _check_name(name)
@@ -84,7 +94,8 @@ def load(name: str) -> Recipe:
         raise RecipeError(f"recipe '{name}': {message}")
 
     try:
-        data = yaml.safe_load(path.read_bytes())
+        source = path.read_bytes()
+        data = yaml.safe_load(source)
     except (OSError, UnicodeError, yaml.YAMLError) as error:
         fail(f"cannot read {path}: {' '.join(str(error).split())}")
     if not isinstance(data, dict):
@@ -132,8 +143,15 @@ def load(name: str) -> Recipe:
         fields = data["app"]
         if not isinstance(fields, dict):
             fail("'app' must have the fields id, name and exec")
-        check_fields(fields, _APP_FIELDS, _APP_FIELDS, "app.")
-        app = App(**{f: text(fields[f], f"app.{f}") for f in _APP_FIELDS})
+        check_fields(fields, (*_APP_FIELDS, "sound"), _APP_FIELDS, "app.")
+        if _sound_twice(source):
+            fail("'app.sound' is given twice")
+        if "sound" in fields and fields["sound"] is not True:
+            fail("'app.sound' must be true or left out")
+        app = App(
+            **{f: text(fields[f], f"app.{f}") for f in _APP_FIELDS},
+            sound="sound" in fields,
+        )
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", app.id) or app.id in (
             "state", "y2player",
         ):

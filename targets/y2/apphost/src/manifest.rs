@@ -13,6 +13,8 @@ pub struct Manifest {
     pub exec: String,
     pub payload_size: u64,
     pub payload_sha256: String,
+    /// The app asked for sound.
+    pub sound: bool,
 }
 
 /// Why a manifest was refused.
@@ -26,6 +28,8 @@ pub enum ManifestError {
     NotObject,
     /// A key the schema does not define.
     UnknownField(String),
+    /// A key is there more than once.
+    RepeatedField(&'static str),
     /// A required key is absent.
     MissingField(&'static str),
     /// A key holds a value of the wrong JSON type.
@@ -64,6 +68,7 @@ impl std::fmt::Display for ManifestError {
                 "the app's manifest has an unknown field \"{}\"",
                 key.escape_debug()
             ),
+            RepeatedField(key) => write!(f, "the app's manifest has {key} twice"),
             MissingField(key) => write!(f, "the app's manifest has no {key}"),
             WrongType(key) => write!(f, "the app's manifest has a bad {key}"),
             WrongSchema(n) => write!(f, "the app uses an unknown format (schema {n})"),
@@ -97,6 +102,14 @@ const REQUIRED: [&str; 10] = [
     "payload_sha256",
 ];
 
+/// Only to learn whether `sound` is there twice, as a `Value` keeps the last
+/// of a repeated key.
+#[derive(serde::Deserialize)]
+struct SoundOnce {
+    #[serde(rename = "sound")]
+    _sound: Option<serde::de::IgnoredAny>,
+}
+
 /// The architecture this installer runs on: armv7hf on the player, x86_64 in host tests.
 #[cfg(target_arch = "x86_64")]
 const ARCH: &str = "x86_64";
@@ -114,7 +127,12 @@ impl Manifest {
         let serde_json::Value::Object(obj) = value else {
             return Err(ManifestError::NotObject);
         };
-        if let Some(key) = obj.keys().find(|k| !REQUIRED.contains(&k.as_str())) {
+        // The bytes are an object, so only a second `sound` can fail here.
+        if serde_json::from_slice::<SoundOnce>(bytes).is_err() {
+            return Err(ManifestError::RepeatedField("sound"));
+        }
+        let known = |key: &str| key == "sound" || REQUIRED.contains(&key);
+        if let Some(key) = obj.keys().find(|k| !known(k)) {
             return Err(ManifestError::UnknownField(key.clone()));
         }
         for key in REQUIRED {
@@ -172,6 +190,12 @@ impl Manifest {
 
         let payload_size = u64_of(&obj, "payload_size")?;
 
+        let sound = match obj.get("sound") {
+            None => false,
+            Some(serde_json::Value::Bool(true)) => true,
+            Some(_) => return Err(ManifestError::WrongType("sound")),
+        };
+
         Ok(Manifest {
             schema: 1,
             id: id.to_string(),
@@ -183,6 +207,7 @@ impl Manifest {
             exec: exec.to_string(),
             payload_size,
             payload_sha256: sha.to_string(),
+            sound,
         })
     }
 }
