@@ -36,6 +36,8 @@ LIMIT = 30.0
 
 # One pixel in this many is looked at when pictures are compared.
 _STEP = 7
+# More items than any menu of the game has.
+_MOST_ITEMS = 20
 # Frames between the two that are compared to see that a game is running.
 _APART = 10
 
@@ -139,6 +141,19 @@ def choose(sim: HostSim, position: int) -> None:
         sim.tap(SELECT)
     else:
         select(sim)
+
+
+def count_items(sim: HostSim) -> int:
+    """The number of items the wheel stops at in the menu that is shown.
+
+    Turns clockwise until the picture repeats, which leaves the item that was
+    selected before still selected.
+    """
+    first = wait_menu(sim)
+    for count in range(1, _MOST_ITEMS + 1):
+        if turn(sim, 1) == first:
+            return count
+    raise AssertionError(f"the menu has over {_MOST_ITEMS} items")
 
 
 def wait_playing(sim: HostSim, menu: bytes) -> bytes:
