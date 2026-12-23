@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* The mark is this many pixels square. */
@@ -703,6 +704,318 @@ static void mode_reinit_unhandled(void)
     SDL_Quit();
 }
 
+/* Waiting. The test compares these times with its own clock. */
+static double monotonic(void)
+{
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec / 1e9;
+}
+
+/* A window with a picture, and no event left over from making it. */
+static SDL_Window *settled_window(void)
+{
+    SDL_Window *window = announced_window(480, 360);
+    SDL_Event event;
+
+    draw(window, 255, 0, 0);
+    while (SDL_PollEvent(&event)) {
+    }
+    return window;
+}
+
+static void next_event(SDL_Event *event, int timeout)
+{
+    int got = timeout < 0 ? SDL_WaitEvent(event)
+                          : SDL_WaitEventTimeout(event, timeout);
+
+    if (!got) {
+        fail("the wait gave no event");
+    }
+}
+
+static void report_time(const char *what)
+{
+    printf("got %s %.6f\n", what, monotonic());
+}
+
+/* Wait for events and say when each that the tests send has come, until there
+   have been two SDL_QUIT or the program is killed. */
+static void report_events(int timeout)
+{
+    int quits = 0;
+    SDL_Event event;
+
+    printf("ready\n");
+    while (quits < 2) {
+        next_event(&event, timeout);
+        if (event.type == SDL_KEYDOWN) {
+            report_time(SDL_GetScancodeName(event.key.keysym.scancode));
+        } else if (event.type == SDL_WINDOWEVENT &&
+                   event.window.event == SDL_WINDOWEVENT_HIDDEN) {
+            report_time("hidden");
+        } else if (event.type == SDL_QUIT) {
+            report_time("quit");
+            quits++;
+        }
+    }
+}
+
+static void mode_wait_event(void)
+{
+    start_video();
+    settled_window();
+    report_events(-1);
+    SDL_Quit();
+}
+
+static void mode_wait_long(void)
+{
+    start_video();
+    settled_window();
+    report_events(60000);
+    SDL_Quit();
+}
+
+/* As LBreakoutHD, which looks for joysticks. */
+static void mode_wait_joystick(void)
+{
+    start_video();
+    if (SDL_InitSubSystem(SDL_INIT_JOYSTICK) < 0) {
+        fail("SDL_INIT_JOYSTICK");
+    }
+    printf("joysticks %d\n", SDL_NumJoysticks());
+    settled_window();
+    report_events(-1);
+    SDL_Quit();
+}
+
+static void mode_wait_short(void)
+{
+    SDL_Event event;
+    int n;
+
+    start_video();
+    settled_window();
+    for (n = 0; n < 10; n++) {
+        double start = monotonic();
+        int got = SDL_WaitEventTimeout(&event, 100);
+
+        printf("waited %d %.3f\n", got, (monotonic() - start) * 1000);
+    }
+    SDL_Quit();
+}
+
+/* The other thread or the timer: it pushes an event that says when. */
+static double pushed_at;
+
+static void push_user_event(void)
+{
+    SDL_Event event;
+
+    SDL_zero(event);
+    event.type = SDL_USEREVENT;
+    pushed_at = monotonic();
+    if (SDL_PushEvent(&event) != 1) {
+        fail("SDL_PushEvent");
+    }
+}
+
+static void await_user_event(void)
+{
+    SDL_Event event;
+
+    do {
+        next_event(&event, -1);
+    } while (event.type != SDL_USEREVENT);
+}
+
+static int pushing_thread(void *unused)
+{
+    int n;
+
+    (void)unused;
+    for (n = 0; n < 5; n++) {
+        SDL_Delay(100);
+        push_user_event();
+    }
+    return 0;
+}
+
+static void report_pushed(void)
+{
+    int n;
+
+    for (n = 0; n < 5; n++) {
+        await_user_event();
+        printf("latency %.3f\n", (monotonic() - pushed_at) * 1000);
+    }
+}
+
+#define RACES 3000
+
+static SDL_sem *taken;
+
+/* Push as soon as the last event has been taken, a little later each time, so
+   that some pushes come just as the program goes to sleep. */
+static int racing_thread(void *unused)
+{
+    int n;
+
+    (void)unused;
+    for (n = 0; n < RACES; n++) {
+        const Uint64 end = SDL_GetPerformanceCounter() +
+                           SDL_GetPerformanceFrequency() / 1000000 * (n % 60);
+
+        while (SDL_GetPerformanceCounter() < end) {
+        }
+        push_user_event();
+        if (SDL_SemWaitTimeout(taken, 1000) != 0) {
+            printf("error: event %d was slept on\n", n);
+            _exit(1);
+        }
+    }
+    return 0;
+}
+
+static void race(void)
+{
+    SDL_Thread *thread;
+    int n;
+
+    taken = SDL_CreateSemaphore(0);
+    thread = SDL_CreateThread(racing_thread, "racing", NULL);
+    if (!taken || !thread) {
+        fail("racing thread");
+    }
+    for (n = 0; n < RACES; n++) {
+        await_user_event();
+        SDL_SemPost(taken);
+    }
+    SDL_WaitThread(thread, NULL);
+    printf("raced %d\n", n);
+}
+
+static void mode_wait_thread(void)
+{
+    SDL_Thread *thread;
+
+    start_video();
+    settled_window();
+    thread = SDL_CreateThread(pushing_thread, "pushing", NULL);
+    if (!thread) {
+        fail("SDL_CreateThread");
+    }
+    report_pushed();
+    SDL_WaitThread(thread, NULL);
+    race();
+    report_events(-1);
+    SDL_Quit();
+}
+
+static Uint32 pushing_timer(Uint32 interval, void *left)
+{
+    push_user_event();
+    return --*(int *)left ? interval : 0;
+}
+
+static void mode_wait_timer(void)
+{
+    static int left = 5;
+
+    start_video();
+    if (SDL_InitSubSystem(SDL_INIT_TIMER) < 0) {
+        fail("SDL_INIT_TIMER");
+    }
+    settled_window();
+    if (!SDL_AddTimer(100, pushing_timer, &left)) {
+        fail("SDL_AddTimer");
+    }
+    report_pushed();
+    report_events(-1);
+    SDL_Quit();
+}
+
+/* The video system is quit and started again before the thread pushes. */
+static void mode_wait_reinit(void)
+{
+    start_video();
+    settled_window();
+    SDL_Quit();
+    mode_wait_thread();
+}
+
+/* Returns once the test has made the file "go" in HOME, taking no events. */
+static void await_go(void)
+{
+    Uint32 start = SDL_GetTicks();
+    char go[1024];
+
+    snprintf(go, sizeof(go), "%s/go", getenv("HOME"));
+    while (access(go, F_OK) != 0 && SDL_GetTicks() - start < PATIENCE) {
+        SDL_Delay(5);
+    }
+}
+
+static void report_wait_for(Uint32 type)
+{
+    double start = monotonic();
+    SDL_Event event;
+
+    do {
+        next_event(&event, -1);
+    } while (event.type != type);
+    printf("waited %.3f\n", (monotonic() - start) * 1000);
+}
+
+/* Draws after the host has sent a key, which the drawing reads, and then
+   waits. */
+static void mode_wait_drawn(void)
+{
+    SDL_Window *window;
+
+    start_video();
+    window = settled_window();
+    printf("ready\n");
+    await_go();
+    draw(window, 0, 255, 0);
+    report_wait_for(SDL_KEYDOWN);
+    SDL_Quit();
+}
+
+/* As wait-drawn, for two Selects and a click of the wheel, by a program that
+   does not want button events. The driver leaves the second up, and the wheel
+   after it, for a later look, though nothing more will come from the host. */
+static void mode_wait_left(void)
+{
+    SDL_Window *window;
+
+    start_video();
+    window = settled_window();
+    set_relative(SDL_TRUE);
+    SDL_EventState(SDL_MOUSEBUTTONDOWN, SDL_IGNORE);
+    SDL_EventState(SDL_MOUSEBUTTONUP, SDL_IGNORE);
+    printf("ready\n");
+    await_go();
+    draw(window, 0, 255, 0);
+    report_wait_for(SDL_MOUSEMOTION);
+    SDL_Quit();
+}
+
+/* Three pictures and then only waiting. The third has no buffer. */
+static void mode_wait_pending(void)
+{
+    SDL_Window *window;
+
+    start_video();
+    window = settled_window();
+    draw(window, 0, 255, 0);
+    draw(window, 0, 0, 255);
+    report_events(-1);
+    SDL_Quit();
+}
+
 static const struct
 {
     const char *name;
@@ -727,6 +1040,16 @@ static const struct
     { "wait", mode_wait },
     { "redraw", mode_redraw },
     { "reinit-unhandled", mode_reinit_unhandled },
+    { "wait-event", mode_wait_event },
+    { "wait-long", mode_wait_long },
+    { "wait-joystick", mode_wait_joystick },
+    { "wait-short", mode_wait_short },
+    { "wait-thread", mode_wait_thread },
+    { "wait-timer", mode_wait_timer },
+    { "wait-reinit", mode_wait_reinit },
+    { "wait-drawn", mode_wait_drawn },
+    { "wait-left", mode_wait_left },
+    { "wait-pending", mode_wait_pending },
 };
 
 int main(int argc, char **argv)
