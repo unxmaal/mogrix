@@ -1107,6 +1107,125 @@ One person and one agent, one step at a time. The player is `root@10.42.0.1` ove
 - Do: Repeat P3 exactly, unplugged, with our Reborn and no app running. Put both sets of numbers side by side, and note that image A has the private Bluetooth codecs while R12 is `--public`. The owner decides whether any difference is acceptable.
 - Test: `test -s docs/y2/evidence/P9.md`
 
+## Lane N: Sound for apps
+
+One worker at a time; the rules of lane R apply. The first user is a Spotify player, which another session builds outside this repository.
+
+**The owner's decisions (2026-12-23).** An app hands its sound to Reborn and never opens the sound device: so volume, balance, the volume limit, the equaliser and Bluetooth work as for music. After such an app ends, Reborn's own music stays paused; it goes on only if it was playing and the app never made a sound. While such an app is open, Reborn's own music cannot start. A silent app of this kind is closed after 30 minutes without a button, not 5. It is never closed for that while it can be heard.
+
+**The contract.**
+- The manifest key `"sound": true` is optional; `false` is refused. Hosts from before this refuse the key, which is right.
+- Descriptor 5, named in `MOGRIX_SOUND_FD`, is a pipe that the app writes to: S16LE, stereo, 44100 Hz, no header, 16 KiB. It blocks when full. The app passes it to its children. Apps without the key do not get it.
+- Host to app, message 107, QUIET: stop your sound. What is written after it is thrown away until the next KEY.
+- KEY numbers 3 Play/Pause, 4 Next, 5 Previous, down and then up, only for apps with the key. Volume stays with Reborn.
+- An app can be heard (`sounding()`) if a sample that is not zero was played in the last 30 seconds. Silence never keeps the player awake.
+
+Reborn's FM radio is the pattern: a pipe from `arecord` into `Decoder::open_stream` in `playback.rs`.
+
+### N1 A manifest may ask for sound
+- Kind: code
+- Who: sonnet
+- Needs: D6, B6
+- Files: `targets/y2/apphost/src/manifest.rs`, `targets/y2/apphost/tests/manifest.rs`, `mogrix/y2/bundle.py`, `mogrix/y2/recipe.py`, `tests/y2/test_bundle.py`, `tests/y2/test_recipe.py`
+- Red: `sound_is_optional`, `sound_must_be_true`, `test_recipe_sound_reaches_the_manifest`, `test_no_key_gives_the_same_bytes`, `test_sound_must_be_true`
+- Fails with: unknown field `sound`
+- Green: `Manifest.sound: bool`. In a recipe it is `sound: true` under `app`.
+- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --features testkit --test manifest && uv run pytest -q tests/y2/test_bundle.py tests/y2/test_recipe.py`
+
+### N2 The sound pipe
+- Kind: code
+- Who: sonnet
+- Needs: N1, H14
+- Files: `targets/y2/apphost/src/spawn.rs`, `targets/y2/apphost/src/sys.rs`, `targets/y2/apphost/src/bin/mogrix-testapp.rs`, `targets/y2/apphost/tests/spawn.rs`, `targets/y2/apphost/tests/spawn_root.rs`, `targets/y2/apphost/tests/session.rs`, `targets/y2/apphost/tests/session_leaks.rs`, `targets/y2/apphost/tests/session_close.rs`, `targets/y2/apphost/tests/testapp.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_manager_tests.rs`, `targets/y2/reborn/files/app_life_tests.rs`, `targets/y2/reborn/files/app_journey_tests.rs`
+- Red: `a_sound_app_gets_descriptor_5`, `other_apps_do_not`, `the_pipe_ends_with_the_group`, `a_child_of_the_app_can_write_to_it`, `the_read_end_does_not_leak_to_any_app`
+- Fails with: descriptor 5 is closed
+- Green: `SpawnSpec.sound` and `App::take_sound()`, which gives the read end, non-blocking. Every `SpawnSpec` in the tests gets the new field and nothing else changes there. In Reborn only the new field is set, from the manifest. The test app gets a mode `sound` that writes a 440 Hz tone until Select, then silence.
+- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --features testkit && uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 check --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn --all-targets`
+
+### N3 QUIET, media keys and the longer idle time
+- Kind: code
+- Who: sonnet
+- Needs: N2
+- Files: `targets/y2/apphost/src/proto.rs`, `targets/y2/apphost/src/session.rs`, `targets/y2/apphost/tests/proto.rs`, `targets/y2/apphost/tests/session.rs`, `targets/y2/apphost/src/bin/mogrix-testapp.rs`, `targets/y2/reborn/files/app_input.rs`, `targets/y2/reborn/files/app_manager.rs`
+- Red: `quiet_is_107`, `media_keys_are_3_to_5`, `a_sound_app_is_idle_after_30_minutes`, `other_apps_still_after_5`, `keep_alive_puts_the_idle_close_off`, `the_idle_close_comes_back_without_it`
+- Fails with: `todo!()`
+- Green: `ToApp::Quiet`, `Key::{PlayPause, Next, Previous}`, `Session::{quiet, keep_alive, take_sound}`. The limit comes from whether the session has sound. The test app and Reborn change only where a `match` has to name the new values.
+- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --features testkit `
+
+### N4 Reading the pipe
+- Kind: code
+- Who: sonnet
+- Needs: N3
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_sound.rs`, `targets/y2/reborn/files/app_sound_tests.rs`
+- Red: `a_tone_is_sounding`, `zeros_are_not`, `sounding_ends_30_seconds_after_the_last_sound`, `quiet_throws_away_until_a_key`, `a_gap_ends_the_stream`, `half_a_sample_is_kept_for_the_next_read`, `the_app_never_blocks_the_loop`, `the_thread_ends_with_the_app`
+- Fails with: `todo!()`
+- Green: A feeder thread with an injected clock and no sound device: it reads the pipe, notes what can be heard, and gives a stream with a WAV header. Two seconds without data end the stream; new data begins the next.
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
+
+### N5 Playing it
+- Kind: code
+- Who: sonnet
+- Needs: N4
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_sound.rs`, `targets/y2/reborn/files/app_sound_tests.rs`
+- Red: `a_tone_reaches_the_sink`, `volume_and_balance_apply`, `the_volume_limit_is_kept`, `the_equaliser_applies`, `the_speaker_gets_mono`, `bluetooth_uses_its_own_rate`, `a_sink_that_cannot_open_sends_quiet_and_says_so`
+- Fails with: nothing reaches the sink
+- Green: With a pretend sink. A second `Playback`, so that the queue and the session file stay as they are. Plan its output as `load()` in `runtime/transport.rs` does, and copy volume and balance on every pass. No path may reach the device without the limit.
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
+
+### N6 Start and end
+- Kind: code
+- Who: sonnet
+- Needs: N5
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_sound_life_tests.rs`
+- Red: `music_pauses_and_lets_go_before_the_start`, `it_says_that_music_is_paused`, `music_stays_paused_after_an_app_that_sounded`, `a_failed_start_resumes_music`, `a_silent_crash_resumes_music`, `a_crash_leaves_the_output_free`, `music_cannot_start_meanwhile`, `apps_without_the_key_leave_music_alone`
+- Fails with: music still plays
+- Green: `pause()`, `release_hold_with(true)` and `stop_and_wait` before the start. The toast is "Music paused for NAME".
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
+
+### N7 Buttons
+- Kind: code
+- Who: sonnet
+- Needs: N6
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_input.rs`, `targets/y2/reborn/files/app_input_tests.rs`, `targets/y2/reborn/files/app_buttons_tests.rs`
+- Red: `media_keys_reach_a_sound_app`, `also_with_the_screen_off`, `bluetooth_buttons_too`, `volume_stays_with_reborn`, `an_app_without_the_key_is_as_before`, `the_wheel_makes_no_click`, `a_key_drops_sound_that_waits`
+- Fails with: `Routed::Music` comes back
+- Green: Hooks in `input` and in `remote_and_shutdown`, where Bluetooth buttons arrive without passing `AppInput`. Bluetooth Play, Pause and Toggle all send KEY 3, because headphones see Reborn as paused.
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
+
+### N8 Staying awake
+- Kind: code
+- Who: sonnet
+- Needs: N7
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_sound_awake_tests.rs`
+- Red: `sounding_holds_off_sleep_and_the_idle_close`, `silence_allows_both`, `a_short_power_press_only_darkens`, `wifi_stays_on`, `loud_listening_counts`, `the_sleep_timer_sends_quiet`, `sleep_closes_the_output`, `hooks_are_applied`
+- Fails with: sleep is requested while the app plays
+- Green: `|| self.apps.sounding()` in `wifi_idle_tick`, `automatic_sleep_tick`, `prepare_sleep`, `on_platform`, `loud_listening_tick`, `sleep_timer_tick` and `observations`.
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
+
+### N9 The output changes
+- Kind: code
+- Who: sonnet
+- Needs: N8
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_sound_output_tests.rs`
+- Red: `unplugging_sends_quiet_and_says_so`, `a_lost_bluetooth_peer_sends_quiet`, `new_headphones_take_over`, `another_volume_level_opens_again`
+- Fails with: sound goes on in the old output
+- Green: Compare the wanted and the open output on every pass; hooks in `jack_changed`, `bluetooth_peer_lost` and `load`. Sound must never move by itself from headphones to the speaker.
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
+
+### N10 Nothing broke
+- Kind: check
+- Who: sonnet
+- Needs: N9
+- Do: Repeat R11 with the sound tasks in. Save to `docs/y2/evidence/N10.md`.
+- Test: `test -s docs/y2/evidence/N10.md`
+
+### N11 Sound on the player
+- Kind: check
+- Who: sonnet
+- Needs: N10, P6
+- Do: With the test app's `sound` mode, installed as in P6, and the volume low at first: wired headphones, speaker, Bluetooth, unplugging, Bluetooth going away, killing Reborn, 30 minutes with the screen off on Wi-Fi, the delay from Play/Pause to silence, dropouts, and memory. Also record `ls -l /dev/snd` and whether a wired headset's button does anything. One PASS or FAIL line for each in `docs/y2/evidence/N11.md`.
+- Test: `test -s docs/y2/evidence/N11.md && ! grep FAIL docs/y2/evidence/N11.md`
+
 ## Lane D: Installing on the player itself
 
 Same rules as lane R: one worker at a time.
