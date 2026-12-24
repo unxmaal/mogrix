@@ -676,6 +676,16 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Green: Without `WaitEventTimeout` in the driver, SDL looks for events every millisecond, in every app. Give the device `WaitEventTimeout` and `SendWakeupEvent`; SDL uses the first only if both are there, and a window exists. Wait with `poll` on the socket and on an `eventfd`, which `SendWakeupEvent` writes to. Return at once if messages are already queued; wait no longer than until a quit is due again; a host that is gone leaves its socket readable for ever, so do not poll it then. Then take out `wait_event` and `MOGRIX_HOST_FD` from `sdlfe.c`: a program must not read the driver's socket behind its back.
 - Test: `uv run mogrix y2 build sdl2 --target host && uv run mogrix y2 build puzzles --target host && uv run pytest -q tests/y2/test_sdl_wait.py tests/y2/test_sdl_lifecycle.py tests/y2/test_sdl_relative.py tests/y2/test_sdl_keys.py tests/y2/test_puzzles.py tests/y2/test_puzzles_look.py`
 
+### S10 Sound keys reach SDL apps
+- Kind: code
+- Who: sonnet
+- Needs: S9, N3
+- Files: `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `tests/y2/sdlapp.c`, `tests/y2/test_sdl_sound_keys.py`, `mogrix/y2/hostsim.py`
+- Red: `test_quiet_is_the_audio_stop_key`, `test_play_next_and_previous_are_media_keys`, `test_they_arrive_while_hidden`, `test_they_end_a_wait`, `test_a_key_held_when_hidden_comes_up_once`, `test_an_app_without_sound_sees_no_change`
+- Fails with: no key event comes
+- Green: QUIET (107) is `SDL_SCANCODE_AUDIOSTOP` down and up. KEY 3, 4 and 5 are `SDL_SCANCODE_AUDIOPLAY`, `AUDIONEXT` and `AUDIOPREV`, down and up as sent. The pretend player can send all four.
+- Test: `uv run mogrix y2 build sdl2 --target host && uv run pytest -q tests/y2/test_sdl_sound_keys.py tests/y2/test_sdl_wait.py tests/y2/test_sdl_lifecycle.py tests/y2/test_sdl_relative.py`
+
 ## Lane B: Building and bundling
 
 ### B1 Recipes and the build command
