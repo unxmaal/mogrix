@@ -1,7 +1,7 @@
 name: spotify
 version: "0.1.0"
-source: private:y2-spotify-0.1.0-d7b4fe58.tar.gz
-sha256: d6b9710dec463638d91632559f201668c945cb7b70d249e78bb299bb63a5ccaf
+source: private:y2-spotify-0.1.0-38c40432.tar.gz
+sha256: 0de67e77e345e402e17657426a850929acefd9ec00527ab2e22e79fe99442b10
 # The app's own, its font's, and those of the crates that are compiled into it.
 licenses:
   - LICENSE

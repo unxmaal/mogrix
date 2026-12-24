@@ -1,7 +1,7 @@
 """The Spotify app in the pretend player, never with a network.
 
-The app fetches Spotify's own player, Soloist, when it has none: it does so on
-its first start, before it asks for a key. So every start here goes through
+The app fetches Spotify's own player, Soloist, when it has none and has a key
+for it. Every start here goes through
 OFFLINE, which has a network of its own with nothing in it and refuses to go on
 in any other, and hides /media, where the app also looks for a key.
 
@@ -34,7 +34,7 @@ INSTALLER = (
     Path(__file__).resolve().parents[2]
     / "targets/y2/apphost/target/debug/mogrix-app"
 )
-SHOTS = recipes.WORK / "shots" / "A17"
+SHOTS = recipes.WORK / "shots" / "A19"
 QEMU = recipes.WORK / "bin" / "qemu-arm-static"
 ROOTFS = recipes.WORK / "rootfs"
 KEY_FILE = "spotify_soloist_key"
@@ -56,6 +56,38 @@ setup-api-key) read -r key; printf %s "$key" >"$HOME/key-given";;
 *) echo $$ >"$HOME/running"; trap '' TERM
    while [ ! -e "$HOME/stop" ]; do sleep 0.05; done; exit 1;;
 esac
+"""
+
+# Stand-ins that hang: one never ends when asked its version, one runs and
+# never answers on its port. Each writes the number of the process that hangs.
+NO_VERSION = """#!/bin/sh
+case "$1" in
+--version) echo $$ >"$HOME/hanging"; exec sleep 600;;
+setup-api-key) read -r key;;
+esac
+"""
+NO_ANSWER = """#!/bin/sh
+case "$1" in
+--version) echo "soloist 0 build 1 (a stand-in)";;
+setup-api-key) read -r key;;
+*) exec /usr/bin/python3 -I -c '
+import os, socket, time
+home = os.environ["HOME"]
+server = socket.create_server(("127.0.0.1", 0))
+with open(home + "/data/ws.port", "w") as port:
+    port.write(str(server.getsockname()[1]))
+asked = server.accept()[0]
+asked.recv(1024)
+with open(home + "/hanging", "w") as file:
+    file.write(str(os.getpid()))
+time.sleep(600)
+';;
+esac
+"""
+# In place of curl: it notes that it was run and fetches nothing.
+NO_FETCH = """#!/bin/sh
+echo "$*" >>"$HOME/fetched"
+exit 6
 """
 
 LICENCES = {
@@ -106,10 +138,17 @@ def launch(home, app=None, before=()):
         yield sim
 
 
-def stand_in(home: Path, key: str | None = None) -> Path:
+def keyed(home: Path) -> Path:
+    """A home with a key file and no player."""
+    home.mkdir(parents=True, exist_ok=True)
+    (home / KEY_FILE).write_text("not-a-key")
+    return home
+
+
+def stand_in(home: Path, key: str | None = None, script: str = STAND_IN) -> Path:
     program = home / "bin/soloist"
     program.parent.mkdir(parents=True)
-    program.write_text(STAND_IN)
+    program.write_text(script)
     program.chmod(0o755)
     if key is not None:
         (home / KEY_FILE).write_text(key)
@@ -141,9 +180,22 @@ def alive(pid: int) -> bool:
     return state != "Z"
 
 
-def child(home: Path) -> int:
-    """The process id of the stand-in, once it runs."""
-    file = home / "running"
+def group(pgrp: int) -> list[int]:
+    """The processes of a process group that have not ended."""
+    found = []
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if int(fields[2]) == pgrp and fields[0] != "Z":
+            found.append(int(entry.name))
+    return found
+
+
+def child(home: Path, name: str = "running") -> int:
+    """The process id of the stand-in, once it has written it."""
+    file = home / name
     until("the stand-in", lambda: file.is_file() and file.read_text().strip())
     return int(file.read_text())
 
@@ -174,8 +226,8 @@ def test_it_opens_and_asks_for_the_key(tmp_path):
         bad = settled(sim)
         save_picture(sim, "key-unusable", bad)
 
-    # On a first start it fetches before it asks, and here cannot.
-    with launch(tmp_path / "first") as sim:
+    # With a key and no player it tries to fetch one, and here cannot.
+    with launch(keyed(tmp_path / "first")) as sim:
         unreached = settled(sim)
         save_picture(sim, "no-network", unreached)
     assert not (tmp_path / "first/bin/soloist").exists()
@@ -201,7 +253,7 @@ def test_it_closes_in_time(tmp_path):
         settled(sim)
         close(sim, "asking for the key")
 
-    with launch(tmp_path / "first") as sim:
+    with launch(keyed(tmp_path / "first")) as sim:
         settled(sim)
         close(sim, "after a failed download")
 
@@ -212,6 +264,53 @@ def test_it_closes_in_time(tmp_path):
         settled(sim)
         close(sim, "with a child that ignores SIGTERM")
     until("the child's end", lambda: not alive(pid), 1.0)
+
+
+def test_it_asks_for_the_key_before_it_downloads(tmp_path):
+    curl = tmp_path / "curl"
+    curl.write_text(NO_FETCH)
+    curl.chmod(0o755)
+    watched = ["/bin/sh", "-c", 'mount --bind "$0" /usr/bin/curl && exec "$@"',
+               str(curl)]
+
+    home = tmp_path / "no-key"
+    with launch(home, before=watched) as sim:
+        asked = settled(sim)
+        save_picture(sim, "first-start-no-key", asked)
+        close(sim, "asking for the key")
+    assert not (home / "fetched").exists()
+
+    # A key file that cannot be used gives the heading "Key needed".
+    with launch(stand_in(tmp_path / "bad", key=""), before=watched) as sim:
+        assert title(asked) == title(settled(sim))
+
+    # With a key it tries, and says that it could not.
+    home = keyed(tmp_path / "key")
+    fetched = home / "fetched"
+    with launch(home, before=watched) as sim:
+        until("the download", fetched.exists)
+        failed = settled(sim)
+        save_picture(sim, "could-not-download", failed)
+        assert title(failed) != title(asked)
+        # Only a page that has given up starts again on Select.
+        fetched.unlink()
+        sim.tap(SELECT)
+        until("another download", fetched.exists)
+        close(sim, "after a failed download")
+
+
+def test_it_closes_while_soloist_hangs(tmp_path):
+    # The port is on the loopback of the app's own network, which must be up.
+    loopback = ["/bin/sh", "-c", 'ip link set lo up && exec "$@"', "lo"]
+    for name, script in (("no-version", NO_VERSION), ("no-answer", NO_ANSWER)):
+        home = stand_in(tmp_path / name, key="not-a-key", script=script)
+        with launch(home, before=loopback) as sim:
+            pid = child(home, "hanging")
+            time.sleep(0.5)  # it is the app that waits now
+            close(sim, name)
+            save_picture(sim, name, sim.latest_frame())
+        until(f"the end of all of {name}", lambda: not alive(pid), 1.0)
+        until(f"an empty group after {name}", lambda: not group(sim.pid), 1.0)
 
 
 def test_hidden_draws_nothing(tmp_path):
@@ -318,6 +417,7 @@ def test_it_builds_for_the_player(tmp_path, monkeypatch):
         # A 32-bit ARM program.
         assert files[name][:5] == b"\x7fELF\x01" and files[name][18:20] == b"\x28\0"
     assert os.access(QEMU, os.X_OK), f"{QEMU} is missing"
-    with launch(tmp_path / "home", app, [str(QEMU), "-L", str(ROOTFS)]) as sim:
+    emulated = [str(QEMU), "-L", str(ROOTFS)]
+    with launch(keyed(tmp_path / "home"), app, emulated) as sim:
         save_picture(sim, "arm-no-network", settled(sim))
         close(sim, "under qemu")
