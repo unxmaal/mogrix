@@ -1,7 +1,7 @@
 name: rockbox_chopper
 version: "0.1.0"
-source: private:y2-rockbox-0.1.0-80057973.tar.gz
-sha256: 8079014e9d3f17990525fd69229f6660af153119e35923fe599b2e5bc2180a13
+source: private:y2-rockbox-0.1.0-72097cbb.tar.gz
+sha256: 989f86538c6454c53f2f51e8cbc83b84fc6dde84ce64dafe7ce553077beb7eb7
 licenses: [COPYING]
 needs: [sdl2, sdl2_ttf, dejavu_fonts]
 steps:
