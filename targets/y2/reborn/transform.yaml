@@ -42,6 +42,9 @@ add_files:
     to: app/reborn/src/app_sound.rs
   - from: files/app_sound_tests.rs
     to: app/reborn/src/app_sound_tests.rs
+  # Music and an app that has sound (task N6).
+  - from: files/app_sound_life_tests.rs
+    to: app/reborn/src/app_sound_life_tests.rs
   # The running app in the main loop (task R10).
   - from: files/app_loop_tests.rs
     to: app/reborn/src/app_loop_tests.rs

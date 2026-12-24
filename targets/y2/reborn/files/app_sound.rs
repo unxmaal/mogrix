@@ -475,6 +475,12 @@ impl AppPlayer {
         self.sound.key();
     }
 
+    /// Whether a sample other than zero was ever handed on.
+    #[allow(dead_code)]
+    pub(crate) fn ever_sounded(&self) -> bool {
+        false
+    }
+
     /// Stops at once: all that waits anywhere is dropped, and so is what the app
     /// writes until the next `key`.
     pub(crate) fn quiet(&mut self, now: Instant) {

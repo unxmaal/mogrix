@@ -4,7 +4,7 @@
 //! on the screen.
 use crate::app_input::{AppInput, Routed};
 use crate::app_installer::{self, Failure, Installer, LastJob, News, Places};
-use crate::app_sound::{AppPlayer, AppSound, Device, Output};
+use crate::app_sound::{AppPlayer, AppSound, Device, Outlet, Output};
 use crate::Runtime;
 use mogrix_apphost::catalog::{self, Installed};
 use mogrix_apphost::fsys;
@@ -142,6 +142,9 @@ pub(crate) struct AppManager {
     refresh: bool,
     /// Why the last app did not start or did not end well, for the log.
     why: Option<String>,
+    /// Where apps' sound comes out in a test.
+    #[cfg(test)]
+    outlet: Option<std::rc::Rc<dyn Outlet>>,
 }
 
 impl AppManager {
@@ -172,6 +175,8 @@ impl AppManager {
             input: AppInput::default(),
             refresh: true,
             why: None,
+            #[cfg(test)]
+            outlet: None,
         }
     }
 
@@ -769,6 +774,11 @@ impl Runtime {
             self.app_sound_pcm()
         });
         let (log, root) = (&self.log, self.root.as_path());
+        let outlet: &dyn Outlet = &Device { log, root };
+        #[cfg(test)]
+        let pretend = self.apps.outlet.clone();
+        #[cfg(test)]
+        let outlet = pretend.as_deref().unwrap_or(outlet);
         let output = Output {
             output: &self.model.output,
             speaker: self.speaker_route(),
@@ -776,7 +786,7 @@ impl Runtime {
             settings: &self.model.settings,
             start,
             loaded: &mut self.loaded_dsp,
-            outlet: &Device { log, root },
+            outlet,
             log,
         };
         if self.apps.play(&mut self.ui, output, now) {
@@ -913,6 +923,10 @@ mod buttons_tests;
 #[cfg(test)]
 #[path = "app_life_tests.rs"]
 mod life_tests;
+
+#[cfg(test)]
+#[path = "app_sound_life_tests.rs"]
+mod sound_life_tests;
 
 // Named so that `cargo test app_installer` finds them. Here, for `tests`' helpers.
 #[cfg(test)]
