@@ -1445,7 +1445,7 @@ Reborn's FM radio is the pattern: a pipe from `arecord` into `Decoder::open_stre
 - Kind: code
 - Who: sonnet
 - Needs: R18
-- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_sound_output_tests.rs` or another of our test files there
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_sound_tests.rs`, `targets/y2/reborn/files/app_sound_life_tests.rs`, `targets/y2/reborn/files/observability_ended_tests.rs`
 - Red: `a_worker_that_ended_owes_no_heartbeat` (Observer, with a deadline of 0), `an_apps_player_that_closed_owes_nothing` (an app's `AppPlayer` played, was silent for `KEPT` and closed: neither `audio` nor `playback` is owed), `an_app_that_dies_owes_nothing` (the player is dropped in the middle of a sound), `music_after_an_app_is_watched_again` (Reborn's own player beats as before)
 - Fails with: `audio` and `playback` are still owed after the app's player has ended
 - Green: An app has a `Playback` of its own, and its two threads use the same heartbeat names as Reborn's own. When they end, the last beat stays (the guard of `Observer::idle` even writes a new one as it is dropped), and Reborn's own threads are idle, so nobody renews it: 10 to 20 seconds later `health` is `failed` with `worker_audio: heartbeat deadline exceeded`, an ERROR is logged and a diagnostic bundle is written. Found in the emulated image E (R17). Add a way to `Observer` to end a worker, and call it as the last thing that the decoder thread and the output thread do, on every way out. A beat of Reborn's own thread that is removed by chance comes back with its next pass. No sleeps of 10 s in tests: ask the `Observer` what is owed.
