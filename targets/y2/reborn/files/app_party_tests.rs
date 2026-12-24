@@ -1,7 +1,7 @@
 //! Our party in Reborn's list: what it needs, and that sleep follows. The
 //! installer's thread is held at the start of each job, so that it is really
 //! under way while a test looks. No pass of the main loop runs meanwhile.
-use super::sound_awake_tests::{asked_for_sleep, heard, in_the_dark, with_party, SILENCE};
+use super::sound_awake_tests::{asked_for_sleep, heard, in_the_dark, SILENCE};
 use super::sound_life_tests::{Reborn, LIMIT, MS};
 use super::starting;
 use super::tests::Folder;
@@ -66,8 +66,11 @@ impl Bench {
             Moment::Passed(_) => {}
         }));
         reborn.rt.apps.installer = Installer::new(places);
+        // The party that is there already asks the installer from before.
+        let party = reborn.rt.apps.party();
+        reborn.rt.parties.add(Box::new(party));
         Bench {
-            reborn: with_party(reborn),
+            reborn,
             there,
             go,
             file,

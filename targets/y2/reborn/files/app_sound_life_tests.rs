@@ -288,7 +288,9 @@ impl Reborn {
             log: log.clone(),
             cache: root.join("cache"),
         }));
-        let rt = runtime(root, log, model, playback, apps);
+        let mut rt = runtime(root, log, model, playback, apps);
+        // As `main_loop::run` does.
+        rt.parties.add(Box::new(rt.apps.party()));
         Reborn {
             rt,
             speaker,
@@ -939,7 +941,7 @@ fn sleep_frees_the_output_until_a_key() {
         reborn.until_app_sounds();
         reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
         // Long after its last sound, or it would keep the player awake.
-        reborn.rt.apps.later = Duration::from_secs(31);
+        reborn.rt.apps.set_later(Duration::from_secs(31));
         sleep(&mut reborn.rt);
         assert_eq!(reborn.speaker.open(), None, "{what}");
         reborn.a_while();

@@ -549,7 +549,7 @@ fn a_media_key_brings_wifi_back() {
             rig
         };
         // It has been silent for long.
-        rig.reborn.rt.apps.later = 2 * MINUTE;
+        rig.reborn.rt.apps.set_later(2 * MINUTE);
         rig.reborn.rt.model.platform.battery.charging = ChargingState::OnBattery;
         darken(&mut rig.reborn);
         rig.reborn.rt.wifi_idle_off = true;
@@ -605,7 +605,7 @@ fn a_media_key_brings_wifi_back() {
 #[test]
 fn an_app_paused_on_headphones_stays_awake_as_music_does() {
     let asks = |rig: &mut Rig, later: Duration| {
-        rig.reborn.rt.apps.later = later;
+        rig.reborn.rt.apps.set_later(later);
         darken(&mut rig.reborn);
         in_the_dark(&mut rig.reborn, Runtime::automatic_sleep_tick);
         rig.reborn.rt.sleep_requested_at.take().is_some()

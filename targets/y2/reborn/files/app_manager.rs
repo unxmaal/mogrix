@@ -257,9 +257,6 @@ pub(crate) struct AppManager {
     /// Where apps' sound comes out in a test.
     #[cfg(test)]
     outlet: Option<std::rc::Rc<dyn Outlet>>,
-    /// How much later it is in a test, for whether an app can be heard.
-    #[cfg(test)]
-    later: Duration,
 }
 
 impl AppManager {
@@ -295,8 +292,6 @@ impl AppManager {
             waits: false,
             #[cfg(test)]
             outlet: None,
-            #[cfg(test)]
-            later: Duration::ZERO,
         }
     }
 
@@ -307,8 +302,7 @@ impl AppManager {
 
     /// Makes it this much later for whether an app can be heard.
     #[cfg(test)]
-    pub(crate) fn set_later(&mut self, later: Duration) {
-        self.later = later;
+    pub(crate) fn set_later(&self, later: Duration) {
         self.stage.later.set(later);
     }
 
@@ -792,7 +786,7 @@ impl AppManager {
 
     fn sounding_at(&self, now: Instant) -> bool {
         #[cfg(test)]
-        let now = now + self.later;
+        let now = now + self.stage.later.get();
         self.running.as_ref().is_some_and(|app| app.sounding(now))
     }
 
@@ -800,7 +794,7 @@ impl AppManager {
     fn last_sound(&self) -> Option<Instant> {
         let sound = self.running.as_ref()?.sound.as_ref()?;
         #[cfg(test)]
-        return sound.last_sound()?.checked_sub(self.later);
+        return sound.last_sound()?.checked_sub(self.stage.later.get());
         #[cfg(not(test))]
         sound.last_sound()
     }

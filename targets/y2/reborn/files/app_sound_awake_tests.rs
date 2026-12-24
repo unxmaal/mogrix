@@ -13,16 +13,9 @@ const MINUTE: Duration = Duration::from_secs(60);
 /// After this an app that has gone silent can be heard no more.
 pub(super) const SILENCE: Duration = Duration::from_secs(31);
 
-/// With our party in Reborn's list, as `main_loop::run` adds it.
-pub(super) fn with_party(mut reborn: Reborn) -> Reborn {
-    let party = reborn.rt.apps.party();
-    reborn.rt.parties.add(Box::new(party));
-    reborn
-}
-
 /// With an app that is heard.
 pub(super) fn heard() -> Reborn {
-    let mut reborn = with_party(Reborn::new());
+    let mut reborn = Reborn::new();
     reborn.started(true, TONE);
     reborn.until_app_sounds();
     reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
@@ -30,8 +23,7 @@ pub(super) fn heard() -> Reborn {
 }
 
 /// With an app that has the device and has never made a sound.
-fn zeros(reborn: Reborn) -> Reborn {
-    let mut reborn = with_party(reborn);
+fn zeros(mut reborn: Reborn) -> Reborn {
     reborn.started(true, ZEROS);
     reborn.until("zeros", |r| r.speaker.open() == Some(Who::App));
     reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
@@ -403,6 +395,11 @@ fn code(source: &str) -> String {
 #[test]
 fn hooks_are_applied() {
     let source = code(include_str!("main_loop.rs"));
+    // Without it no test of a party says anything of the player.
+    let run = source.split("fn run()").nth(1).unwrap();
+    let run = run.split(" fn ").next().unwrap();
+    let party = "rt.parties.add(Box::new(rt.apps.party()));";
+    assert_eq!(run.matches(party).count(), 1);
     let body = source.split("fn observations(").nth(1).unwrap();
     let body = body.split(" fn ").next().unwrap();
     let hook = "workload::playback_class( matches!( rt.model.playback, \

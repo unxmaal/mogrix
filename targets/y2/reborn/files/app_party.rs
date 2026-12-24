@@ -45,7 +45,7 @@ impl Voice {
 #[derive(Default)]
 pub(crate) struct Stage {
     pub(crate) voice: RefCell<Weak<Voice>>,
-    /// As `AppManager::later`.
+    /// How much later it is in a test, for whether an app can be heard.
     #[cfg(test)]
     pub(crate) later: Cell<Duration>,
 }
