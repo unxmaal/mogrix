@@ -1167,3 +1167,42 @@ text_replacements:
                       }
                       self.sleep_timer_quiets_app();
     expected_count: 1
+
+  # Another output for an app that has sound (task N9). `app_sound_pass` sees most of it; what
+  # headphones that are gone mean, and what the owner has chosen, is said here.
+  - file: app/reborn/src/runtime/transport.rs
+    match: |2
+                  JackMove::Nothing => {}
+              }
+    replace: |2
+                  JackMove::Nothing => {}
+              }
+              self.app_jack_changed(plugged);
+    expected_count: 1
+  - file: app/reborn/src/runtime/sleep.rs
+    match: |2
+              self.abandon_pending_reconfiguration();
+              self.lost_peer = LostPeer::after_loss(
+    replace: |2
+              self.app_loses_headphones();
+              self.abandon_pending_reconfiguration();
+              self.lost_peer = LostPeer::after_loss(
+    expected_count: 1
+  # A Play that waited for these headphones was the app's.
+  - file: app/reborn/src/runtime/transport.rs
+    match: |2
+                  .is_some_and(|lost| lost.play.is_some() && lost.is(&out));
+    replace: |2
+                  .is_some_and(|lost| lost.play.is_some() && lost.is(&out))
+                  && !self.apps.has_sound();
+              self.apps.output_chosen();
+    expected_count: 1
+  # An app that fell silent on Bluetooth headphones holds off sleep as paused music does.
+  - file: app/reborn/src/runtime/idle.rs
+    match: |2
+                  self.headset_paused.map(|since| since.elapsed().as_secs()),
+    replace: |2
+                  self.headset_paused
+                      .max(self.app_headset_hold())
+                      .map(|since| since.elapsed().as_secs()),
+    expected_count: 1

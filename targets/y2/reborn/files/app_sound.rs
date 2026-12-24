@@ -479,9 +479,14 @@ impl AppPlayer {
         self.sound.sounding(now)
     }
 
-    /// Whether a sample other than zero was ever handed on.
+    /// When a sample other than zero was last handed on.
+    pub(crate) fn last_sound(&self) -> Option<Instant> {
+        self.sound.shared.core().heard
+    }
+
+    /// Whether one ever was.
     pub(crate) fn ever_sounded(&self) -> bool {
-        self.sound.shared.core().heard.is_some()
+        self.last_sound().is_some()
     }
 
     /// `quiet`, and the device is free when this returns, for which it waits as

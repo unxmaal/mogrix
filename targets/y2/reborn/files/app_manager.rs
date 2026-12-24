@@ -6,14 +6,15 @@
 use crate::app_input::{AppInput, Routed};
 use crate::app_installer::{self, Failure, Installer, LastJob, News, Places};
 use crate::app_sound::{AppPlayer, AppSound, Device, Outlet, Output};
-use crate::{sleep_timer, Runtime};
+use crate::outputs::selected_peer_gone;
+use crate::{sleep_timer, Runtime, HEADPHONES_LOST};
 use mogrix_apphost::catalog::{self, Installed};
 use mogrix_apphost::fsys;
 use mogrix_apphost::inbox::{Trust, Waiting, STORAGE};
 use mogrix_apphost::session::{Event, Key, Reason, Session};
 use mogrix_apphost::spawn::{SpawnSpec, User};
 use reborn_core::{
-    Action, AppModel, AppsRequest, AudioOutput, BluetoothPcm, Effect, NormalizedInput,
+    Action, AppModel, AppsRequest, AudioOutput, BluetoothPcm, Effect, HpLevel, NormalizedInput,
     PlaybackState, Screen,
 };
 use reborn_observability::{Level, Observer};
@@ -98,6 +99,13 @@ struct Running {
     used: Instant,
     /// Its sound has been stopped, until the next key.
     quieted: bool,
+    /// Where its sound went in the last pass. `None`: nowhere yet, or its
+    /// headphones have gone since.
+    route: Option<Route>,
+    /// The owner has chosen an output since then.
+    chosen: bool,
+    /// It has had a media button since then.
+    media: bool,
     /// The app has been asked to exit: it gets no more keys.
     closing: bool,
 }
@@ -131,6 +139,7 @@ impl Running {
             // Before the app has the key, or the start of its answer could be lost.
             sound.key();
             self.quieted = false;
+            self.media |= matches!(key, Key::PlayPause | Key::Next | Key::Previous);
         }
         self.used = now;
         self.session.send_key(key, down, now);
@@ -161,6 +170,18 @@ impl Running {
         self.session.quiet();
     }
 
+    /// Lets go of the output, so that what the app writes next goes to the new
+    /// one. What waited for the old one is dropped.
+    fn open_again(&mut self, now: Instant) {
+        if let Some(sound) = self.sound.as_mut() {
+            // If it is late, the next start says so.
+            let _ = sound.release(now);
+            if !self.quieted {
+                sound.key();
+            }
+        }
+    }
+
     /// Whether the app can be heard. One that is closing does not count: it is
     /// not to hold off what the owner does next.
     fn sounding(&self, now: Instant) -> bool {
@@ -176,6 +197,18 @@ impl Running {
         self.closing = true;
         self.session.close(now);
     }
+}
+
+/// Where sound goes, as far as another place needs the output opened again.
+#[derive(Clone, PartialEq)]
+struct Route {
+    output: AudioOutput,
+    speaker: bool,
+    /// The level of the jack and the speaker, which the amplifier takes only
+    /// when it powers up.
+    level: Option<HpLevel>,
+    /// Which stream of the Bluetooth headphones, if there is one now.
+    transport: Option<u64>,
 }
 
 /// Music that was paused for an app.
@@ -202,6 +235,8 @@ pub(crate) struct AppManager {
     why: Option<String>,
     /// What goes on after the app, unless that makes a sound.
     interrupted: Option<Interrupted>,
+    /// What the app plays waits for headphones that dropped out.
+    waits: bool,
     /// Where apps' sound comes out in a test.
     #[cfg(test)]
     outlet: Option<std::rc::Rc<dyn Outlet>>,
@@ -239,6 +274,7 @@ impl AppManager {
             refresh: true,
             why: None,
             interrupted: None,
+            waits: false,
             #[cfg(test)]
             outlet: None,
             #[cfg(test)]
@@ -299,6 +335,9 @@ impl AppManager {
                     held: Vec::new(),
                     used: now,
                     quieted: false,
+                    route: None,
+                    chosen: false,
+                    media: false,
                     closing: false,
                 });
                 Change::Started(name)
@@ -720,6 +759,28 @@ impl AppManager {
         self.running.as_ref().is_some_and(|app| app.sounding(now))
     }
 
+    /// When the app last made a sound.
+    fn last_sound(&self) -> Option<Instant> {
+        let sound = self.running.as_ref()?.sound.as_ref()?;
+        #[cfg(test)]
+        return sound.last_sound()?.checked_sub(self.later);
+        #[cfg(not(test))]
+        sound.last_sound()
+    }
+
+    /// The owner has chosen an output, which the app follows, also out loud.
+    pub(crate) fn output_chosen(&mut self) {
+        if let Some(running) = self.running.as_mut() {
+            running.chosen = true;
+        }
+    }
+
+    /// Whether an app with sound has had a media button since the last time.
+    fn media_pressed(&mut self) -> bool {
+        let running = self.running.as_mut();
+        running.is_some_and(|app| std::mem::take(&mut app.media))
+    }
+
     /// Why no music can start now: `Runtime::load` asks, which every way to
     /// music goes through.
     pub(crate) fn music_refused(&self) -> Option<String> {
@@ -1045,20 +1106,36 @@ impl Runtime {
         if self.apps.pass(ui, m, now, paint, &self.log) {
             self.dirty.mark_render();
         }
+        if self.apps.media_pressed() {
+            self.app_needs_wifi(now);
+        }
         if self.apps.has_sound() {
             self.app_sound_pass(now);
+        } else if std::mem::take(&mut self.apps.waits) {
+            // The headphones it waited for start nothing when they are back.
+            if let Some(lost) = self.lost_peer.as_mut() {
+                lost.play = None;
+            }
         }
         self.music_goes_on();
     }
 
     /// Hands the app's sound what `load` would play music with.
     fn app_sound_pass(&mut self, now: Instant) {
-        let start = self.apps.sound_waits().then(|| {
+        self.app_follows_output(now);
+        let waits = self.app_waits_for_headphones();
+        let start = (!waits && self.apps.sound_waits()).then(|| {
             // The output may have changed since music last played, as in `load`.
             self.sync_bt_volume();
             self.follow_output_eq();
             self.app_sound_pcm()
         });
+        if let Some(Err(error)) = &start {
+            // As `fail` for music: nobody saw them go.
+            if selected_peer_gone(&self.model.output, &self.bt_state, error) {
+                return self.bluetooth_peer_lost("paused_after_failed_start");
+            }
+        }
         let (log, root) = (&self.log, self.root.as_path());
         let outlet: &dyn Outlet = &Device { log, root };
         #[cfg(test)]
@@ -1078,6 +1155,106 @@ impl Runtime {
         if self.apps.play(&mut self.ui, output, now) {
             self.dirty.mark_render();
         }
+    }
+
+    /// Another output, volume level or Bluetooth stream: the app goes on there,
+    /// as music does. Only the owner takes it from headphones to the speaker.
+    fn app_follows_output(&mut self, now: Instant) {
+        let (transport, level) = match &self.model.output {
+            AudioOutput::Bluetooth(address) => {
+                let pcm = self.bt_state.playback_pcm(address).ok();
+                (pcm.map(|pcm| pcm.transport_generation), None)
+            }
+            AudioOutput::Wired => (None, Some(self.model.settings.hp_level)),
+        };
+        let mut route = Route {
+            output: self.model.output.clone(),
+            speaker: self.speaker_route(),
+            level,
+            transport,
+        };
+        let Some(app) = self.apps.running.as_mut() else {
+            return;
+        };
+        let chosen = std::mem::take(&mut app.chosen);
+        let old = app.route.take();
+        if let Some(old) = old.as_ref().filter(|old| old.output == route.output) {
+            // Not known just now: what is open goes on, or says that it cannot.
+            route.transport = route.transport.or(old.transport);
+        }
+        app.route = Some(route.clone());
+        let Some(old) = old.filter(|old| *old != route) else {
+            return;
+        };
+        if route.speaker && !old.speaker && !chosen {
+            if self.app_loses_headphones() {
+                self.ui.flash(HEADPHONES_LOST);
+            }
+        } else if !self.apps.waits {
+            // One that waits has nothing open, and keeps what it has to play.
+            app.open_again(now);
+        }
+    }
+
+    /// The headphones are gone, and with them the app's sound until the next
+    /// key, as music pauses. Returns whether that is news.
+    pub(crate) fn app_loses_headphones(&mut self) -> bool {
+        // Music would have paused as well.
+        self.apps.interrupted = None;
+        let Some(app) = self.apps.running.as_mut().filter(|app| app.sound.is_some()) else {
+            return false;
+        };
+        // What is open is closed here, so that the next output is no change.
+        app.route = None;
+        if app.quieted {
+            return false;
+        }
+        let told = !app.closing;
+        let _ = self.apps.release_sound(Instant::now());
+        told
+    }
+
+    /// The part of `jack_changed` for an app.
+    pub(crate) fn app_jack_changed(&mut self, plugged: bool) {
+        let wired = self.model.output == AudioOutput::Wired;
+        if wired && !plugged && self.app_loses_headphones() {
+            self.ui.flash(HEADPHONES_LOST);
+        }
+    }
+
+    /// `wait_for_lost_peer` for an app: after a key its sound waits for the
+    /// headphones that dropped out, and is given up when that is.
+    fn app_waits_for_headphones(&mut self) -> bool {
+        let pressed = |rt: &Runtime| rt.lost_peer.as_ref().is_some_and(|l| l.play.is_some());
+        if self.apps.sound_waits() && !pressed(self) {
+            self.wait_for_lost_peer();
+        }
+        let waits = pressed(self) && self.awaits_lost_peer();
+        let waited = std::mem::replace(&mut self.apps.waits, waits);
+        if waited && !waits && self.model.output == AudioOutput::Wired {
+            self.app_loses_headphones();
+        }
+        waits
+    }
+
+    /// A media button for an app in the dark: Wi-Fi comes back as when the
+    /// screen lights, and stays as long as after that.
+    fn app_needs_wifi(&mut self, now: Instant) {
+        if let Some(since) = self.dark_since.as_mut() {
+            *since = now;
+            self.wifi_idle_restore();
+        }
+    }
+
+    /// Since when an app has been silent on Bluetooth headphones that are
+    /// connected: their Play button works as long as after a pause of music.
+    pub(crate) fn app_headset_hold(&self) -> Option<Instant> {
+        let AudioOutput::Bluetooth(address) = &self.model.output else {
+            return None;
+        };
+        let mut devices = self.bt_state.devices.iter();
+        let connected = devices.any(|d| d.connected && d.address.eq_ignore_ascii_case(address));
+        self.apps.last_sound().filter(|_| connected)
     }
 
     /// `sink_volume` for an app, which the sleep timer fades out as music.
@@ -1102,10 +1279,6 @@ impl Runtime {
     }
 
     fn app_sound_pcm(&self) -> Result<Option<BluetoothPcm>, String> {
-        // Not on the speaker while headphones that dropped out may come back.
-        if self.awaits_lost_peer() {
-            return Err("Bluetooth headphones are still connecting".into());
-        }
         match &self.model.output {
             AudioOutput::Bluetooth(address) => self.bt_state.playback_pcm(address).map(Some),
             AudioOutput::Wired => Ok(None),
