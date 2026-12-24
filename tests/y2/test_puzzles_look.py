@@ -11,6 +11,8 @@ import re
 import time
 from pathlib import Path
 
+import pytest
+
 from mogrix.y2.hostsim import BACK, SELECT
 from tests.y2.puzhelpers import (
     FLOOD,
@@ -23,6 +25,7 @@ from tests.y2.puzhelpers import (
     SIZE,
     UNTANGLE,
     changed,
+    current,
     in_game,
     launch,
     menu,
@@ -640,4 +643,237 @@ def test_the_cursor_is_where_it_was_after_a_restart(tmp_path):
         assert sim.close() == 0
     with launch(lost) as sim:
         assert same(in_game(sim, lost, MINES), board), "lost Mines: cursor moved"
+        assert sim.close() == 0
+
+
+# Where games added after the first seven stand in the chooser, and clues that
+# lie where a frame round the cursor would be.
+DOMINOSA, GALAXIES, SLANT = 7, 9, 19
+MAGENTA = bytes((255, 0, 255))
+
+
+def open_added(sim, home, index, name):
+    """From the chooser of a first run, open a game added later."""
+    wait_picture(sim)
+    turn(sim, index)
+    tap(sim)
+    wait_until(f"{name} to open", lambda: current(home) == name)
+    return wait_picture(sim)
+
+
+def laid_out(home, name):
+    """(left, top, tile) of a game without a status line, as it is shown."""
+    log = (Path(home) / "app.log").read_text()
+    sizes = re.findall(rf"puzzles: {name} (\d+)x(\d+) tile (\d+)", log)
+    width, height, tile = (int(v) for v in sizes[-1])
+    return (WIDTH - width) // 2, (HEIGHT - height) // 2, tile
+
+
+def cursor_at(frame):
+    """The middle of what is drawn in the cursor's colour."""
+    found = [
+        divmod(at // 4, WIDTH)
+        for at in range(0, len(frame), 4)
+        if frame[at : at + 3] == MAGENTA
+    ]
+    assert len(found) >= 80, f"the cursor is hard to see: {len(found)} pixels"
+    ys, xs = zip(*found)
+    return (min(xs) + max(xs)) // 2, (min(ys) + max(ys)) // 2
+
+
+def every_place(sim, count):
+    """The picture with the cursor on each of its places, and where it is."""
+    frames = [sim.latest_frame()]
+    for _ in range(count - 1):
+        frames.append(turn(sim, 1))
+    return [(frame, cursor_at(frame)) for frame in frames]
+
+
+def disc(centre, radius):
+    """The points of a circle. Asked for half a pixel short of the circle's
+    own radius: further out its smoothed rim shows what is behind it."""
+    x, y = centre
+    reach = int(radius) + 1
+    return [
+        (x + i, y + j)
+        for j in range(-reach, reach + 1)
+        for i in range(-reach, reach + 1)
+        if i * i + j * j <= radius * radius
+    ]
+
+
+def differing(frame, other, points):
+    return [
+        p for p in points
+        if any(abs(a - b) > 3 for a, b in zip(pixel(frame, *p), pixel(other, *p)))
+    ]
+
+
+def farthest(places, point):
+    return max(
+        places,
+        key=lambda p: (p[1][0] - point[0]) ** 2 + (p[1][1] - point[1]) ** 2,
+    )[0]
+
+
+def covered(places, clues, skip=lambda centre, cursor: False):
+    """What is wrong where the cursor changes pixels of a clue. `clues` are
+    (name, middle, pixels)."""
+    wrong = []
+    for name, centre, points in clues:
+        clear = farthest(places, centre)
+        for frame, cursor in places:
+            lost = differing(frame, clear, points)
+            if lost and not skip(centre, cursor):
+                wrong.append(
+                    f"{name}: {len(lost)} of {len(points)} pixels gone with "
+                    f"the cursor at {cursor}"
+                )
+    return wrong
+
+
+def slant_clues(home):
+    """The clue circles of the saved game of Slant: (column, line, middle)."""
+    text = value(Path(home) / "slant.sav", "DESC")
+    w = int(re.match(r"\d+", value(Path(home) / "slant.sav", "PARAMS"))[0])
+    left, top, tile = laid_out(home, "slant")
+    at, found = 0, []
+    for letter in text:
+        if letter.isdigit():
+            y, x = divmod(at, w + 1)
+            found.append((x, y, (left + tile * (x + 1), top + tile * (y + 1))))
+            at += 1
+        else:
+            at += ord(letter) - ord("a") + 1
+    return found
+
+
+def test_slant_clues_stay_visible_under_the_cursor(tmp_path):
+    home = tmp_path / "home"
+    with launch(home) as sim:
+        open_added(sim, home, SLANT, "slant")
+        params = value(home / "slant.sav", "PARAMS")
+        w, h = (int(v) for v in re.match(r"(\d+)x(\d+)", params).groups())
+        left, top, tile = laid_out(home, "slant")
+        places = every_place(sim, w * h)
+        clues = [
+            (f"clue at corner {x},{y}", middle, disc(middle, tile // 3 - 0.5))
+            for x, y, middle in slant_clues(home)
+        ]
+        assert len(clues) > 20
+        wrong = covered(places, clues)
+        assert not wrong, f"{len(wrong)} times a clue is covered: {wrong[:5]}"
+
+        # The frame is still seen on all four sides of its square.
+        for k, (frame, _) in enumerate(places):
+            x, y = k % w, k // w
+            other = places[(k + w * h // 2) % (w * h)][0]
+            x0, y0 = left + tile * (x + 1), top + tile * (y + 1)
+            half, span = tile // 2, range(-10, 10)
+            for side, line in {
+                "left": [(x0 + d, y0 + half) for d in span],
+                "right": [(x0 + tile - d, y0 + half) for d in span],
+                "top": [(x0 + half, y0 + d) for d in span],
+                "bottom": [(x0 + half, y0 + tile - d) for d in span],
+            }.items():
+                assert bands(frame, other, line), (
+                    f"no frame to be seen at the {side} of square {x},{y}"
+                )
+
+        # And what Select did in the square under it.
+        turn(sim, 1)  # round to the first square
+        at = (0, 0)
+        for x, y in ((0, 0), (w - 1, 0), (w // 2, h // 2), (0, h - 1),
+                     (w - 1, h - 1)):
+            turn(sim, (y - at[1]) * w + x - at[0])
+            at = (x, y)
+            frame = changed(sim, lambda: tap(sim), "a line")
+            frame = sim.wait_stable(quiet=0.2, timeout=5)
+            x0, y0 = left + tile * (x + 1), top + tile * (y + 1)
+            for step in range(tile * 3 // 10, tile * 7 // 10 + 1):
+                assert any(
+                    luminance(pixel(frame, x0 + step + d, y0 + step)) < 0.1
+                    for d in (-1, 0, 1)
+                ), f"the line in square {x},{y} is not to be seen"
+        assert sim.close() == 0
+
+
+def dominosa_clues(places, home):
+    """Each number, with 1 px about it."""
+    left, top, tile = laid_out(home, "dominosa")
+    n = int(re.match(r"\d+", value(home / "dominosa.sav", "PARAMS"))[0])
+    found = []
+    for y in range(n + 1):
+        for x in range(n + 2):
+            middle = (left + tile * 3 // 4 + tile * x + tile // 2,
+                      top + tile * 3 // 4 + tile * y + tile // 2)
+            clear = farthest(places, middle)
+            reach = range(-tile // 4 - 1, tile // 4 + 2)
+            back = pixel(clear, middle[0] + reach[0], middle[1] + reach[0])
+            ink = [
+                (i, j)
+                for i in (middle[0] + d for d in reach)
+                for j in (middle[1] + d for d in reach)
+                if pixel(clear, i, j) != back
+            ]
+            assert ink, f"no number at {x},{y}"
+            xs, ys = zip(*ink)
+            found.append((
+                f"number {x},{y}", middle,
+                [(i, j) for i in range(min(xs) - 1, max(xs) + 2)
+                 for j in range(min(ys) - 1, max(ys) + 2)],
+            ))
+    return found
+
+
+def galaxies_dots(places, radius):
+    found = []
+    for frame, _ in places:
+        for x, y, width in blobs(frame, b"\xff\xff\xff"):
+            # The white inside of a whole dot, inside its black edge.
+            if abs(width - (2 * radius - 1)) <= 2 and not any(
+                    near((x, y), dot, 4) for dot in found):
+                found.append((x, y))
+    return found
+
+
+@pytest.mark.parametrize("name", ["galaxies", "dominosa"])
+def test_the_cursor_never_covers_a_clue(tmp_path, name):
+    home = tmp_path / "home"
+    with launch(home) as sim:
+        open_added(sim, home, {"galaxies": GALAXIES, "dominosa": DOMINOSA}[name],
+                   name)
+        params = value(home / f"{name}.sav", "PARAMS")
+        _, _, tile = laid_out(home, name)
+        if name == "dominosa":
+            n = int(re.match(r"\d+", params)[0])
+            places = every_place(sim, (2 * n + 3) * (2 * n + 1))
+            clues = dominosa_clues(places, home)
+            wrong = covered(places, clues)
+        else:
+            w, h = (int(v) for v in re.match(r"(\d+)x(\d+)", params).groups())
+            places = every_place(sim, (2 * w - 1) * (2 * h - 1))
+            radius = tile // 4
+            dots = galaxies_dots(places, radius)
+            assert len(dots) >= 8, f"only {len(dots)} dots"
+            clues = [(f"dot at {d}", d, disc(d, radius - 0.5)) for d in dots]
+            # The game colours in the dot the cursor is on: that one is to be
+            # whole, one colour inside its black edge.
+            wrong = covered(places, clues,
+                            lambda dot, cursor: near(dot, cursor, 4))
+            on = 0
+            for frame, cursor in places:
+                for x, y in (d for d in dots if near(d, cursor, 4)):
+                    on += 1
+                    inside = {pixel(frame, *p) for p in disc((x, y), radius - 1)}
+                    edge = [
+                        min(luminance(pixel(frame, x + i * r, y + j * r))
+                            for r in (radius - 1, radius, radius + 1))
+                        for i, j in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                    ]
+                    assert len(inside) == 1 and max(edge) < 0.2, (
+                        f"the dot under the cursor at {cursor} is covered"
+                    )
+            assert on == len(dots), "not every dot has had the cursor"
+        assert not wrong, f"{len(wrong)} times a clue is covered: {wrong[:5]}"
         assert sim.close() == 0
