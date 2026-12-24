@@ -765,3 +765,78 @@ text_replacements:
               }
               if track.is_radio() && reborn_platform::fm::is_fm(&track.path.to_string_lossy()) {
     expected_count: 1
+
+  # A short delay (task N13). An app's sound is known to be our WAV and waits little: fewer
+  # blocks in its Playback, and a way of its own into the decoder. Music and radio keep theirs.
+  - file: app/reborn/src/playback.rs
+    match: |2
+          pub fn spawn(log: Observer, cache: PathBuf) -> Result<Self, String> {
+              Self::with_sink(
+                  log,
+    replace: |2
+          pub fn spawn(log: Observer, cache: PathBuf) -> Result<Self, String> {
+              Self::spawn_queued(log, cache, QUEUE)
+          }
+          /// `blocks`: how many decoded blocks may wait for the sink (mogrix).
+          pub fn spawn_queued(log: Observer, cache: PathBuf, blocks: usize) -> Result<Self, String> {
+              Self::with_queue(
+                  blocks,
+                  log,
+    expected_count: 1
+  - file: app/reborn/src/playback.rs
+    match: |2
+          pub(crate) fn with_sink(
+              log: Observer,
+              cache: PathBuf,
+              factory: SinkFactory,
+          ) -> Result<Self, String> {
+    replace: |2
+          #[cfg(test)]
+          pub(crate) fn with_sink(
+              log: Observer,
+              cache: PathBuf,
+              factory: SinkFactory,
+          ) -> Result<Self, String> {
+              Self::with_queue(QUEUE, log, cache, factory)
+          }
+          /// Keeps the decoder from its next block for as long as this is held (mogrix).
+          #[cfg(test)]
+          pub(crate) fn stall_decoder(&self) -> impl Sized + '_ {
+              self.upcoming.lock().unwrap()
+          }
+          pub(crate) fn with_queue(
+              blocks: usize,
+              log: Observer,
+              cache: PathBuf,
+              factory: SinkFactory,
+          ) -> Result<Self, String> {
+    expected_count: 1
+  - file: app/reborn/src/playback.rs
+    match: |2
+              let (pt, pr) = sync_channel::<Stream>(8);
+    replace: |2
+              let (pt, pr) = sync_channel::<Stream>(blocks);
+    expected_count: 1
+  - file: app/reborn/src/playback.rs
+    match: |
+      const LEVEL_RAISE_FADE_MS: u32 = 2000;
+    replace: |
+      const LEVEL_RAISE_FADE_MS: u32 = 2000;
+      /// How many decoded blocks of music or radio may wait for the sink (mogrix).
+      pub(crate) const QUEUE: usize = 8;
+    expected_count: 1
+  - file: crates/reborn-media/src/native.rs
+    match: |2
+          fn open_named(
+    replace: |2
+          /// An app's sound (mogrix).
+          pub fn open_app_stream(
+              pipe: std::os::fd::BorrowedFd<'_>,
+              spec: OutputSpec,
+              dsp: DspConfig,
+              cancel: Cancel,
+          ) -> Result<Self, String> {
+              Self::open_stream(pipe, spec, dsp, cancel)
+          }
+          fn open_named(
+    expected_count: 1

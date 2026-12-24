@@ -1,27 +1,31 @@
 //! The feeder between an app's sound pipe and the decoder's stream (mogrix).
 //! Real pipes, an injected clock, no sound device. Then what plays the streams,
 //! with a pretend sink that keeps all it is given.
-use super::{AppPlayer, AppSound, Clock, Outlet, Output, KEPT};
+use super::{AppPlayer, AppSound, Clock, Outlet, Output, FRAME, KEPT, RATE};
 use crate::app_manager::{starting, AppManager};
 use crate::eq_files::LoadedDsp;
-use crate::playback::Playback;
+use crate::playback::{LoadRequest, Playback};
 use crate::volume::decode;
 use mogrix_apphost::sys::sized_pipe;
 use reborn_audio::{AudioSink, Parameters, SinkSpec};
 use reborn_core::{eq::EqProfile, volume_gain, AppModel, AudioOutput, BluetoothPcm};
 use reborn_core::{AppsRequest, EqBand, NormalizedInput, PhysicalControl};
-use reborn_core::{PcmFormat, ReplayGainMode, Screen, Settings};
+use reborn_core::{PcmFormat, QueueEntryId, ReplayGainMode, Screen, Settings, Track};
+use reborn_media::{Cancel, Decoder, DspConfig, OutputSpec};
 use reborn_observability::Observer;
 use reborn_ui::Ui;
 use std::{
     fs,
     io::{ErrorKind, PipeReader, PipeWriter, Read, Write},
-    os::unix::fs::{symlink, PermissionsExt},
-    path::PathBuf,
+    os::{
+        fd::AsFd,
+        unix::fs::{symlink, PermissionsExt},
+    },
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -411,6 +415,55 @@ struct Opened {
     closed: bool,
 }
 
+/// Lets a sink take only as many frames as a test says, so that the test and
+/// not the machine sets the pace. It begins open.
+struct Gate {
+    /// How many more may be taken. `None`: all.
+    allowed: Mutex<Option<usize>>,
+    changed: Condvar,
+    /// How many frames `count_up` has written.
+    written: AtomicUsize,
+    /// The most frames that ever waited between the app and the sink.
+    waited: AtomicUsize,
+}
+
+impl Gate {
+    fn new() -> Gate {
+        Gate {
+            allowed: Mutex::new(None),
+            changed: Condvar::new(),
+            written: AtomicUsize::new(0),
+            waited: AtomicUsize::new(0),
+        }
+    }
+
+    fn close(&self) {
+        *self.allowed.lock().unwrap() = Some(0);
+    }
+
+    fn open(&self) {
+        *self.allowed.lock().unwrap() = None;
+        self.changed.notify_all();
+    }
+
+    fn allow(&self, frames: usize) {
+        *self.allowed.lock().unwrap().as_mut().unwrap() += frames;
+        self.changed.notify_all();
+    }
+
+    /// Waits until some of `frames` may be taken. How many.
+    fn take(&self, frames: usize) -> usize {
+        let allowed = self.allowed.lock().unwrap();
+        let shut = |allowed: &mut Option<usize>| *allowed == Some(0);
+        let mut allowed = self.changed.wait_while(allowed, shut).unwrap();
+        let take = allowed.map_or(frames, |most| most.min(frames));
+        if let Some(left) = allowed.as_mut() {
+            *left -= take;
+        }
+        take
+    }
+}
+
 /// An output that makes no sound.
 struct Pretend {
     log: Observer,
@@ -421,6 +474,7 @@ struct Pretend {
     broken: Arc<AtomicBool>,
     /// The sinks take one frame at a time.
     slow: Arc<AtomicBool>,
+    gate: Arc<Gate>,
 }
 
 struct PretendSink {
@@ -429,6 +483,7 @@ struct PretendSink {
     format: PcmFormat,
     rate: u32,
     slow: Arc<AtomicBool>,
+    gate: Arc<Gate>,
 }
 
 impl AudioSink for PretendSink {
@@ -447,6 +502,7 @@ impl AudioSink for PretendSink {
             thread::sleep(Duration::from_millis(1));
             take = 1;
         }
+        take = take.min(self.gate.take(pcm.len() / self.format.bytes_per_frame()));
         let full = match self.format {
             PcmFormat::S16LE => 32_768.0,
             PcmFormat::S24LE => 8_388_608.0,
@@ -461,6 +517,11 @@ impl AudioSink for PretendSink {
         let kept = &mut self.opened.lock().unwrap()[self.number].frames;
         let before = kept.len();
         kept.extend(frames);
+        if let Some(first) = kept.get(before) {
+            let written = self.gate.written.load(Ordering::Relaxed);
+            let waited = written.saturating_sub(place(first));
+            self.gate.waited.fetch_max(waited, Ordering::Relaxed);
+        }
         Ok(kept.len() - before)
     }
 
@@ -489,6 +550,7 @@ impl Pretend {
             asked: Arc::default(),
             broken: Arc::default(),
             slow: Arc::default(),
+            gate: Arc::new(Gate::new()),
         }
     }
 
@@ -498,10 +560,12 @@ impl Pretend {
 }
 
 impl Outlet for Pretend {
-    fn playback(&self) -> Result<Playback, String> {
+    fn playback(&self, blocks: usize) -> Result<Playback, String> {
         let (opened, asked) = (Arc::clone(&self.opened), Arc::clone(&self.asked));
         let (broken, slow) = (Arc::clone(&self.broken), Arc::clone(&self.slow));
-        Playback::with_sink(
+        let gate = Arc::clone(&self.gate);
+        Playback::with_queue(
+            blocks,
             self.log.clone(),
             self.folder.0.clone(),
             Box::new(move |spec, _, _| {
@@ -521,6 +585,7 @@ impl Outlet for Pretend {
                     format: spec.format,
                     rate: spec.rate,
                     slow: Arc::clone(&slow),
+                    gate: Arc::clone(&gate),
                 }))
             }),
         )
@@ -570,9 +635,13 @@ struct Listener {
 impl Listener {
     /// At full volume, which the owner has agreed to.
     fn new() -> Listener {
+        Listener::with_clock(Arc::new(Instant::now))
+    }
+
+    fn with_clock(clock: Clock) -> Listener {
         let (read, app) = sized_pipe(16 * 1024).unwrap();
         Listener {
-            player: AppPlayer::new(AppSound::start(read).unwrap()),
+            player: AppPlayer::new(AppSound::start_with(read, clock).unwrap()),
             app: Some(app),
             outlet: Pretend::new(),
             settings: Settings {
@@ -616,6 +685,32 @@ impl Listener {
         writer(self.app.as_ref().unwrap().try_clone().unwrap(), bytes)
     }
 
+    /// Has the app write `frames` numbered frames as fast as it can.
+    fn count_up(&self, frames: usize) {
+        let mut app = self.app.as_ref().unwrap().try_clone().unwrap();
+        let gate = Arc::clone(&self.outlet.gate);
+        thread::spawn(move || {
+            for first in (0..frames).step_by(64) {
+                let part = numbered(first..frames.min(first + 64));
+                if app.write_all(&part).is_err() {
+                    break;
+                }
+                let count = part.len() / FRAME;
+                gate.written.fetch_add(count, Ordering::Relaxed);
+            }
+        });
+    }
+
+    /// All that the first sink took is numbered from 0, with nothing lost,
+    /// repeated or put between.
+    fn assert_whole(&self, frames: usize) {
+        let opened = self.outlet.opened.lock().unwrap();
+        let heard = &opened[0].frames;
+        let wrong = heard.iter().enumerate().find(|(n, f)| place(f) != *n);
+        assert_eq!(wrong, None, "of {} frames", heard.len());
+        assert_eq!(heard.len(), frames);
+    }
+
     /// The app writes this and ends. All that its sink was given.
     fn hear(&mut self, bytes: Vec<u8>) -> Vec<[f64; 2]> {
         self.write(bytes);
@@ -650,6 +745,24 @@ fn sides(left: i16, right: i16, frames: usize) -> Vec<u8> {
     [left.to_le_bytes(), right.to_le_bytes()]
         .concat()
         .repeat(frames)
+}
+
+/// Frames that each say which they are: the left side counts in 32768s.
+fn numbered(frames: std::ops::Range<usize>) -> Vec<u8> {
+    let side = |n: usize| (n as i16).to_le_bytes();
+    frames
+        .flat_map(|n| [side(n >> 15), side(n & 0x7fff)].concat())
+        .collect()
+}
+
+/// Which frame of `numbered` this is.
+fn place([left, right]: &[f64; 2]) -> usize {
+    let side = |value: &f64| (value * 32_768.0).round() as usize;
+    side(left) << 15 | side(right)
+}
+
+fn milliseconds(frames: usize) -> usize {
+    frames * 1000 / RATE as usize
 }
 
 fn loudness(frames: &[[f64; 2]]) -> f64 {
@@ -843,7 +956,7 @@ fn quiet_drops_what_waits() {
 #[test]
 fn the_music_hears_nothing_of_it() {
     let mut listener = Listener::new();
-    let music = listener.outlet.playback().unwrap();
+    let music = listener.outlet.playback(8).unwrap();
     assert_eq!(listener.hear(level(HALF, 20_000)).len(), 20_000);
     assert!(music.events.try_recv().is_err());
     assert_eq!(music.audio_state()["state"], "stopped");
@@ -862,6 +975,203 @@ fn a_silent_app_keeps_no_output() {
     listener.tick(ended + KEPT);
     assert!(listener.player.playback.is_none());
     assert!(listener.outlet.opened.lock().unwrap()[0].closed);
+}
+
+/// How many frames the sound device takes at once.
+const PERIOD: usize = 1024;
+
+#[test]
+fn at_most_350_ms_wait_before_the_sink() {
+    let mut listener = Listener::new();
+    let gate = Arc::clone(&listener.outlet.gate);
+    gate.close();
+    listener.count_up(4 * RATE as usize);
+    // The sink takes sound no faster than it is played. A machine that is busy
+    // makes it slower, which only lets more wait: what is counted is sound that
+    // the app has written and the sink has not had, not time.
+    for _ in 0..60 {
+        gate.allow(PERIOD);
+        listener.tick(Instant::now());
+        thread::sleep(Duration::from_micros(23_220));
+    }
+    let waited = milliseconds(gate.waited.load(Ordering::Relaxed));
+    gate.open();
+    listener.app = None;
+    listener.until("the rest is not heard", |l| {
+        l.frames(0) > 0 && l.player.stream.is_none()
+    });
+    listener.assert_whole(4 * RATE as usize);
+    assert!(waited <= 350, "{waited} ms waited before the sink");
+}
+
+#[test]
+fn a_short_sound_is_heard_at_once() {
+    /// 50 ms.
+    const SHORT: usize = 2205;
+    // A busy machine can make one try late, so the best of several counts. That
+    // the sound is heard at all does not depend on time: this clock stands
+    // still, so that no gap ever ends the stream.
+    let mut best = LIMIT;
+    for _ in 0..20 {
+        let start = Instant::now();
+        let mut listener = Listener::with_clock(Arc::new(move || start));
+        listener.count_up(SHORT);
+        listener.until("the sound waits for the end of its stream", |l| {
+            l.frames(0) >= SHORT
+        });
+        best = best.min(start.elapsed());
+        assert!(listener.player.stream.is_some());
+        listener.assert_whole(SHORT);
+        if best <= Duration::from_millis(350) {
+            return;
+        }
+    }
+    panic!("heard after {best:?} at best");
+}
+
+#[test]
+fn the_sound_does_not_stutter() {
+    /// How late the decoder is, in frames: one block of music, which is four of
+    /// an app's, and one period of the sound device. 116 ms.
+    const LATE: usize = 4096 + PERIOD;
+    let mut listener = Listener::new();
+    let gate = Arc::clone(&listener.outlet.gate);
+    gate.close();
+    listener.count_up(2 * RATE as usize);
+    for round in 0..7 {
+        let taken = round * LATE;
+        // It has caught up. Only then is it late again, however long that takes.
+        listener.until("too little can wait for a late decoder", |l| {
+            let decoded = l.outlet.log.metric("ffmpeg_frames_decoded") as usize;
+            decoded >= taken + LATE
+        });
+        let playback = listener.player.playback.as_ref().unwrap();
+        let late = playback.stall_decoder();
+        gate.allow(LATE);
+        wait_for("the sink ran dry", || listener.frames(0) == taken + LATE);
+        drop(late);
+    }
+    gate.open();
+    listener.app = None;
+    listener.until("the rest is not heard", |l| l.player.stream.is_none());
+    listener.assert_whole(2 * RATE as usize);
+}
+
+/// A WAV header for S16LE, or for as many bits as said.
+fn wav(rate: u32, channels: u16, bits: u16, length: u32) -> Vec<u8> {
+    let frame = channels * bits / 8;
+    let mut header = header();
+    header[22..24].copy_from_slice(&channels.to_le_bytes());
+    header[24..28].copy_from_slice(&rate.to_le_bytes());
+    header[28..32].copy_from_slice(&(rate * u32::from(frame)).to_le_bytes());
+    header[32..34].copy_from_slice(&frame.to_le_bytes());
+    header[34..36].copy_from_slice(&bits.to_le_bytes());
+    header[40..].copy_from_slice(&length.to_le_bytes());
+    header
+}
+
+/// A pipe that holds all of `bytes` and then ends.
+fn filled(bytes: &[u8]) -> PipeReader {
+    let (read, mut write) = sized_pipe(1 << 20).unwrap();
+    write.write_all(bytes).unwrap();
+    read
+}
+
+fn at_48000() -> (OutputSpec, DspConfig, Cancel) {
+    let format = PcmFormat::S16LE;
+    let spec = OutputSpec {
+        rate: 48_000,
+        format,
+    };
+    (spec, DspConfig::with_volume(100), Cancel::new().unwrap())
+}
+
+fn mp3() -> Vec<u8> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::read(root.join("assets/fixtures/tone.mp3")).unwrap()
+}
+
+#[test]
+fn only_our_wav_header_is_taken() {
+    let open = |bytes: &[u8]| {
+        let (spec, dsp, cancel) = at_48000();
+        let pipe = filled(bytes);
+        Decoder::open_app_stream(pipe.as_fd(), spec, dsp, cancel).map(drop)
+    };
+    let sound = numbered(0..20_000);
+    assert_eq!(open(&[header(), sound.clone()].concat()), Ok(()));
+    for (what, header) in [
+        ("a rate", wav(48_000, 2, 16, u32::MAX)),
+        ("one side", wav(44_100, 1, 16, u32::MAX)),
+        ("24 bits", wav(44_100, 2, 24, u32::MAX)),
+        ("a length", wav(44_100, 2, 16, 80_000)),
+        ("an MP3", mp3()),
+        ("nothing", Vec::new()),
+        ("half a header", header()[..20].to_vec()),
+    ] {
+        let bytes = [header, sound.clone()].concat();
+        assert!(open(&bytes).is_err(), "{what} was taken");
+    }
+    assert!(open(&[]).is_err());
+}
+
+#[test]
+fn radio_and_music_buffer_as_before() {
+    // How much is read to open a stream, how large each of its blocks is, and
+    // how much has been read after 32. The pipe is full before that starts,
+    // so all of this is the same each time.
+    let buffers = |bytes: &[u8]| {
+        let (spec, dsp, cancel) = at_48000();
+        let mut pipe = filled(bytes);
+        let mut decoder = Decoder::open_stream(pipe.as_fd(), spec, dsp, cancel).unwrap();
+        let opened = decoder.metadata.io_bytes as usize;
+        let block = |_| decoder.read().unwrap().unwrap().frames;
+        let blocks: Vec<u64> = (0..32).map(block).collect();
+        drop(decoder);
+        let mut rest = Vec::new();
+        pipe.read_to_end(&mut rest).unwrap();
+        (opened, blocks, bytes.len() - rest.len())
+    };
+    // The tuner's, as arecord sends it, and a station's.
+    let tuner = [wav(48_000, 2, 16, u32::MAX), numbered(0..200_000)].concat();
+    assert_eq!(buffers(&tuner), (294_912, vec![4096; 32], 557_056));
+    let station = mp3().repeat(25);
+    assert_eq!(buffers(&station), (32_768, vec![4096; 32], 65_536));
+
+    // Music: nine blocks are decoded before the sink takes anything. One is being
+    // written, seven wait beside the word that there is no cover, and one is in
+    // the decoder's hand.
+    let outlet = Pretend::new();
+    outlet.gate.close();
+    let song = outlet.folder.0.join("song.wav");
+    let length = 4 * 100_000;
+    let bytes = [wav(44_100, 2, 16, length), numbered(0..100_000)].concat();
+    fs::write(&song, bytes).unwrap();
+    let mut music = outlet.playback(crate::playback::QUEUE).unwrap();
+    let request = LoadRequest {
+        track: Track {
+            source_id: "internal".into(),
+            path: song,
+            ..Track::default()
+        },
+        music_root: outlet.folder.0.clone(),
+        entry_id: QueueEntryId(1),
+        queue: Vec::new(),
+        queue_entry_ids: Vec::new(),
+        position: 0,
+        spec: wired_spec(),
+        generation: 1,
+        dsp: DspConfig::with_volume(100),
+        gapless_enabled: false,
+        id: 1,
+        fade_in: false,
+    };
+    music.load_with_gapless(request).unwrap();
+    let decoded = || outlet.log.metric("ffmpeg_frames_decoded") as usize;
+    wait_for("fewer blocks wait", || decoded() >= 9 * 4096);
+    thread::sleep(10 * MOMENT);
+    assert_eq!(decoded(), 9 * 4096);
+    outlet.gate.open();
 }
 
 /// Has the test app, which plays a tone, installed as Clock in this folder.
