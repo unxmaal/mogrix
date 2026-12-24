@@ -1175,6 +1175,12 @@ static int tile_for(const game *g, const game_params *params)
     return ts;
 }
 
+/* Sizes that are not offered, by game and parameters. */
+static const struct slow_size { const game *g; const char *params; }
+slow_sizes[] = {
+    { NULL, NULL },
+};
+
 static int add_presets(const struct preset_menu *m, struct preset *out, int n,
                        int room)
 {
