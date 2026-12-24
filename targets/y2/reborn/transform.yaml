@@ -1241,7 +1241,29 @@ text_replacements:
           /// The worker's thread is ending: its last beat is owed by nobody. Only that thread may
           /// call this, as the last thing it does. A panic skips it, and so is still reported.
           pub fn worker_ended(&self, worker: &str) {
-              let _ = worker;
+              if let Ok(mut s) = self.0.state.lock() {
+                  s.heartbeats.remove(worker);
+              }
           }
           pub fn health(&self) -> Value {
+    expected_count: 1
+  - file: app/reborn/src/playback.rs
+    match: |2
+                  .spawn(move || decode_worker.run())
+    replace: |2
+                  .spawn(move || {
+                      let log = decode_worker.dl.clone();
+                      decode_worker.run();
+                      log.worker_ended("playback")
+                  })
+    expected_count: 1
+  - file: app/reborn/src/playback.rs
+    match: |2
+                  .spawn(move || output_worker.run())
+    replace: |2
+                  .spawn(move || {
+                      let log = output_worker.al.clone();
+                      output_worker.run();
+                      log.worker_ended("audio")
+                  })
     expected_count: 1
