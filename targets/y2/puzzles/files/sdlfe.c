@@ -834,10 +834,46 @@ static void message(const char *s)
     present();
 }
 
+/*
+ * Sizes that are not offered, by game and parameters: the worst of 300 boards
+ * takes over 2 s on a 1.3 GHz Cortex-A7 (docs/y2/evidence/A7.md), and CLOSE
+ * is not answered meanwhile.
+ */
+static const struct slow_size { const game *g; const char *params; }
+slow_sizes[] = {
+    { &lightup, "14x14b20s2d2" },
+    { &dominosa, "6de" },
+    { &palisade, "15x12n10" },
+    { &pearl, "10x10de" }, { &pearl, "10x10dt" },
+    { &pearl, "12x8de" }, { &pearl, "12x8dt" },
+    { &tracks, "15x15dh" },
+};
+
+static bool is_slow(const game *g, const game_params *params)
+{
+    char *text = g->encode_params(params, true);
+    bool slow = false;
+    int i;
+    for (i = 0; i < (int)lenof(slow_sizes); i++)
+        if (slow_sizes[i].g == g && !strcmp(slow_sizes[i].params, text))
+            slow = true;
+    sfree(text);
+    return slow;
+}
+
 static void new_game(void)
 {
     Uint32 start = SDL_GetTicks();
     message("New puzzle...");
+    /* A saved game may hold a size that is no longer offered. */
+    game_params *params = midend_get_params(fe->me);
+    const game *g = games[fe->game].g;
+    if (is_slow(g, params)) {
+        game_params *usual = g->default_params();
+        midend_set_params(fe->me, usual);
+        g->free_params(usual);
+    }
+    g->free_params(params);
     midend_new_game(fe->me);
     fprintf(stderr, "puzzles: generated in %u ms\n", SDL_GetTicks() - start);
     fit();
@@ -1186,7 +1222,8 @@ static int add_presets(const struct preset_menu *m, struct preset *out, int n,
             if (games[fe->game].g == &mines &&
                 (!strstr(e->title, "Squares") || strstr(e->title, "wrap")))
                 continue;
-            if (tile_for(games[fe->game].g, e->params) >= MIN_TILE) {
+            if (tile_for(games[fe->game].g, e->params) >= MIN_TILE &&
+                !is_slow(games[fe->game].g, e->params)) {
                 out[n].title = e->title;
                 out[n].id = e->id;
                 out[n++].params = e->params;
@@ -1202,12 +1239,23 @@ static bool choose_size(void)
     struct preset p[24];
     const char *titles[24];
     int i, ids, pick, n, at = 0;
+    const game *g = games[fe->game].g;
+    game_params *d = g->default_params();
+    char *usual = g->encode_params(d, true);
+    g->free_params(d);
     n = add_presets(midend_get_presets(fe->me, &ids), p, 0, (int)lenof(p));
+    /* On the size now played or, if that is not offered, the usual one. */
     for (i = 0; i < n; i++) {
+        char *text = g->encode_params(p[i].params, true);
         titles[i] = p[i].title;
+        if (!strcmp(text, usual))
+            at = i;
+        sfree(text);
+    }
+    sfree(usual);
+    for (i = 0; i < n; i++)
         if (p[i].id == midend_which_preset(fe->me))
             at = i;
-    }
     if (!n)
         return false;
     pick = menu("Size", titles, n, at);
