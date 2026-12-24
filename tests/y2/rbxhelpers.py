@@ -100,9 +100,9 @@ def hide_with_select_down(sim: HostSim, menu: bytes) -> None:
     assert same(sim.wait_stable(quiet=0.5, timeout=5), menu)
 
 
-def save_picture(sim: HostSim, name: str, frame=None) -> None:
-    SHOTS.mkdir(parents=True, exist_ok=True)
-    sim.save_png(SHOTS / f"{name}.png", frame)
+def save_picture(sim: HostSim, name: str, frame=None, folder=SHOTS) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    sim.save_png(folder / f"{name}.png", frame)
 
 
 def wakeups(sim: HostSim) -> int:
