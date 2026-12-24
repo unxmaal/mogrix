@@ -1034,6 +1034,16 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Green: The recipe takes `private:y2-spotify-0.1.0-38c40432.tar.gz`, sha256 `0de67e77e345e402e17657426a850929acefd9ec00527ab2e22e79fe99442b10`, with the owner's yes. The rules of A17 stay: no network in any test, no real key, no Soloist.
 - Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml; uv run mogrix y2 build spotify --target host; uv run mogrix y2 build spotify --target arm; uv run pytest -q tests/y2/test_spotify.py`
 
+### A20 A changed app has a new version
+- Kind: code
+- Who: sonnet
+- Needs: A18
+- Files: `targets/y2/rockbox_chopper/recipe.yaml`, `targets/y2/rockbox_invadrox/recipe.yaml`, `targets/y2/rockbox_rockblox/recipe.yaml`, `targets/y2/rockbox_bubbles/recipe.yaml`, `targets/y2/rockbox_jewels/recipe.yaml`, `targets/y2/rockbox_metronome/recipe.yaml`, `tools/y2/check_versions.py`, `tests/y2/test_check_versions.py`
+- Red: `test_same_version_with_another_build_is_refused`, `test_same_file_again_is_fine`, `test_new_version_and_new_app_are_fine`, `test_a_name_it_cannot_read_is_refused`, `test_rockbox_is_newer_than_image_d` (each recipe's version is above 0.1.0)
+- Fails with: `NotImplementedError`; the version is 0.1.0
+- Green: The Apps screen does not offer a waiting file of the version that is installed, so whoever has Chopper or Invadrox 0.1.0 from image D would never be offered the build that keeps the scores. All six recipes become version 0.1.1; the source archives stay. `tools/y2/check_versions.py OLD_FOLDER NEW_FOLDER` compares the names of the `.run` files (`<id>-<version>-<build>.run`): the same id and version with another build is an error, one line for each, exit 1. Run it before an image folder is sealed.
+- Test: `uv run pytest -q tests/y2/test_check_versions.py`
+
 ## Lane R: Reborn
 
 One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic goes in new files under `targets/y2/reborn/files/`. Keep each edit to an upstream file under about ten lines, with `expected_count: 1`. Before any Cargo command here run `export PKG_CONFIG_PATH=/mnt/build/y2/prefix/hostlibs/lib/pkgconfig LD_LIBRARY_PATH=/mnt/build/y2/prefix/hostlibs/lib`: with Ubuntu's FFmpeg 6, 48 of Reborn's sound and film tests fail (O4). Always run Reborn's Cargo commands from inside its folder, or Cargo misses the vendored crates. `files/<name>.rs` is added as module `<name>` in the `src/` folder of the crate it belongs to: names starting `core_` go to `crates/reborn-core`, `ui_` to `crates/reborn-ui`, and `app_` to `app/reborn`. Every task must also leave `cargo +1.99.0 check --workspace --all-targets` passing. Reborn's own style rules apply: run `cargo fmt` and `clippy` on the transformed tree. Unmodified Reborn (84d58ab9) already has 14 `cargo fmt` hunks in seven files; add none. Run the whole `architecture_guard` test, not one test of it: it also reads our test files, and forbids file, process and time calls in `reborn-core` and `reborn-ui` that a test may be tempted to use. Run Cargo with `-j 4`.
@@ -1196,7 +1206,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 ### R17 Image E: all apps, with sound
 - Kind: check
 - Who: sonnet
-- Needs: R16, N14, R18, A18, A19
+- Needs: R16, N14, N15, R18, A18, A19, A20
 - Do: As R15, but from the real rules, so with N8 and N9, on Y2Linux e4408f24 with the local commit 2d5a4979. ARM bundles of all apps: LBreakoutHD, Puzzles, the five Rockbox games, Metronome and Spotify. Run each from its installed bundle in the emulator, without a network. Prove the way back to C, and the update from D with saved scores. Put it in the new folder `$W/friday-apps-e`, built like `friday-apps`, which stays as it is until the owner has the new one. Record everything in `docs/y2/evidence/R17.md`.
 - Test: `test -s docs/y2/evidence/R17.md && cd /mnt/build/y2/friday-apps-e && sha256sum --quiet -c SHA256SUMS`
 
@@ -1430,6 +1440,16 @@ Reborn's FM radio is the pattern: a pipe from `arecord` into `Decoder::open_stre
 - Fails with: the limits are 64 files and 32 processes
 - Green: 256 open files and 64 processes (threads count) for every app. Reason, measured in an emulated player on 2026-12-24: Spotify's Soloist, only waiting to be paired, has 31 files open in one process, and with its app 13 threads; playback adds connections, cache files and sound threads, not measured yet. The limits stay hard limits, set before the change of user as now. Correct every comment and document that names the old numbers.
 - Test: `cargo +1.99.0 test --offline --manifest-path targets/y2/apphost/Cargo.toml --features testkit --test spawn; A=$?; cargo +1.99.0 build --offline --manifest-path targets/y2/apphost/Cargo.toml --features testkit --bins; uv run pytest -q tests/y2/test_hostsim.py; B=$?; uv run mogrix y2 reborn; cd /mnt/build/y2/ours/Y2Reborn && export PKG_CONFIG_PATH=/mnt/build/y2/prefix/hostlibs/lib/pkgconfig LD_LIBRARY_PATH=/mnt/build/y2/prefix/hostlibs/lib && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_manager && [ $A$B = 00 ]`
+
+### N15 Health stays good after an app's sound
+- Kind: code
+- Who: sonnet
+- Needs: R18
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_sound_output_tests.rs` or another of our test files there
+- Red: `a_worker_that_ended_owes_no_heartbeat` (Observer, with a deadline of 0), `an_apps_player_that_closed_owes_nothing` (an app's `AppPlayer` played, was silent for `KEPT` and closed: neither `audio` nor `playback` is owed), `an_app_that_dies_owes_nothing` (the player is dropped in the middle of a sound), `music_after_an_app_is_watched_again` (Reborn's own player beats as before)
+- Fails with: `audio` and `playback` are still owed after the app's player has ended
+- Green: An app has a `Playback` of its own, and its two threads use the same heartbeat names as Reborn's own. When they end, the last beat stays (the guard of `Observer::idle` even writes a new one as it is dropped), and Reborn's own threads are idle, so nobody renews it: 10 to 20 seconds later `health` is `failed` with `worker_audio: heartbeat deadline exceeded`, an ERROR is logged and a diagnostic bundle is written. Found in the emulated image E (R17). Add a way to `Observer` to end a worker, and call it as the last thing that the decoder thread and the output thread do, on every way out. A beat of Reborn's own thread that is removed by chance comes back with its next pass. No sleeps of 10 s in tests: ask the `Observer` what is owed.
+- Test: `uv run mogrix y2 reborn; cd /mnt/build/y2/ours/Y2Reborn && export PKG_CONFIG_PATH=/mnt/build/y2/prefix/hostlibs/lib/pkgconfig LD_LIBRARY_PATH=/mnt/build/y2/prefix/hostlibs/lib && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn-observability; A=$?; cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_sound && [ $A = 0 ]`
 
 ### N11 Sound on the player
 - Kind: check
