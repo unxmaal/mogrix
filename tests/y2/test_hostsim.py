@@ -19,7 +19,16 @@ from pathlib import Path
 
 import pytest
 
-from mogrix.y2.hostsim import BACK, SELECT, AppEnded, HostSim, ProtocolError
+from mogrix.y2.hostsim import (
+    BACK,
+    NEXT,
+    PLAY_PAUSE,
+    PREVIOUS,
+    SELECT,
+    AppEnded,
+    HostSim,
+    ProtocolError,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 TESTAPP = REPO / "targets/y2/apphost/target/debug/mogrix-testapp"
@@ -718,3 +727,299 @@ def test_the_app_dies_with_the_process_that_uses_hostsim(tmp_path, home):
         finally:
             process.kill()
     until("the app to die", lambda: is_dead(pid))
+
+
+# Sound. A frame is 4 bytes, and a second 44100 frames.
+SECOND = 44100 * 4
+
+PLAYER = """
+sound = int(os.environ.get("MOGRIX_SOUND_FD", "-1"))
+
+def play(data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(sound, view):]
+
+def mark(name):
+    open(os.path.join(os.environ["HOME"], name), "w").close()
+
+def wait_for_press():
+    while not wait_for(103)[2]:
+        pass
+"""
+
+
+def player(tmp_path, body):
+    return script(tmp_path, PLAYER + textwrap.dedent(body))
+
+
+def marked(home, name):
+    until(f"the app's {name}", (home / name).exists)
+
+
+def pcm(sim):
+    return b"".join(data for _, data in sim.played())
+
+
+def played_bytes(sim, count):
+    until(f"{count} bytes of sound", lambda: len(pcm(sim)) >= count)
+    return pcm(sim)
+
+
+@pytest.mark.parametrize("arguments", [{}, {"sound": False}], ids=["default", "false"])
+def test_an_app_without_sound_gets_no_pipe(tmp_path, home, arguments):
+    app = script(
+        tmp_path,
+        """
+        hello()
+        # 5 is free, or the copy of the frame memory that mmap made.
+        five = os.path.exists("/proc/self/fd/5") and os.readlink("/proc/self/fd/5")
+        print("MOGRIX_SOUND_FD" in os.environ, str(five).startswith("pipe:"))
+        """,
+    )
+    with HostSim(app, home, **arguments) as sim:
+        until("the app to exit", lambda: is_dead(sim.pid))
+        assert sim.close() == 0
+    assert sim.log_path.read_text().split() == ["False", "False"]
+
+
+def test_the_pipe_is_as_on_the_player(tmp_path, home):
+    app = player(
+        tmp_path,
+        """
+        hello()
+        print(os.environ["MOGRIX_SOUND_FD"], fcntl.fcntl(5, 1032))  # F_GETPIPE_SZ
+        flags = fcntl.fcntl(5, fcntl.F_GETFL)
+        print(flags & os.O_ACCMODE == os.O_WRONLY, bool(flags & os.O_NONBLOCK))
+        print(sorted(int(n) for n in os.listdir("/proc/self/fd"))[:6], flush=True)
+        # A child inherits it.
+        os.system("printf 'abcd' >&5")
+        start = time.monotonic()
+        play(bytes(SECOND))
+        print(time.monotonic() - start, flush=True)
+        mark("written")
+        time.sleep(30)
+        """.replace("SECOND", str(SECOND)),
+    )
+    with HostSim(app, home, sound=True) as sim:
+        marked(home, "written")
+        data = played_bytes(sim, 4 + SECOND)
+    lines = sim.log_path.read_text().splitlines()
+    assert lines[0] == "5 16384"
+    assert lines[1] == "True False"
+    assert lines[2] == "[0, 1, 2, 3, 4, 5]"
+    assert data == b"abcd" + bytes(SECOND)
+    # A full pipe holds the writer until there is room. The pipe and what the
+    # player reads ahead hold under 0.2 s.
+    assert float(lines[3]) > 0.7
+
+
+def ramp(seconds):
+    """Frames that are all different, none of them silent."""
+    return b"".join(struct.pack("<I", n + 1) for n in range(int(44100 * seconds)))
+
+
+@pytest.mark.parametrize("starved", [False, True], ids=["free", "starved"])
+def test_what_the_app_plays_can_be_read(tmp_path, home, starved):
+    app = player(
+        tmp_path,
+        """
+        import array
+        data = array.array("I", range(1, 2 * 44100 + 1)).tobytes()
+        hello()
+        time.sleep(0.5)  # the player must not save this time up
+        mark("start")
+        play(data[:4001])
+        time.sleep(0.02)
+        play(data[4001:])
+        time.sleep(30)
+        """,
+    )
+    wanted = ramp(2)
+    with HostSim(app, home, sound=True) as sim:
+        marked(home, "start")
+        began = time.monotonic()
+        first = sim.wait_sound(since=0)
+        while len(pcm(sim)) < len(wanted):
+            assert time.monotonic() - began < LIMIT
+            if starved:
+                # The thread that reads gets to run only now and then.
+                with sim._changed:
+                    time.sleep(0.05)
+            time.sleep(0.005)
+        chunks = sim.played()
+        assert pcm(sim) == wanted
+        assert chunks[0] == first
+        assert all(len(data) % 4 == 0 and data for _, data in chunks)
+        times = [at for at, _ in chunks]
+        assert times == sorted(times)
+        # At the speed of playback, by the clock. Up to 0.1 s is read ahead.
+        assert 1.8 < times[-1] - times[0] < 2.6
+        # Nothing more is audible.
+        with pytest.raises(TimeoutError):
+            sim.wait_sound(0.3)
+
+
+def keys_of(tmp_path, home, **arguments):
+    app = script(
+        tmp_path,
+        """
+        hello()
+        while True:
+            kind, a, b = receive()
+            if kind == 105:
+                break
+            if kind in (103, 107):
+                print(kind, a, b, flush=True)
+        """,
+    )
+    with HostSim(app, home, **arguments) as sim:
+        sim.quiet()
+        for code in (PLAY_PAUSE, NEXT, PREVIOUS):
+            sim.tap(code)
+        sim.tap(SELECT)
+        assert sim.close() == 0
+    return sim.log_path.read_text().splitlines()
+
+
+def test_play_keys_only_with_sound(tmp_path, home, monkeypatch):
+    select = ["103 1 1", "103 1 0"]
+    media = [f"103 {code} {down}" for code in (3, 4, 5) for down in (1, 0)]
+    assert keys_of(tmp_path, home, sound=True) == ["107 0 0", *media, *select]
+    assert keys_of(tmp_path, home, sound=False) == select
+    # Without a word on sound, all is sent, as before there was any.
+    assert keys_of(tmp_path, home) == ["107 0 0", *media, *select]
+    # What is not sent is not input either.
+    monkeypatch.setattr(HostSim, "IDLE_LIMIT", 0.5)
+    with HostSim(testapp("good"), home, sound=False) as sim:
+        with pytest.raises(AppEnded):
+            for _ in range(20):
+                sim.tap(PLAY_PAUSE)
+
+
+def test_sound_after_quiet_is_dropped_until_a_key(tmp_path, home):
+    app = player(
+        tmp_path,
+        """
+        hello()
+        play(b"\1" * 176400)
+        mark("first")
+        wait_for(107)
+        play(b"\2" * 4096)
+        mark("second")
+        wait_for_press()
+        play(b"\3" * 4096)
+        wait_for(107)
+        play(b"\4" * 40000)
+        mark("fourth")
+        wait_for(103)  # an up
+        play(b"\\6" * 4096)
+        mark("sixth")
+        wait_for_press()
+        play(b"\5" * 4096)
+        time.sleep(30)
+        """,
+    )
+    with HostSim(app, home, sound=True) as sim:
+        sim.wait_sound(since=0)
+        time.sleep(0.2)
+        # Most of the first is still to be written: it is thrown away too.
+        sim.quiet()
+        marked(home, "second")
+        sim.wheel(1)  # which is no KEY
+        time.sleep(0.2)
+        before = pcm(sim)
+        assert 0 < len(before) < SECOND // 2 and set(before) == {1}
+        sim.key(SELECT, True)
+        played_bytes(sim, len(before) + 4096)
+        assert pcm(sim) == before + b"\3" * 4096
+        sim.quiet()
+        marked(home, "fourth")
+        time.sleep(0.1)
+        sim.key(SELECT, False)  # an up is no new press
+        marked(home, "sixth")
+        time.sleep(0.1)
+        assert pcm(sim) == before + b"\3" * 4096
+        sim.tap(NEXT)
+        played_bytes(sim, len(before) + 8192)
+        assert pcm(sim) == before + b"\3" * 4096 + b"\5" * 4096
+
+
+def test_what_waits_at_a_key_is_dropped(tmp_path, home):
+    app = player(
+        tmp_path,
+        """
+        hello()
+        wait_for(107)
+        play(b"\2" * 4096)
+        mark("second")
+        wait_for_press()
+        play(b"\3" * 4096)
+        time.sleep(30)
+        """,
+    )
+    with HostSim(app, home, sound=True) as sim:
+        sim.wheel(1)
+        with sim._changed:
+            sim.quiet()
+            marked(home, "second")
+            sim.key(SELECT, True)
+        played_bytes(sim, 4096)
+        time.sleep(0.1)
+        assert pcm(sim) == b"\3" * 4096
+
+
+def test_an_app_that_can_be_heard_is_not_idle(tmp_path, home, monkeypatch):
+    assert (HostSim.SOUND_IDLE_LIMIT, HostSim.HEARD) == (1800.0, 30.0)
+    monkeypatch.setattr(HostSim, "IDLE_LIMIT", 0.2)
+    monkeypatch.setattr(HostSim, "SOUND_IDLE_LIMIT", 1.0)
+    monkeypatch.setattr(HostSim, "HEARD", 0.5)
+
+    def life(byte, seconds):
+        app = player(
+            tmp_path,
+            f"""
+            import threading
+            def sing():
+                play(b"\\{byte}" * {int(SECOND * seconds)})
+            hello()
+            threading.Thread(target=sing, daemon=True).start()
+            wait_for(105)
+            """,
+        )
+        started = time.monotonic()
+        with HostSim(app, home, sound=True) as sim:
+            with pytest.raises(AppEnded, match="closed after 1 s"):
+                sim.wait_frame(LIMIT)
+        return time.monotonic() - started
+
+    # Silence is not heard: 1 s, and not the 0.2 s of an app without sound.
+    assert 1.0 <= life(0, 2) < 2.5
+    # 1.5 s of sound, 0.5 s in which it counts as heard, then the 1 s.
+    assert life(1, 1.5) > 2.6
+
+
+@pytest.mark.parametrize("end", ["close", "exit", "crash", "kill", "child", "nostart"])
+def test_the_pipe_is_closed_at_the_end(tmp_path, home, end):
+    body = {
+        "close": "hello(); play(bytes(4096)); wait_for(105)",
+        "exit": "hello(); play(bytes(4096))",
+        "crash": "hello(); play(bytes(4096)); os.abort()",
+        "kill": "hello(); play(bytes(400000)); time.sleep(30)",
+        # A child that goes on writing, in the group and so killed with it.
+        "child": "hello(); os.system('cat /dev/zero >&5 &'); wait_for(105)",
+    }
+    before = open_files(), threading.active_count()
+    if end == "nostart":
+        with pytest.raises(OSError, match="no/such/program"):
+            HostSim(["/no/such/program"], home, sound=True)
+    else:
+        with HostSim(player(tmp_path, body[end]), home, sound=True) as sim:
+            if end in ("exit", "crash"):
+                until("the app to exit", lambda: is_dead(sim.pid))
+            else:
+                time.sleep(0.2)
+            sim.close()
+        # What was played can still be read.
+        assert isinstance(sim.played(), list)
+    assert (open_files(), threading.active_count()) == before
