@@ -131,14 +131,21 @@ class HostSim:
 
     HELLO_LIMIT = 5.0
     IDLE_LIMIT = 300.0
+    #: The same for an app with sound.
+    SOUND_IDLE_LIMIT = 30 * 60.0
+    #: How long after a sound an app can still be heard.
+    HEARD = 30.0
 
-    def __init__(self, argv, home, env=None, auto_release=True):
+    def __init__(self, argv, home, env=None, auto_release=True, sound=None):
         """Start `argv`, whose first item is the program's path.
 
         `home` is the app's `HOME`, and `home/app.log` receives its output.
         `env` adds to or replaces the environment of the contract. Returns when
         the program is running; raises OSError if it cannot be started.
         """
+        if sound:
+            raise NotImplementedError("HostSim takes no sound")
+        self.sound = sound
         argv = [os.fspath(item) for item in argv]
         argv[0] = os.path.abspath(argv[0])
         self.home = Path(os.path.abspath(home))
@@ -282,6 +289,14 @@ class HostSim:
         if len(frame) != _BUFFER:
             raise ValueError(f"a frame is {_BUFFER} bytes, not {len(frame)}")
         _write_png(Path(path), frame)
+
+    def played(self):
+        """What has been played."""
+        raise NotImplementedError("HostSim takes no sound")
+
+    def wait_sound(self, timeout=5, since=None):
+        """Wait until something can be heard."""
+        raise NotImplementedError("HostSim takes no sound")
 
     def key(self, code, down):
         """A button going down or up: SELECT, BACK, PLAY_PAUSE, NEXT or
