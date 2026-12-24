@@ -191,7 +191,7 @@ Every message is 8 bytes, little-endian: `u16 type, u16 a, i32 b`.
 ## 2.3 Starting and stopping an app
 
 - **Environment:** cleared, then `MOGRIX_HOST_FD=3`, `MOGRIX_FB_FD=4`, `MOGRIX_APP_DIR`, `HOME` (the state folder), `PATH=/usr/bin:/bin`, `LD_LIBRARY_PATH=$MOGRIX_APP_DIR/lib`, `SDL_VIDEODRIVER=mogrix`, `SDL_RENDER_DRIVER=software`, `SDL_AUDIODRIVER=dummy`.
-- **Process:** its own process group; user and group 990 on the player, unchanged in host tests; `no_new_privs`; parent-death signal `SIGKILL`, set **after** changing user; at most 256 open files; no core dumps. On the player also at most 32 processes; host tests skip this limit, because Linux counts all of the user's processes. Standard input is `/dev/null`; output goes to a log capped at 256 KiB.
+- **Process:** its own process group; user and group 990 on the player, unchanged in host tests; `no_new_privs`; parent-death signal `SIGKILL`, set **after** changing user; at most 256 open files; no core dumps. On the player also at most 64 processes; host tests skip this limit, because Linux counts all of the user's processes. Standard input is `/dev/null`; output goes to a log capped at 256 KiB.
 - **Close:** send CLOSE, wait 2 seconds, then `SIGKILL` the process group. Always collect the exit status.
 - **Memory:** the app raises its own `oom_score_adj` to 800 before it starts, so that a player short of memory ends the app and not Reborn.
 - **Idle:** five minutes without input closes the app.
