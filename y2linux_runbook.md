@@ -992,7 +992,7 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Red: `test_an_app_without_sound_gets_no_pipe`, `test_the_pipe_is_as_on_the_player` (descriptor 5, `MOGRIX_SOUND_FD`, 16 KiB, blocks when full), `test_what_the_app_plays_can_be_read`, `test_play_keys_only_with_sound`, `test_sound_after_quiet_is_dropped_until_a_key`, `test_the_pipe_is_closed_at_the_end`
 - Fails with: `HostSim` takes no `sound`
 - Green: `HostSim(..., sound=True)` follows the contract in lane N. It empties the pipe at the speed of real playback, keeps the samples, and gives them with the time each was read. The Rust host in `targets/y2/apphost` is the authority; read it, do not change it.
-- Test: `uv run pytest -q tests/y2/test_hostsim.py`
+- Test: `cargo +1.99.0 build --offline --manifest-path targets/y2/apphost/Cargo.toml --features testkit --bins && uv run pytest -q tests/y2/test_hostsim.py`
 
 ### A16 Metronome
 - Kind: code
