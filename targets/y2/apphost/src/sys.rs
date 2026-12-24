@@ -389,7 +389,7 @@ fn run_child(
             libc::close(adj);
         }
         for (resource, limit) in [
-            (libc::RLIMIT_NOFILE, Some(64)),
+            (libc::RLIMIT_NOFILE, Some(256)),
             (libc::RLIMIT_CORE, Some(0)),
             (libc::RLIMIT_NPROC, exec.max_processes),
         ] {

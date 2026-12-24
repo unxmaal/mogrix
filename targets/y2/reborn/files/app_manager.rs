@@ -31,8 +31,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The most processes an app may have on the player.
-const PROCESS_LIMIT: u32 = 32;
+/// The most processes an app may have on the player. Threads count.
+const PROCESS_LIMIT: u32 = 64;
 /// The shortest time between two pictures of an app, as between two of Reborn's
 /// own frames. Nothing else slows an app down.
 const FRAME_GAP: Duration = Duration::from_millis(34);
