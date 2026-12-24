@@ -45,6 +45,9 @@ add_files:
   # Music and an app that has sound (task N6).
   - from: files/app_sound_life_tests.rs
     to: app/reborn/src/app_sound_life_tests.rs
+  # Staying awake for an app that can be heard (task N8).
+  - from: files/app_sound_awake_tests.rs
+    to: app/reborn/src/app_sound_awake_tests.rs
   # The running app in the main loop (task R10).
   - from: files/app_loop_tests.rs
     to: app/reborn/src/app_loop_tests.rs

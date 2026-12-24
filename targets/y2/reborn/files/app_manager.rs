@@ -189,6 +189,9 @@ pub(crate) struct AppManager {
     /// Where apps' sound comes out in a test.
     #[cfg(test)]
     outlet: Option<std::rc::Rc<dyn Outlet>>,
+    /// How much later it is in a test, for whether an app can be heard.
+    #[cfg(test)]
+    later: Duration,
 }
 
 impl AppManager {
@@ -222,6 +225,8 @@ impl AppManager {
             interrupted: None,
             #[cfg(test)]
             outlet: None,
+            #[cfg(test)]
+            later: Duration::ZERO,
         }
     }
 
@@ -675,6 +680,12 @@ impl AppManager {
         self.running.as_ref().is_some_and(|app| app.sound.is_some())
     }
 
+    /// Whether an app can be heard, which keeps the player awake as music does.
+    #[allow(dead_code)] // Nothing asks yet.
+    pub(crate) fn sounding(&self) -> bool {
+        false
+    }
+
     /// Why no music can start now: `Runtime::load` asks, which every way to
     /// music goes through.
     pub(crate) fn music_refused(&self) -> Option<String> {
@@ -1020,7 +1031,7 @@ impl Runtime {
         let output = Output {
             output: &self.model.output,
             speaker: self.speaker_route(),
-            volume: self.sink_volume(),
+            volume: self.app_volume(),
             settings: &self.model.settings,
             start,
             loaded: &mut self.loaded_dsp,
@@ -1030,6 +1041,11 @@ impl Runtime {
         if self.apps.play(&mut self.ui, output, now) {
             self.dirty.mark_render();
         }
+    }
+
+    /// `sink_volume` for an app.
+    fn app_volume(&self) -> u8 {
+        self.sink_volume()
     }
 
     fn app_sound_pcm(&self) -> Result<Option<BluetoothPcm>, String> {
@@ -1165,6 +1181,10 @@ mod life_tests;
 #[cfg(test)]
 #[path = "app_sound_life_tests.rs"]
 mod sound_life_tests;
+
+#[cfg(test)]
+#[path = "app_sound_awake_tests.rs"]
+mod sound_awake_tests;
 
 // Named so that `cargo test app_installer` finds them. Here, for `tests`' helpers.
 #[cfg(test)]
