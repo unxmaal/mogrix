@@ -922,7 +922,7 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Who: sonnet
 - Needs: A6, A10, L9
 - Do: As L9, for `puzzles`. Start every game once under qemu, and look at the pictures. Time the slowest new puzzle of each game at each size offered: CLOSE must be answered within 2 seconds even then. Take out sizes that cannot. Record sizes, hashes and times in `docs/y2/evidence/A7.md`.
-- Test: `MOGRIX_Y2_KEY=/mnt/build/y2/test-key.pem uv run mogrix y2 bundle puzzles --target arm`
+- Test: `uv run mogrix y2 build puzzles --target arm && MOGRIX_Y2_KEY=/mnt/build/y2/test-key.pem uv run mogrix y2 bundle puzzles --target arm`
 
 ### A11 Two slips that N10 found
 - Kind: code
