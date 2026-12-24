@@ -152,7 +152,7 @@ Refinements to the plan: the `.run` stub calls the same installer Reborn uses, s
 | What | Where |
 |---|---|
 | Large builds, caches, worktrees | `/mnt/build/y2/` (called `$W` below) |
-| Upstream clones | `$W/src/Y2Linux`, `$W/src/Y2Reborn`, both at tag `baseline-324` |
+| Upstream clones | `$W/src/Y2Linux`, `$W/src/Y2Reborn`, at tag `baseline-324`; the pinned Reborn is its branch `fork-main` |
 | Transformed Reborn that workers test in, rewritten often | `$W/ours/Y2Reborn` |
 | Player image build: Y2Linux with a transformed Reborn beside it | `$W/image/Y2Linux`, `$W/image/Y2Reborn` |
 | Unpacked Y2Linux release, for the player's libraries | `$W/rootfs` |
@@ -1016,7 +1016,7 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 
 ## Lane R: Reborn
 
-One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic goes in new files under `targets/y2/reborn/files/`. Keep each edit to an upstream file under about ten lines, with `expected_count: 1`. Before any Cargo command here run `export PKG_CONFIG_PATH=/mnt/build/y2/prefix/hostlibs/lib/pkgconfig LD_LIBRARY_PATH=/mnt/build/y2/prefix/hostlibs/lib`: with Ubuntu's FFmpeg 6, 48 of Reborn's sound and film tests fail (O4). Always run Reborn's Cargo commands from inside its folder, or Cargo misses the vendored crates. `files/<name>.rs` is added as module `<name>` in the `src/` folder of the crate it belongs to: names starting `core_` go to `crates/reborn-core`, `ui_` to `crates/reborn-ui`, and `app_` to `app/reborn`. Every task must also leave `cargo +1.99.0 check --workspace --all-targets` passing. Reborn's own style rules apply: run `cargo fmt` and `clippy` on the transformed tree. Unmodified Reborn already has 11 `cargo fmt` hunks in five files; add none. Run the whole `architecture_guard` test, not one test of it: it also reads our test files, and forbids file, process and time calls in `reborn-core` and `reborn-ui` that a test may be tempted to use. Run Cargo with `-j 4`.
+One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic goes in new files under `targets/y2/reborn/files/`. Keep each edit to an upstream file under about ten lines, with `expected_count: 1`. Before any Cargo command here run `export PKG_CONFIG_PATH=/mnt/build/y2/prefix/hostlibs/lib/pkgconfig LD_LIBRARY_PATH=/mnt/build/y2/prefix/hostlibs/lib`: with Ubuntu's FFmpeg 6, 48 of Reborn's sound and film tests fail (O4). Always run Reborn's Cargo commands from inside its folder, or Cargo misses the vendored crates. `files/<name>.rs` is added as module `<name>` in the `src/` folder of the crate it belongs to: names starting `core_` go to `crates/reborn-core`, `ui_` to `crates/reborn-ui`, and `app_` to `app/reborn`. Every task must also leave `cargo +1.99.0 check --workspace --all-targets` passing. Reborn's own style rules apply: run `cargo fmt` and `clippy` on the transformed tree. Unmodified Reborn (6b8e9371) already has 14 `cargo fmt` hunks in seven files; add none. Run the whole `architecture_guard` test, not one test of it: it also reads our test files, and forbids file, process and time calls in `reborn-core` and `reborn-ui` that a test may be tempted to use. Run Cargo with `-j 4`.
 
 ### R1 Make the transformed tree
 - Kind: code
@@ -1142,7 +1142,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Kind: check
 - Who: sonnet
 - Needs: R14
-- Do: On `$W/ours/Y2Reborn` run the test command, `cargo +1.99.0 test -p mogrix-apphost --features testkit` (without the feature its larger tests silently do not run), `cargo +1.99.0 fmt --all -- --check` (it fails on upstream's own 11 hunks in 5 files; there must be no others) and `cargo +1.99.0 clippy --workspace --all-targets --locked --offline -- -D warnings`. Every test that passed in O4 must pass, unchanged. Make pictures of Home, Apps, a running app and the Quick Menu with `reborn-preview` or an added preview, and look at them. Save results to `docs/y2/evidence/R11.md`.
+- Do: On `$W/ours/Y2Reborn` run the test command, `cargo +1.99.0 test -p mogrix-apphost --features testkit` (without the feature its larger tests silently do not run), `cargo +1.99.0 fmt --all -- --check` (it fails on upstream's own 14 hunks in 7 files; there must be no others) and `cargo +1.99.0 clippy --workspace --all-targets --locked --offline -- -D warnings`. Every test that passed in O4 must pass, unchanged. Make pictures of Home, Apps, a running app and the Quick Menu with `reborn-preview` or an added preview, and look at them. Save results to `docs/y2/evidence/R11.md`.
 - Test: `cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --workspace --locked --offline`
 
 ### R12 Build it for the player
@@ -1189,7 +1189,7 @@ One person and one agent, one step at a time. The player is `root@10.42.0.1` ove
 - Kind: owner
 - Who: owner
 - Needs: L8, L9, R12
-- Do: Say that the comparison of the power images A, B and C is finished, and which Reborn this lane is measured against. Our rules are pinned to 49c05d3b, which is A; for B or C, first move `pin.yaml` to its commit and repeat R11 and R12. Name one player. Agree in writing that Y2Linux will erase its Android and data partitions. Keep the stock v3.2.0 FM firmware folder; Y2Linux's `docs/BUILDING.md` section 3 lists the hashes to check. Never write another player's calibration data. The owner agreed on 2026-12-23 to their Y2 being erased.
+- Do: Say that the comparison of the power images A, B and C is finished, and which Reborn this lane is measured against. Our rules are pinned to 6b8e9371 (R16), which is none of A, B and C: compare ours with a plain build of the same commit. Name one player. Agree in writing that Y2Linux will erase its Android and data partitions. Keep the stock v3.2.0 FM firmware folder; Y2Linux's `docs/BUILDING.md` section 3 lists the hashes to check. Never write another player's calibration data. The owner agreed on 2026-12-23 to their Y2 being erased.
 - Test: `test -s docs/y2/evidence/P1.md`
 
 ### P2 Install stock Y2Linux with SSH
