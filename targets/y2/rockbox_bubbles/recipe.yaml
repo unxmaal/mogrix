@@ -1,5 +1,5 @@
 name: rockbox_bubbles
-version: "0.1.0"
+version: "0.1.1"
 source: private:y2-rockbox-0.1.0-72097cbb.tar.gz
 sha256: 989f86538c6454c53f2f51e8cbc83b84fc6dde84ce64dafe7ce553077beb7eb7
 licenses: [COPYING]
