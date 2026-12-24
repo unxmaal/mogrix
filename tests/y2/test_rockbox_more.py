@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import random
 import struct
+import time
 
 import pytest
 
@@ -27,11 +28,13 @@ from tests.y2.rbxhelpers import (
     bundle_installs_and_starts,
     busy,
     close,
+    close_at_message,
     draws_nothing,
     hide_and_show,
     hide_with_select_down,
     in_menu,
     launch,
+    message,
     quick,
     sleeps,
     wait_menu,
@@ -296,6 +299,155 @@ def shoot(sim: HostSim) -> bytes:
     return sim.wait_stable(quiet=0.4, timeout=5)
 
 
+# ---- to the end of a game ----
+
+#: Where "High Scores" is in the first menu when there is no game to resume.
+HIGH_SCORES = {"rockblox": 2, "bubbles": 2, "jewels": 3}
+
+
+def high_scores(sim: HostSim, game: str) -> bytes:
+    """From the first menu to the High Scores page, and back."""
+    turn(sim, HIGH_SCORES[game])
+    changed(sim, lambda: quick(sim), "high scores")
+    page = sim.wait_stable(quiet=0.3, timeout=5)
+    changed(sim, lambda: quick(sim, BACK), "first menu again")
+    turn(sim, -HIGH_SCORES[game])
+    return page
+
+
+def turned_shapes(found) -> list[frozenset]:
+    """The ways in which a piece of this shape can be turned."""
+    ways = [shape(found)]
+    for _ in range(3):
+        turned = {(-row, column) for column, row in ways[-1]}
+        if shape(turned) not in ways:
+            ways.append(shape(turned))
+    return ways
+
+
+def best_place(found, settled) -> tuple[frozenset, int]:
+    """How to turn the piece, and its left column, to fill rows well."""
+    choices = []
+    for way in turned_shapes(found):
+        for left in range(10 - max(column for column, _ in way)):
+            def fits(top):
+                return all(
+                    top + row < 20 and (left + column, top + row) not in settled
+                    for column, row in way
+                )
+
+            top = 0
+            while fits(top + 1):
+                top += 1
+            board = set(settled)
+            board |= {(left + column, top + row) for column, row in way}
+            full = sum(all((c, r) in board for c in range(10)) for r in range(20))
+            holes, tops = 0, []
+            for column in range(10):
+                rows = [r for c, r in board if c == column]
+                tops.append(min(rows, default=20))
+                holes += 20 - tops[-1] - len(rows)
+            uneven = sum(abs(a - b) for a, b in zip(tops, tops[1:]))
+            depth = sum(top + row for _, row in way)  # the lower, the better
+            worth = 100 * full - 8 * holes + depth - 2 * uneven
+            choices.append((worth, len(choices), way, left))
+    return max(choices)[2:]
+
+
+def clear_a_row(sim: HostSim) -> None:
+    """Play until a full row has gone, which is what scores."""
+    for _ in range(30):
+        frame = wait_piece(sim)
+        settled = landed(frame)
+        way, left = best_place(piece(frame), set(settled))
+        for _ in range(3):
+            now = shape(piece(wait_piece(sim)))
+            if now == way:
+                break
+            quick(sim)
+            wait_piece(sim, "turn", lambda p: shape(p) != now)
+        clicks = left - left_of(piece(wait_piece(sim)))
+        if clicks:
+            move_piece(sim, clicks)
+        sim.key(SELECT, True)
+        frame = wait_for(
+            sim, "drop",
+            lambda f: len(piece(f)) == 4 and landed(f) != settled,
+            timeout=3,
+        )
+        sim.key(SELECT, False)
+        if len(landed(frame)) < len(settled) + 4:
+            return
+    pytest.fail("no row was filled")
+
+
+def fill_up(sim: HostSim) -> None:
+    """Drop pieces where they appear until the game says that it is over."""
+    for _ in range(60):
+        sim.key(SELECT, True)
+        end = time.monotonic() + 0.9  # to drop, and to land
+        while time.monotonic() < end:
+            if message(sim.latest_frame()):
+                return
+            time.sleep(0.02)
+        sim.key(SELECT, False)
+    pytest.fail("the board never filled")
+
+
+def _ends_rockblox(home) -> int | None:
+    with launch("rockblox", home) as sim:
+        start_rockblox(sim)
+        clear_a_row(sim)
+        fill_up(sim)
+        close_at_message(sim)
+    return None  # what it is depends on the pieces
+
+
+def _ends_bubbles(home) -> int:
+    with launch("bubbles", home) as sim:
+        start_bubbles(sim)
+        close(sim, "in play")
+    # The game's own saved file, with a score, and the ceiling brought down so
+    # far that the next shot leaves bubbles below the line.
+    saved = home / "bubbles.save"
+    data = bytearray(saved.read_bytes())
+    assert len(data) == 1632, len(data)
+    struct.pack_into("<I", data, 0, 1234)  # score
+    struct.pack_into("<i", data, 16, 8)  # how far the ceiling is down
+    saved.write_bytes(data)
+    with launch("bubbles", home) as sim:
+        wait_menu(sim)
+        quick(sim)  # Resume Game
+        wait_bubbles(sim)
+        quick(sim)
+        close_at_message(sim)
+    return 1234
+
+
+def _ends_jewels(home) -> int:
+    with launch("jewels", home) as sim:
+        start_jewels(sim)
+        close(sim, "in play")
+    # The game's own saved file, with a score, and jewels that no swap helps.
+    saved = home / "jewels.save"
+    data = bytearray(saved.read_bytes())
+    assert len(data) == 600, len(data)
+    struct.pack_into("<I", data, 0, 42)  # score
+    rows = [[1 + (x + 3 * y) % 7 for x in range(8)] for y in range(9)]
+    with pytest.raises(AssertionError):
+        find_swap(rows[1:], scores=True)
+    for n, kind in enumerate(kind for row in rows for kind in row):
+        struct.pack_into("<i", data, 20 + 8 * n, kind)
+    saved.write_bytes(data)
+    with launch("jewels", home) as sim:
+        wait_menu(sim)
+        quick(sim)  # Resume Game
+        wait_cursor(sim, (0, 0))
+        sim.wheel(1)  # the game looks for a swap after each input
+        close_at_message(sim)
+    return 42
+
+
 #: Waits for a game that was just started.
 STARTED = {
     "rockblox": wait_piece,
@@ -520,6 +672,64 @@ def test_a_closed_game_goes_on(tmp_path, game):
     {"rockblox": _goes_on_rockblox,
      "bubbles": _goes_on_bubbles,
      "jewels": _goes_on_jewels}[game](tmp_path / "home")
+
+
+@each
+def test_closing_at_game_over_keeps_the_score(tmp_path, game):
+    home = tmp_path / "home"
+    with launch(game, home) as sim:
+        wait_menu(sim)
+        empty = high_scores(sim, game)
+        close(sim, "in the first menu")
+
+    expected = {"rockblox": _ends_rockblox,
+                "bubbles": _ends_bubbles,
+                "jewels": _ends_jewels}[game](home)
+
+    saved = home / f"{game}.score"
+    best = saved.read_text()
+    score = int(best.split(":")[0])
+    assert score > 0, f"the score is lost: {best!r}"
+    assert expected in (None, score), best
+    with launch(game, home) as sim:
+        wait_menu(sim)
+        assert not same(high_scores(sim, game), empty)
+        close(sim, "in the first menu")
+    assert saved.read_text() == best
+
+
+def _bubbles_held(home) -> bytes:
+    """What a saved game of Bubbles holds, without its clocks."""
+    data = (home / "bubbles.save").read_bytes()
+    assert len(data) == 1632, len(data)
+    # To the two waiting bubbles, and from the board on.
+    return data[:68] + data[96:]
+
+
+def test_a_shot_under_way_is_still_to_be_fired(tmp_path):
+    home = tmp_path / "home"
+    with launch("bubbles", home) as sim:
+        start_bubbles(sim)
+        # As far to the left as it goes, for a long flight off the wall.
+        changed(sim, lambda: sim.wheel(-38), "aim")
+        before = sim.wait_stable(quiet=0.4, timeout=5)
+        close(sim, "before the shot")
+    held = _bubbles_held(home)
+
+    with launch("bubbles", home) as sim:
+        wait_menu(sim)
+        quick(sim)  # Resume Game
+        assert same(wait_bubbles(sim), before)
+        fire(sim)
+        close(sim, "while the bubble flies")
+    assert _bubbles_held(home) == held, "the shot is lost"
+
+    with launch("bubbles", home) as sim:
+        wait_menu(sim)
+        quick(sim)
+        assert same(wait_bubbles(sim), before), "not as before the shot"
+        assert bubble_board(shoot(sim)) != bubble_board(before)
+        close(sim, "in play")
 
 
 @each

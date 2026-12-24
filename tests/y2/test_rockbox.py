@@ -26,6 +26,7 @@ from tests.y2.rbxhelpers import (
     bundle_installs_and_starts,
     busy,
     close,
+    close_at_message,
     draws_nothing,
     hide_and_show,
     hide_with_select_down,
@@ -433,6 +434,26 @@ def test_a_run_that_is_left_counts(tmp_path):
         close(sim, "in play")
     found = re.fullmatch(r"highscore: (\d+)\n", saved.read_text())
     assert found and int(found[1]) > 1, saved.read_text()
+
+
+def test_closing_at_game_over_keeps_the_score(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    saved = home / "chopper.cfg"
+    saved.write_text("highscore: 1\n")
+    with launch("chopper", home) as sim:
+        start = start_chopper(sim)
+        # It falls only once "Get Ready!" has gone; the next is "Game Over".
+        wait_chopper(sim, "fall", lambda y: y >= start + 16)
+        close_at_message(sim)
+    found = re.fullmatch(r"highscore: (\d+)\n", saved.read_text())
+    assert found and int(found[1]) > 1, saved.read_text()
+    best = saved.read_text()
+
+    with launch("chopper", home) as sim:
+        wait_menu(sim)
+        close(sim, "in the first menu")
+    assert saved.read_text() == best
 
 
 def test_the_shot_is_two_wide(tmp_path):

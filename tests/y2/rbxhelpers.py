@@ -29,6 +29,24 @@ SHOTS = recipes.WORK / "shots" / "A13"
 _MENU = bytes((28, 28, 52, 255))
 
 
+# A message of the game: across the middle of the picture, a white edge and
+# then its dark fill.
+_MESSAGE = bytes((255, 255, 255, 255)) * 3 + bytes((32, 32, 64, 255)) * 10
+_MIDDLE = slice(180 * 480 * 4, 181 * 480 * 4)
+
+
+def message(frame: bytes) -> bool:
+    """Whether a message such as "Game Over" is up."""
+    return _MESSAGE in frame[_MIDDLE]
+
+
+def close_at_message(sim: HostSim) -> None:
+    """Close as soon as a message is up; nothing else is shown after it."""
+    shown = wait_for(sim, "message", message, timeout=10)
+    close(sim, "during the message")
+    assert same(sim.latest_frame(), shown), "the message had gone already"
+
+
 def built(game: str) -> recipes.Recipe:
     """The game's recipe, which must have been built."""
     one = recipes.load(f"rockbox_{game}")
