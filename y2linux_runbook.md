@@ -1210,18 +1210,18 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Do: As R15, but from the real rules, so with N8 and N9, on Y2Linux e4408f24 with the local commit 2d5a4979. ARM bundles of all apps: LBreakoutHD, Puzzles, the five Rockbox games, Metronome and Spotify. Run each from its installed bundle in the emulator, without a network. Prove the way back to C, and the update from D with saved scores. Put it in the new folder `$W/friday-apps-e`, built like `friday-apps`, which stays as it is until the owner has the new one. Record everything in `docs/y2/evidence/R17.md`.
 - Test: `test -s docs/y2/evidence/R17.md && cd /mnt/build/y2/friday-apps-e && sha256sum --quiet -c SHA256SUMS`
 
-### R19 Reborn e3bc0e88
+### R19 Reborn f69cb4d2
 - Kind: check
 - Who: coordinator
 - Needs: R17
-- Do: For the image after E; image E keeps 84d58ab9. The owner merged pull requests 15 to 22 (e3bc0e88). It holds our N15 as pull request 22: drop those rules and the copy of its tests that Reborn now has, keep our app tests. Move `pin.yaml` as in R16 and R18: read upstream's changes in the files that our rules change (at 928207cb 17 files, above all `main_loop.rs`, `effects.rs`, `media.c`, `native.rs`, `screens.rs`, `skin/mod.rs`), compare the schemas with image E's, then run the checks of N10. Save to `docs/y2/evidence/R19.md`.
-- Test: `test -s docs/y2/evidence/R19.md && grep -q e3bc0e88 targets/y2/reborn/pin.yaml`
+- Do: For the image after E; image E keeps 84d58ab9. The owner merged pull requests 15 to 23 (f69cb4d2). It holds our N15 as pull request 22: drop those rules and the copy of its tests that Reborn now has, keep our app tests. Move `pin.yaml` as in R16 and R18: read upstream's changes in the files that our rules change (at 928207cb 17 files, above all `main_loop.rs`, `effects.rs`, `media.c`, `native.rs`, `screens.rs`, `skin/mod.rs`), compare the schemas with image E's, then run the checks of N10. Save to `docs/y2/evidence/R19.md`.
+- Test: `test -s docs/y2/evidence/R19.md && grep -q f69cb4d2 targets/y2/reborn/pin.yaml`
 
 ### R20 Image F: newer Reborn and Y2Linux
 - Kind: check
 - Who: sonnet
 - Needs: R19
-- Do: Build image F as in R17 from Reborn e3bc0e88 with our rules and a Y2Linux main AFTER b4cb76c7, taken together (not b4cb76c7 itself: `tests/test_sleep_replay.py` is missing from its `tools/production/tests.sh`, so the image build stops at the tests; the session that owns it will name the commit that mends this, and it is written here before R20 starts): this Y2Linux allows slow update downloads more time, and only this Reborn waits that long. Read what changed in Y2Linux since 2d5a4979 first. Repeat the checks of R17: the apps open, scores survive the update from E, and C can be put back. Images A to E and their folders stay as they are. Nothing is flashed. Save to `docs/y2/evidence/R20.md`.
+- Do: Build image F as in R17 from Reborn f69cb4d2 with our rules and Y2Linux 09c68e40 (its pull request 11 mends the test list that b4cb76c7 broke), taken together: this Y2Linux allows slow update downloads more time, and only this Reborn waits that long. Read what changed in Y2Linux since 2d5a4979 first. Repeat the checks of R17: the apps open, scores survive the update from E, and C can be put back. Images A to E and their folders stay as they are. Nothing is flashed. Save to `docs/y2/evidence/R20.md`.
 - Test: `test -s docs/y2/evidence/R20.md`
 
 ## Lane P: On the player
