@@ -746,9 +746,9 @@ text_replacements:
   # The whole journey (task D4): its test counts open files, threads and child processes.
   - file: app/reborn/tests/architecture_guard.rs
     match: |
-      const ALLOWED: [(&str, &str, &str); 11] = [
+      const ALLOWED: [(&str, &str, &str); 13] = [
     replace: |
-      const ALLOWED: [(&str, &str, &str); 12] = [
+      const ALLOWED: [(&str, &str, &str); 14] = [
           (
               "app/reborn/src/app_journey_tests.rs",
               "\"/proc/",

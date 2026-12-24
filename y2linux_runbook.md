@@ -1241,6 +1241,13 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Green: one party for our apps in `rt.parties`: Playing with `keep_wifi` while an app can be heard, Busy while an app is installed or removed. It shares the state with `rt.apps` and never copies it in a pass. `begin` does nothing and `poll` says Ready: releasing the sound and closing at shutdown stay our own rules until Reborn has one owner of the output. Drop the N8 rules that `rt.audible()` and the needs replace; change the hook text in `hooks_are_applied` only if its line changes. The two `sleep_comes_after` tests go through the needs and the timers of a dark, quiet loop, first held awake, then not. Every other app test stays as it is and passes.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
 
+### R23 Reborn with tag helpers
+- Kind: check
+- Who: coordinator
+- Needs: R22
+- Do: Reborn's pull requests 26 and 27 (5f2aad6a) read music tags in helper processes, which are the player's own program started again, and mend a test. Move `pin.yaml` there. Upstream's `ALLOWED` list is now 13 long, ours 14. Check that a helper cannot be mistaken for an app or hold an app's files, and that the rule for `main.rs` still applies. Run the checks of N10. Not for image F. Save to `docs/y2/evidence/R23.md`.
+- Test: `test -s docs/y2/evidence/R23.md && grep -q 5f2aad6a targets/y2/reborn/pin.yaml`
+
 ## Lane P: On the player
 
 One person and one agent, one step at a time. The player is `root@10.42.0.1` over USB, the only place where it answers. No player work before December 25.
