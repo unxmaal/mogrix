@@ -1192,6 +1192,16 @@ Reborn's FM radio is the pattern: a pipe from `arecord` into `Decoder::open_stre
 - Green: With a pretend sink. A second `Playback`, so that the queue and the session file stay as they are. Plan its output as `load()` in `runtime/transport.rs` does, and copy volume and balance on every pass. No path may reach the device without the limit.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
 
+### N13 A short delay
+- Kind: code
+- Who: opus
+- Needs: N5
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_sound.rs`, `targets/y2/reborn/files/app_sound_tests.rs`
+- Red: `at_most_350_ms_wait_before_the_sink`, `a_short_sound_is_heard_at_once`, `the_sound_does_not_stutter`, `radio_and_music_buffer_as_before`
+- Fails with: about 1,600 ms wait before the sink, and a short sound waits for the end of its stream
+- Green: Only an app's stream takes a short path: known to be WAV, so a small probe and a small read buffer in `open_stream` (`media.c`), and smaller blocks and a shorter queue in its own `Playback`. Radio, FM and music keep theirs.
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
+
 ### N6 Start and end
 - Kind: code
 - Who: sonnet
