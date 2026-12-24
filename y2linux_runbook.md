@@ -1248,6 +1248,13 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Do: Reborn's pull requests 26 and 27 (5f2aad6a) read music tags in helper processes, which are the player's own program started again, and mend a test. Move `pin.yaml` there. Upstream's `ALLOWED` list is now 13 long, ours 14. Check that a helper cannot be mistaken for an app or hold an app's files, and that the rule for `main.rs` still applies. Run the checks of N10. Not for image F. Save to `docs/y2/evidence/R23.md`.
 - Test: `test -s docs/y2/evidence/R23.md && grep -q 5f2aad6a targets/y2/reborn/pin.yaml`
 
+### R24 Reborn that starts before the radios
+- Kind: check
+- Who: coordinator
+- Needs: R23
+- Do: Only when the owner has merged Reborn's pull requests 28 (core limit) and 29 (early start) and the branch `shuffle-test-time`. Move `pin.yaml` to that merge. In `files/app_sound_output_tests.rs`, `a_lost_bluetooth_peer_sends_quiet` pretends an old Play; the wait now also counts from when Bluetooth is up, so set `lost.radio = Some(long_ago);` after the line that replaces `lost.play`. Tried on 2026-12-24 on the three branches together: every test passed. Run the checks of N10. An image with Y2Linux's pull request 14 needs this Reborn too. Not for image F. Save to `docs/y2/evidence/R24.md`.
+- Test: `test -s docs/y2/evidence/R24.md && grep -q 'lost.radio' targets/y2/reborn/files/app_sound_output_tests.rs`
+
 ## Lane P: On the player
 
 One person and one agent, one step at a time. The player is `root@10.42.0.1` over USB, the only place where it answers. No player work before December 25.
