@@ -28,6 +28,8 @@ enum Held {
     Down,
     /// Held long, or taken back by a dialog: its release does nothing.
     Done,
+    /// A media button that is a key of the app's: its release is one too.
+    App,
 }
 
 /// The buttons that are down and ours.
@@ -38,11 +40,12 @@ pub(crate) struct AppInput {
 
 impl AppInput {
     /// Where this input goes. Under a dialog or with the screen off only the
-    /// media buttons are still ours to begin with.
+    /// media buttons are still ours to begin with. An app with `sound` gets
+    /// them as keys, held as long as they are.
     pub(crate) fn route(
         &mut self,
         input: NormalizedInput,
-        _sound: bool,
+        sound: bool,
         dialog_open: bool,
         screen_off: bool,
     ) -> Vec<Routed> {
@@ -55,7 +58,7 @@ impl AppInput {
             // One record is one click: the number it carries is Reborn's speeding up.
             Input::WheelClockwise(_) => vec![Routed::Wheel(1)],
             Input::WheelCounterClockwise(_) => vec![Routed::Wheel(-1)],
-            Input::Press(control) => self.press(control, covered),
+            Input::Press(control) => self.press(control, sound, covered),
             Input::LongPress(control) => self.long_press(control, covered),
             Input::Repeat(control) => self.repeat(control),
             Input::Release(control) => self.release(control, covered),
@@ -63,9 +66,13 @@ impl AppInput {
         }
     }
 
-    fn press(&mut self, control: PhysicalControl, covered: bool) -> Vec<Routed> {
+    fn press(&mut self, control: PhysicalControl, sound: bool, covered: bool) -> Vec<Routed> {
         use PhysicalControl as Control;
         self.held.remove(&control);
+        if let Some(key) = media_key(control).filter(|_| sound) {
+            self.held.insert(control, Held::App);
+            return vec![Routed::Key(key, true)];
+        }
         let routed = match control {
             Control::Select if !covered => vec![Routed::Key(Key::Select, true)],
             Control::Back if !covered => vec![],
@@ -81,6 +88,9 @@ impl AppInput {
         let Some(&held) = self.held.get(&control) else {
             return vec![Routed::Reborn];
         };
+        if held == Held::App {
+            return vec![];
+        }
         let routed = match control {
             Control::Back if held == Held::Down && !covered => vec![Routed::CloseApp],
             Control::Previous => vec![Routed::Music(Effect::Seek(-1))],
@@ -106,6 +116,7 @@ impl AppInput {
         match (control, self.held.remove(&control)) {
             (_, None) => vec![Routed::Reborn],
             (_, Some(Held::Done)) => vec![],
+            (_, Some(Held::App)) => key_up(control),
             // Even under a dialog: the app has the key down.
             (Control::Select, _) => vec![Routed::Key(Key::Select, false)],
             (Control::Back, _) if !covered => {
@@ -122,14 +133,16 @@ impl AppInput {
         match (control, self.held.remove(&control)) {
             (_, None) => vec![Routed::Reborn],
             (PhysicalControl::Select, Some(Held::Down)) => vec![Routed::Key(Key::Select, false)],
+            (_, Some(Held::App)) => key_up(control),
             _ => vec![],
         }
     }
 
     /// Call on every pass while a dialog is open or the screen is off: releases
-    /// what the app still holds. The buttons stay ours; the media buttons go on.
+    /// Select if the app still holds it. The buttons stay ours; the media
+    /// buttons go on.
     pub(crate) fn blocked(&mut self) -> Vec<Routed> {
-        let released = self.app_releases();
+        let released = self.select_release();
         for control in [PhysicalControl::Select, PhysicalControl::Back] {
             if let Some(held) = self.held.get_mut(&control) {
                 *held = Held::Done;
@@ -153,17 +166,38 @@ impl AppInput {
 
     /// Forget every button, releasing what the app holds.
     pub(crate) fn reset(&mut self) -> Vec<Routed> {
-        let released = self.app_releases();
+        let mut released = self.select_release();
+        use PhysicalControl::{Next, PlayPause, Previous};
+        for control in [PlayPause, Next, Previous] {
+            if self.held.get(&control) == Some(&Held::App) {
+                released.extend(key_up(control));
+            }
+        }
         self.held.clear();
         released
     }
 
-    fn app_releases(&self) -> Vec<Routed> {
+    fn select_release(&self) -> Vec<Routed> {
         match self.held.get(&PhysicalControl::Select) {
             Some(Held::Down) => vec![Routed::Key(Key::Select, false)],
             _ => vec![],
         }
     }
+}
+
+/// The key that a media button is for an app with sound.
+fn media_key(control: PhysicalControl) -> Option<Key> {
+    Some(match control {
+        PhysicalControl::PlayPause => Key::PlayPause,
+        PhysicalControl::Next => Key::Next,
+        PhysicalControl::Previous => Key::Previous,
+        _ => return None,
+    })
+}
+
+fn key_up(control: PhysicalControl) -> Vec<Routed> {
+    let key = media_key(control);
+    key.map(|key| Routed::Key(key, false)).into_iter().collect()
 }
 
 #[cfg(test)]

@@ -90,8 +90,10 @@ struct Running {
     unpainted: bool,
     /// A picture could not be uploaded: the app is closing.
     broken: bool,
-    /// The app has been told that Select is down, and not yet that it is up.
-    select_down: bool,
+    /// The keys that the app has been told are down, and not yet that they are up.
+    held: Vec<Key>,
+    /// The app has been asked to exit: it gets no more keys.
+    closing: bool,
 }
 
 impl Running {
@@ -104,17 +106,40 @@ impl Running {
 
     /// An app gets no press of Select before its first picture, as a session
     /// drops keys until the app is ready, and no release without its press.
+    ///
+    /// Before that picture nobody knows whether the session drops a key, and an
+    /// app that starts in the dark has none for long: a media key then goes down
+    /// and up at once, so that the app has both or neither.
     fn send_key(&mut self, key: Key, down: bool, now: Instant) {
-        if key == Key::Select {
-            let ready = !self.session.frame().is_empty();
-            if self.select_down == down || (down && !ready) {
-                return;
+        let drawn = !self.session.frame().is_empty();
+        let early = down && !drawn && key != Key::Back;
+        if self.closing || self.held.contains(&key) == down || (early && key == Key::Select) {
+            return;
+        }
+        if let Some(sound) = self.sound.as_mut().filter(|_| down) {
+            // The rest of a song that is skipped is not to be heard. Play/Pause
+            // leaves what waits: it would be missing when the app goes on.
+            if drawn && matches!(key, Key::Next | Key::Previous) {
+                sound.quiet(now);
             }
-            self.select_down = down;
+            // Before the app has the key, or the start of its answer could be lost.
+            sound.key();
         }
         self.session.send_key(key, down, now);
-        if let Some(sound) = self.sound.as_ref().filter(|_| down) {
-            sound.key();
+        if early {
+            self.session.send_key(key, false, now);
+        } else if down {
+            self.held.push(key);
+        } else {
+            self.held.retain(|held| *held != key);
+        }
+    }
+
+    /// A press that is over at once. It is none if that button is down.
+    fn press_key(&mut self, key: Key, now: Instant) {
+        if !self.held.contains(&key) {
+            self.send_key(key, true, now);
+            self.send_key(key, false, now);
         }
     }
 
@@ -129,7 +154,10 @@ impl Running {
 
     /// Asks the app to save and exit, with no button down.
     fn close(&mut self, now: Instant) {
-        self.send_key(Key::Select, false, now);
+        for key in std::mem::take(&mut self.held) {
+            self.session.send_key(key, false, now);
+        }
+        self.closing = true;
         self.session.close(now);
     }
 }
@@ -247,7 +275,8 @@ impl AppManager {
                     taken: None,
                     unpainted: false,
                     broken: false,
-                    select_down: false,
+                    held: Vec::new(),
+                    closing: false,
                 });
                 Change::Started(name)
             }
@@ -383,16 +412,31 @@ impl AppManager {
         Some(self.act(routed, now))
     }
 
-    /// A button of Bluetooth headphones. Returns whether it was for an app.
-    #[allow(dead_code)] // Not yet hooked in.
-    pub(crate) fn remote(&mut self, _request: RemoteAction, _now: Instant) -> bool {
-        false
+    /// A button of Bluetooth headphones, which see Reborn's paused music and so
+    /// may ask for either of Play and Pause. Returns whether it was for an app.
+    pub(crate) fn remote(&mut self, request: RemoteAction, now: Instant) -> bool {
+        let action = match request {
+            RemoteAction::Play | RemoteAction::Pause | RemoteAction::Toggle => Action::PlayPause,
+            RemoteAction::Next => Action::NextTrack,
+            RemoteAction::Previous => Action::PreviousTrack,
+        };
+        self.media_action(action, now)
     }
 
-    /// The same for an action that did not come from a button.
-    #[allow(dead_code)] // Not yet hooked in.
-    pub(crate) fn media_action(&mut self, _action: Action, _now: Instant) -> bool {
-        false
+    /// The same for an action that did not come from a button. An app that is
+    /// starting or closing makes nothing of it, but it is not for the music.
+    pub(crate) fn media_action(&mut self, action: Action, now: Instant) -> bool {
+        let key = match action {
+            Action::PlayPause => Key::PlayPause,
+            Action::NextTrack => Key::Next,
+            Action::PreviousTrack => Key::Previous,
+            _ => return false,
+        };
+        let Some(app) = self.running.as_mut().filter(|app| app.sound.is_some()) else {
+            return false;
+        };
+        app.press_key(key, now);
+        true
     }
 
     /// Reborn's router has forgotten every button, and so do we.
@@ -638,8 +682,9 @@ impl AppManager {
         Some(format!("{MUSIC_OFF} while {} is open", app.name))
     }
 
-    /// Whether this is of a media button, wherever that is, and does nothing
-    /// now. Without this some would still move the paused music.
+    /// Whether this is of a media button and does nothing now: what the app
+    /// has no key for, and the release of a button that went down before it
+    /// came. Without this some would still move the paused music.
     pub(crate) fn drops(&self, effect: &Effect) -> bool {
         use Effect::{NextTrack, PreviousTrack, Seek, SeekTo, TogglePlayback};
         let media = matches!(
@@ -920,6 +965,21 @@ impl Runtime {
         let mut full_speed = || hints.interactive();
         self.apps
             .button(ui, m, input, now, activity, &mut full_speed)
+    }
+
+    /// Whether this button of Bluetooth headphones was for an app.
+    pub(crate) fn app_remote(&mut self, request: RemoteAction) -> bool {
+        self.app_can_hear() && self.apps.remote(request, Instant::now())
+    }
+
+    /// The same for an action from the control socket.
+    pub(crate) fn app_action(&mut self, action: Action) -> bool {
+        self.app_can_hear() && self.apps.media_action(action, Instant::now())
+    }
+
+    /// Not once sleep is prepared: the app would open the device again.
+    fn app_can_hear(&self) -> bool {
+        !self.sleep_prepared
     }
 
     pub(crate) fn apps_pass(&mut self) {
