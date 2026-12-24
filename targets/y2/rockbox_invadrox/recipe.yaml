@@ -1,7 +1,7 @@
 name: rockbox_invadrox
 version: "0.1.0"
-source: private:y2-rockbox-0.1.0-52411ffa.tar.gz
-sha256: 11f6e51b05c1921e44a312565d56072439d45552f638aa4676460732d745f709
+source: private:y2-rockbox-0.1.0-80057973.tar.gz
+sha256: 8079014e9d3f17990525fd69229f6660af153119e35923fe599b2e5bc2180a13
 licenses: [COPYING]
 needs: [sdl2, sdl2_ttf, dejavu_fonts]
 steps:
