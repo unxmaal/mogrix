@@ -1224,6 +1224,23 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Do: Build image F as in R17 from Reborn f69cb4d2 with our rules and Y2Linux 09c68e40 (its pull request 11 mends the test list that b4cb76c7 broke) plus three commits that E has and this main lacks: the current Alpine build tools (c8a6d28f), image C's sleep fix (e4408f24, the owner's branch `sleep-settle-9yj`) and ours for the apps (2d5a4979); stacked as e88c9aff. Reborn and Y2Linux are taken together: this Y2Linux allows slow update downloads more time, and only this Reborn waits that long. Read what changed in Y2Linux since 2d5a4979 first. Repeat the checks of R17: the apps open, scores survive the update from E, and C can be put back. Images A to E and their folders stay as they are. Nothing is flashed. Save to `docs/y2/evidence/R20.md`.
 - Test: `test -s docs/y2/evidence/R20.md`
 
+### R21 Reborn with parties
+- Kind: check
+- Who: coordinator
+- Needs: R20
+- Do: Reborn's pull request 24 (582b931d) keeps one list of reasons to stay awake and of parties asked before sleep (`crates/reborn-platform/src/party.rs`). In it any need of a party makes Power refuse sleep, also a headset pause; the leading session mends that (y2r-r71). Move `pin.yaml` to the merge of that fix, not before. Change our rules only where the lines they match are gone, so that all app tests pass as before; R22 does the rest. Run the checks of N10. Not for image F. Save to `docs/y2/evidence/R21.md`.
+- Test: `test -s docs/y2/evidence/R21.md && ! grep -q f69cb4d2 targets/y2/reborn/pin.yaml`
+
+### R22 Apps as a party
+- Kind: code
+- Who: sonnet
+- Needs: R21
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_party.rs`, `targets/y2/reborn/files/app_party_tests.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/app_sound.rs`, `targets/y2/reborn/files/app_sound_awake_tests.rs`
+- Red: `an_install_keeps_the_player_awake`, `a_removal_keeps_the_player_awake`, `an_install_refuses_an_asked_sleep`, `sleep_comes_after_an_install`, `a_heard_app_is_a_party_that_wants_wifi`, `sleep_comes_after_an_app_falls_silent`
+- Fails with: no party has a need or can be heard
+- Green: one party for our apps in `rt.parties`: Playing with `keep_wifi` while an app can be heard, Busy while an app is installed or removed. It shares the state with `rt.apps` and never copies it in a pass. `begin` does nothing and `poll` says Ready: releasing the sound and closing at shutdown stay our own rules until Reborn has one owner of the output. Drop the N8 rules that `rt.audible()` and the needs replace; change the hook text in `hooks_are_applied` only if its line changes. The two `sleep_comes_after` tests go through the needs and the timers of a dark, quiet loop, first held awake, then not. Every other app test stays as it is and passes.
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
+
 ## Lane P: On the player
 
 One person and one agent, one step at a time. The player is `root@10.42.0.1` over USB, the only place where it answers. No player work before December 25.
