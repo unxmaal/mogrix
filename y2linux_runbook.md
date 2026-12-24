@@ -191,7 +191,7 @@ Every message is 8 bytes, little-endian: `u16 type, u16 a, i32 b`.
 ## 2.3 Starting and stopping an app
 
 - **Environment:** cleared, then `MOGRIX_HOST_FD=3`, `MOGRIX_FB_FD=4`, `MOGRIX_APP_DIR`, `HOME` (the state folder), `PATH=/usr/bin:/bin`, `LD_LIBRARY_PATH=$MOGRIX_APP_DIR/lib`, `SDL_VIDEODRIVER=mogrix`, `SDL_RENDER_DRIVER=software`, `SDL_AUDIODRIVER=dummy`.
-- **Process:** its own process group; user and group 990 on the player, unchanged in host tests; `no_new_privs`; parent-death signal `SIGKILL`, set **after** changing user; at most 64 open files; no core dumps. On the player also at most 32 processes; host tests skip this limit, because Linux counts all of the user's processes. Standard input is `/dev/null`; output goes to a log capped at 256 KiB.
+- **Process:** its own process group; user and group 990 on the player, unchanged in host tests; `no_new_privs`; parent-death signal `SIGKILL`, set **after** changing user; at most 256 open files; no core dumps. On the player also at most 32 processes; host tests skip this limit, because Linux counts all of the user's processes. Standard input is `/dev/null`; output goes to a log capped at 256 KiB.
 - **Close:** send CLOSE, wait 2 seconds, then `SIGKILL` the process group. Always collect the exit status.
 - **Memory:** the app raises its own `oom_score_adj` to 800 before it starts, so that a player short of memory ends the app and not Reborn.
 - **Idle:** five minutes without input closes the app.
@@ -1169,7 +1169,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 ### R17 Image E: all apps, with sound
 - Kind: check
 - Who: sonnet
-- Needs: R16, A13, A14, A16, A17
+- Needs: R16, N14, A13, A14, A16, A17
 - Do: As R15, but from the real rules, so with N8 and N9, on Y2Linux e4408f24 with the local commit 2d5a4979. ARM bundles of all apps: LBreakoutHD, Puzzles, the five Rockbox games, Metronome and Spotify. Run each from its installed bundle in the emulator, without a network. Prove the way back to C, and the update from D with saved scores. Put it in the new folder `$W/friday-apps-e`, built like `friday-apps`, which stays as it is until the owner has the new one. Record everything in `docs/y2/evidence/R17.md`.
 - Test: `test -s docs/y2/evidence/R17.md && cd /mnt/build/y2/friday-apps-e && sha256sum --quiet -c SHA256SUMS`
 
@@ -1379,6 +1379,16 @@ Reborn's FM radio is the pattern: a pipe from `arecord` into `Decoder::open_stre
 - Needs: N9
 - Do: Repeat R11 with the sound tasks in. Save to `docs/y2/evidence/N10.md`.
 - Test: `test -s docs/y2/evidence/N10.md`
+
+### N14 Room for a bigger app
+- Kind: code
+- Who: sonnet
+- Needs: R16, H6, A15
+- Files: `targets/y2/apphost/src/sys.rs`, `targets/y2/apphost/tests/spawn.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_manager_tests.rs`, `mogrix/y2/hostsim.py`, `tests/y2/test_hostsim.py`
+- Red: `an_app_may_open_256_files` (the child reads its own limits), `test_an_app_may_open_256_files` (the same in HostSim), `an_app_may_have_64_processes` (the limit that Reborn passes on)
+- Fails with: the limits are 64 files and 32 processes
+- Green: 256 open files and 64 processes (threads count) for every app. Reason, measured in an emulated player on 2026-12-24: Spotify's Soloist, only waiting to be paired, has 31 files open in one process, and with its app 13 threads; playback adds connections, cache files and sound threads, not measured yet. The limits stay hard limits, set before the change of user as now. Correct every comment and document that names the old numbers.
+- Test: `cargo +1.99.0 test --offline --manifest-path targets/y2/apphost/Cargo.toml --features testkit --test spawn; A=$?; cargo +1.99.0 build --offline --manifest-path targets/y2/apphost/Cargo.toml --features testkit --bins; uv run pytest -q tests/y2/test_hostsim.py; B=$?; uv run mogrix y2 reborn; cd /mnt/build/y2/ours/Y2Reborn && export PKG_CONFIG_PATH=/mnt/build/y2/prefix/hostlibs/lib/pkgconfig LD_LIBRARY_PATH=/mnt/build/y2/prefix/hostlibs/lib && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_manager && [ $A$B = 00 ]`
 
 ### N11 Sound on the player
 - Kind: check
