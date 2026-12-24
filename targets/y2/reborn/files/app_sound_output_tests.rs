@@ -384,6 +384,7 @@ fn a_lost_bluetooth_peer_sends_quiet() {
         let lost = rig.reborn.rt.lost_peer.as_mut().unwrap();
         let long_ago = Instant::now() - LOST_PEER_PLAY_WAIT;
         assert!(lost.play.replace(long_ago).is_some(), "it does not wait");
+        lost.radio = Some(long_ago);
         rig.reborn.rt.lost_peer_tick();
         rig.assert_silent("given up");
         assert_eq!(rig.notice(), GAVE_UP);
