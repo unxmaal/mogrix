@@ -934,6 +934,16 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Green: The stand-in for a recipe in `toolchain.py` says that it is not private.
 - Test: `uv run mogrix y2 build sdl2 --target host; uv run pytest -q tests/y2/test_toolchain.py tests/y2/test_sdl_keys.py`
 
+### A12 No size that keeps the owner waiting
+- Kind: code
+- Who: sonnet
+- Needs: A7
+- Files: `targets/y2/puzzles/files/sdlfe.c`, `tests/y2/test_puzzles_sizes.py`
+- Red: `test_slow_sizes_are_not_offered` (Pearl 10x10 and 12x8, Easy and Tricky; Dominosa order 6 Extreme; Palisade 15x12; Light Up 14x14 hard; Tracks 15x15 Hard), `test_all_other_sizes_are_still_offered`, `test_a_saved_board_of_a_slow_size_still_opens`
+- Fails with: the size is in the menu
+- Green: A short list in the front end, by game and parameters and not by title or place, with the reason: the worst of 300 boards takes over 2 seconds on a 1.3 GHz Cortex-A7 (`docs/y2/evidence/A7.md`), and CLOSE is not answered meanwhile.
+- Test: `uv run mogrix y2 build puzzles --target host && uv run pytest -q tests/y2/test_puzzles_sizes.py`
+
 ### A8 Private source archives
 - Kind: code
 - Who: sonnet
@@ -1095,7 +1105,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 ### R15 Image D: apps on the sleep image
 - Kind: check
 - Who: sonnet
-- Needs: R12, D3, D6, N6, A6, A10, L10
+- Needs: R12, D3, D6, N6, A6, A7, A10, A12, L10
 - Do: The owner agreed on 2026-12-24 to a fourth image for Friday the 25th: image C (Y2Linux e4408f24, Reborn 493822ce) with our Reborn. Change the `ALLOWED` rule as F5 says if that commit needs it, in this build's copy of the rules only: `pin.yaml` moves after the power comparison. Build in `$W/image` in place of the R12 build, which is ours; never write in `power-images` or `friday-kit`, whose files are shared. Repeat the R11 and R12 checks. The image holds the public half of the app key that signs the bundles. Bundle LBreakoutHD and Puzzles for ARM, and the Rockbox games if A9 is closed; no app with sound. Its preserve-data scatter must write only BOOTIMG and ANDROID. Put the image, the bundles and short steps for the owner, among them how to go back to C, in the new folder `$W/friday-apps`. Before that, prove the way back: the session schema (3) and the library schema (1) must be those of C, our files stay in `/data/apps` and `/data/mogrix*`, and C's Reborn, run headless on a copy of a data folder that D's Reborn has used, still shows its library, settings and queue. The owner flashes it, after L8 and after A, B and C are measured. No battery figure of D is compared with theirs. Record everything in `docs/y2/evidence/R15.md`.
 - Test: `test -s docs/y2/evidence/R15.md && cd /mnt/build/y2/friday-apps && sha256sum --quiet -c SHA256SUMS`
 
