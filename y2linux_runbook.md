@@ -904,6 +904,26 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Do: As L9, for `puzzles`. Start every game once under qemu, and look at the pictures. Time the slowest new puzzle of each game at each size offered: CLOSE must be answered within 2 seconds even then. Take out sizes that cannot. Record sizes, hashes and times in `docs/y2/evidence/A7.md`.
 - Test: `MOGRIX_Y2_KEY=/mnt/build/y2/test-key.pem uv run mogrix y2 bundle puzzles --target arm`
 
+### A8 Private source archives
+- Kind: code
+- Who: sonnet
+- Needs: N12
+- Files: `mogrix/y2/recipe.py`, `mogrix/y2/build.py`, `mogrix/y2/publish.py`, `tests/y2/test_recipe.py`, `tests/y2/test_build.py`, `tests/y2/test_publish.py`
+- Red: `test_a_private_source_is_built`, `test_a_private_source_with_the_wrong_hash_is_refused`, `test_a_missing_private_source_says_where_it_belongs`, `test_a_private_source_name_is_plain` (no slash, no `..`), `test_publish_refuses_a_private_source` (of the app, and of a recipe it needs)
+- Fails with: `private:` is tried as a web address, and publish takes it
+- Green: `source: private:NAME.tar.gz` is read from `$W/private-src/NAME.tar.gz` and never downloaded. The hash is checked as for any other. Publish stops with "NAME is private: its source has to be public first".
+- Test: `uv run pytest -q tests/y2/test_recipe.py tests/y2/test_build.py tests/y2/test_publish.py`
+
+### A9 Two Rockbox games
+- Kind: code
+- Who: sonnet
+- Needs: A8, S9
+- Files: `targets/y2/rockbox_chopper/recipe.yaml`, `targets/y2/rockbox_invadrox/recipe.yaml`, `tests/y2/test_rockbox.py`
+- Red: for each game: `test_opens_and_plays`, `test_back_pauses_and_resumes`, `test_close_saves_the_score`, `test_hidden_pauses_and_draws_nothing`, `test_it_sleeps_in_menus`, `test_the_bundle_installs_and_starts`
+- Fails with: there is no recipe
+- Green: One recipe per game from `private:y2-rockbox-0.1.0-52411ffa.tar.gz` (another session writes the games; what is wrong in them is reported, not patched). App ids `rockbox-chopper` and `rockbox-invadrox`, names Chopper and Invadrox. Rockblox waits until the owner has said that its controls are fine.
+- Test: `uv run mogrix y2 build rockbox_chopper --target host && uv run mogrix y2 build rockbox_invadrox --target host && uv run pytest -q tests/y2/test_rockbox.py`
+
 ## Lane R: Reborn
 
 One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic goes in new files under `targets/y2/reborn/files/`. Keep each edit to an upstream file under about ten lines, with `expected_count: 1`. Before any Cargo command here run `export PKG_CONFIG_PATH=/mnt/build/y2/prefix/hostlibs/lib/pkgconfig LD_LIBRARY_PATH=/mnt/build/y2/prefix/hostlibs/lib`: with Ubuntu's FFmpeg 6, 48 of Reborn's sound and film tests fail (O4). Always run Reborn's Cargo commands from inside its folder, or Cargo misses the vendored crates. `files/<name>.rs` is added as module `<name>` in the `src/` folder of the crate it belongs to: names starting `core_` go to `crates/reborn-core`, `ui_` to `crates/reborn-ui`, and `app_` to `app/reborn`. Every task must also leave `cargo +1.99.0 check --workspace --all-targets` passing. Reborn's own style rules apply: run `cargo fmt` and `clippy` on the transformed tree. Unmodified Reborn already has 11 `cargo fmt` hunks in five files; add none. Run the whole `architecture_guard` test, not one test of it: it also reads our test files, and forbids file, process and time calls in `reborn-core` and `reborn-ui` that a test may be tempted to use. Run Cargo with `-j 4`.
