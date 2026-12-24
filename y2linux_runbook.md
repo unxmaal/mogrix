@@ -1221,7 +1221,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Kind: check
 - Who: sonnet
 - Needs: R19
-- Do: Build image F as in R17 from Reborn e3bc0e88 with our rules and Y2Linux b4cb76c7, taken together: this Y2Linux allows slow update downloads more time, and only this Reborn waits that long. Read what changed in Y2Linux since 2d5a4979 first. Repeat the checks of R17: the apps open, scores survive the update from E, and C can be put back. Images A to E and their folders stay as they are. Nothing is flashed. Save to `docs/y2/evidence/R20.md`.
+- Do: Build image F as in R17 from Reborn e3bc0e88 with our rules and a Y2Linux main AFTER b4cb76c7, taken together (not b4cb76c7 itself: `tests/test_sleep_replay.py` is missing from its `tools/production/tests.sh`, so the image build stops at the tests; the session that owns it will name the commit that mends this, and it is written here before R20 starts): this Y2Linux allows slow update downloads more time, and only this Reborn waits that long. Read what changed in Y2Linux since 2d5a4979 first. Repeat the checks of R17: the apps open, scores survive the update from E, and C can be put back. Images A to E and their folders stay as they are. Nothing is flashed. Save to `docs/y2/evidence/R20.md`.
 - Test: `test -s docs/y2/evidence/R20.md`
 
 ## Lane P: On the player
