@@ -1264,9 +1264,9 @@ Reborn's FM radio is the pattern: a pipe from `arecord` into `Decoder::open_stre
 - Who: sonnet
 - Needs: N7
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_sound_awake_tests.rs`
-- Red: `sounding_holds_off_sleep_and_the_idle_close`, `silence_allows_both`, `a_short_power_press_only_darkens`, `wifi_stays_on`, `loud_listening_counts`, `the_sleep_timer_sends_quiet`, `sleep_closes_the_output`, `hooks_are_applied`
+- Red: `sounding_holds_off_sleep_and_the_idle_close`, `silence_allows_both`, `a_short_power_press_only_darkens`, `wifi_stays_on`, `loud_listening_counts`, `the_sleep_timer_sends_quiet`, `sleep_closes_the_output`, `music_stays_paused_after_an_idle_close_or_sleep`, `hooks_are_applied`
 - Fails with: sleep is requested while the app plays
-- Green: `|| self.apps.sounding()` in `wifi_idle_tick`, `automatic_sleep_tick`, `prepare_sleep`, `on_platform`, `loud_listening_tick`, `sleep_timer_tick` and `observations`.
+- Green: `|| self.apps.sounding()` in `wifi_idle_tick`, `automatic_sleep_tick`, `prepare_sleep`, `on_platform`, `loud_listening_tick`, `sleep_timer_tick` and `observations`. N6 lets the music go on after an app that never made a sound. That is for a start that failed, a crash or the owner closing it, not for an idle close or after a sleep, when nobody may be listening: forget `interrupted` there. The Files list includes `targets/y2/reborn/files/app_sound_life_tests.rs`, to change a test only if this breaks it.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
 
 ### N9 The output changes
