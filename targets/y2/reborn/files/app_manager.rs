@@ -1239,6 +1239,10 @@ mod sound_life_tests;
 #[path = "app_sound_awake_tests.rs"]
 mod sound_awake_tests;
 
+#[cfg(test)]
+#[path = "app_sound_output_tests.rs"]
+mod sound_output_tests;
+
 // Named so that `cargo test app_installer` finds them. Here, for `tests`' helpers.
 #[cfg(test)]
 #[path = "app_installer_tests.rs"]

@@ -1,0 +1,677 @@
+//! An app's sound when the output changes: where music would pause the app is
+//! told QUIET, and where music would go on elsewhere so does the app. Then what
+//! paused music gets in the dark. A whole `Runtime`, as in `sound_life_tests`,
+//! with sinks that keep how loud they were. No sound card, no Bluetooth, no
+//! Wi-Fi.
+use super::sound_life_tests::{Reborn, LIMIT, MS, SILENT, TONE, ZEROS};
+use crate::app_sound::Outlet;
+use crate::outputs::LostPeer;
+use crate::playback::Playback;
+use crate::volume::decode;
+use crate::*;
+use reborn_audio::{AudioSink, Parameters, SinkSpec};
+use reborn_core::platform::ChargingState;
+use reborn_core::{volume_gain, Action, AppsRequest, HpLevel, PcmFormat};
+use reborn_core::{NormalizedInput, PhysicalControl};
+use reborn_platform::avrcp::RemoteAction;
+use std::rc::Rc;
+
+const SECOND: Duration = Duration::from_secs(1);
+const MINUTE: Duration = Duration::from_secs(60);
+/// The peak of the test app's tone, a little generously.
+const PEAK: f64 = 0.1001;
+const UNPLUGGED: &str = "Headphones unplugged. Playback paused.";
+const LOST: &str = "Bluetooth disconnected. Playback paused.";
+const WAITING: &str = "Waiting for Pretend…";
+const GAVE_UP: &str = "Bluetooth headphones didn't come back. Press Play to use the player.";
+
+/// One sink the app had.
+#[derive(Debug, Clone)]
+struct Opened {
+    output: AudioOutput,
+    speaker: bool,
+    /// The loudest sample it was ever given.
+    peak: f64,
+    closed: bool,
+}
+
+type Sinks = Arc<Mutex<Vec<Opened>>>;
+
+struct Pretend {
+    sinks: Sinks,
+    log: Observer,
+    cache: PathBuf,
+}
+
+struct PretendSink {
+    sinks: Sinks,
+    number: usize,
+    spec: SinkSpec,
+}
+
+impl Outlet for Pretend {
+    fn playback(&self, blocks: usize) -> Result<Playback, String> {
+        let sinks = Arc::clone(&self.sinks);
+        let open = move |spec: &SinkSpec, _: Observer, _: u64| {
+            let mut all = sinks.lock().unwrap();
+            if all.iter().any(|sink| !sink.closed) {
+                return Err("the device is in use".to_owned());
+            }
+            all.push(Opened {
+                output: spec.output.clone(),
+                speaker: spec.speaker,
+                peak: 0.0,
+                closed: false,
+            });
+            Ok(Box::new(PretendSink {
+                sinks: Arc::clone(&sinks),
+                number: all.len() - 1,
+                spec: spec.clone(),
+            }) as Box<dyn AudioSink>)
+        };
+        Playback::with_queue(blocks, self.log.clone(), self.cache.clone(), Box::new(open))
+    }
+
+    fn plan_wired(&self) -> Result<SinkSpec, String> {
+        Ok(SinkSpec {
+            output: AudioOutput::Wired,
+            rate: 44_100,
+            format: PcmFormat::S32LE,
+            physical_bits: 32,
+            valid_bits: 32,
+            channels: 2,
+            layout: "stereo".into(),
+            device: "pretend".into(),
+            codec: None,
+            transport_object: None,
+            transport_device: None,
+            transport: None,
+            mode: None,
+            transport_generation: 0,
+            fallback: false,
+            fallback_reason: String::new(),
+            speaker: false,
+        })
+    }
+}
+
+impl AudioSink for PretendSink {
+    fn parameters(&self) -> Parameters {
+        Parameters {
+            rate: self.spec.rate,
+            format: self.spec.format,
+            channels: 2,
+            ..Parameters::default()
+        }
+    }
+
+    fn write(&mut self, pcm: &[u8]) -> Result<usize, String> {
+        std::thread::sleep(MS);
+        let format = self.spec.format;
+        let taken = pcm.len().min(128 * format.bytes_per_frame());
+        let full = match format {
+            PcmFormat::S16LE => 32_768.0,
+            PcmFormat::S24LE => 8_388_608.0,
+            PcmFormat::S32LE => 2_147_483_648.0,
+        };
+        let samples = pcm[..taken].chunks_exact(format.bytes_per_frame() / 2);
+        let loudest = samples
+            .map(|bytes| (decode(bytes, format) / full).abs())
+            .fold(0.0, f64::max);
+        let sink = &mut self.sinks.lock().unwrap()[self.number];
+        sink.peak = sink.peak.max(loudest);
+        Ok(taken / format.bytes_per_frame())
+    }
+
+    fn discard(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn delay(&self) -> u64 {
+        0
+    }
+}
+
+impl Drop for PretendSink {
+    fn drop(&mut self) {
+        self.sinks.lock().unwrap()[self.number].closed = true;
+    }
+}
+
+/// Reborn and the sinks its apps had.
+struct Rig {
+    reborn: Reborn,
+    sinks: Sinks,
+}
+
+/// Where the sound is to come out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum At {
+    Bluetooth,
+    Headphones,
+    Speaker,
+}
+
+impl Rig {
+    fn new(reborn: Reborn, at: At) -> Rig {
+        let sinks = Sinks::default();
+        let mut rig = Rig { reborn, sinks };
+        let rt = &mut rig.reborn.rt;
+        rt.apps.outlet = Some(Rc::new(Pretend {
+            sinks: Arc::clone(&rig.sinks),
+            log: rt.log.clone(),
+            cache: rt.root.join("cache"),
+        }));
+        rt.model.settings.speaker = true;
+        rt.headphones = Some(at == At::Headphones);
+        if at != At::Bluetooth {
+            rt.model.output = AudioOutput::Wired;
+        }
+        rig
+    }
+
+    /// With an app that is heard there, and has a picture.
+    fn heard(at: At) -> Rig {
+        let mut rig = Rig::new(Reborn::new(), at);
+        rig.reborn.started(true, TONE);
+        rig.until_heard(1, at);
+        rig.reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
+        rig
+    }
+
+    fn sinks(&self) -> Vec<Opened> {
+        self.sinks.lock().unwrap().clone()
+    }
+
+    /// Whether the app has an output now.
+    fn open(&self) -> bool {
+        self.sinks().iter().any(|sink| !sink.closed)
+    }
+
+    /// Until the app is heard on sink number `count`, which is this one. All
+    /// the others are closed.
+    fn until_heard(&mut self, count: usize, at: At) {
+        let sinks = Arc::clone(&self.sinks);
+        self.reborn
+            .until(&format!("sound number {count}, at {at:?}"), |_| {
+                let sinks = sinks.lock().unwrap();
+                sinks.len() >= count && sinks.last().is_some_and(|sink| sink.peak > 0.0)
+            });
+        let sinks = self.sinks();
+        assert_eq!(sinks.len(), count, "{sinks:?}");
+        let last = sinks.last().unwrap();
+        let bluetooth = matches!(last.output, AudioOutput::Bluetooth(_));
+        assert_eq!(bluetooth, at == At::Bluetooth, "{sinks:?}");
+        assert_eq!(last.speaker, at == At::Speaker, "{sinks:?}");
+        assert!(sinks[..count - 1].iter().all(|sink| sink.closed));
+    }
+
+    /// It has no output now, and none comes by itself.
+    fn assert_silent(&mut self, what: &str) {
+        assert!(!self.open(), "{what}: sound goes on in the old output");
+        let count = self.sinks().len();
+        self.reborn.a_while();
+        assert_eq!(self.sinks().len(), count, "{what}: it plays by itself");
+    }
+
+    fn quiets(&self) -> usize {
+        let file = self.reborn.rt.root.join("apps/state/clock/messages");
+        let messages = fs::read_to_string(file).unwrap_or_default();
+        messages.lines().filter(|line| *line == "QUIET").count()
+    }
+
+    fn until_quiets(&mut self, count: usize) {
+        let end = Instant::now() + LIMIT;
+        while self.quiets() < count {
+            assert!(Instant::now() < end, "no QUIET");
+            self.reborn.pass();
+            std::thread::sleep(MS);
+        }
+        assert_eq!(self.quiets(), count);
+    }
+
+    /// As the main loop does it.
+    fn jack(&mut self, plugged: bool) {
+        let rt = &mut self.reborn.rt;
+        rt.with_model_action(|rt| rt.jack_changed(plugged)).unwrap();
+    }
+
+    fn switch(&mut self, output: AudioOutput) {
+        let rt = &mut self.reborn.rt;
+        assert_eq!(rt.with_model_action(|rt| rt.switch(output)), Ok(()));
+    }
+
+    /// The headphones drop out, and the main loop sees it. What to bring them
+    /// back with.
+    fn lose_peer(&mut self) -> bluetooth::Status {
+        let rt = &mut self.reborn.rt;
+        let before = rt.bt_state.clone();
+        rt.bt_state.devices[0].connected = false;
+        rt.bt_state.pcms.clear();
+        rt.bluetooth_peer_lost("paused");
+        before
+    }
+
+    /// Play/Pause of the headphones. The test app plays on whatever it is told.
+    fn play_key(&mut self) {
+        assert!(self.reborn.rt.app_remote(RemoteAction::Toggle));
+    }
+
+    /// The sleep timer has stopped it.
+    fn quiet_app(&mut self) {
+        self.reborn.rt.sleep_timer_quiets_app();
+        let sinks = Arc::clone(&self.sinks);
+        self.reborn.until("a free device", |_| {
+            sinks.lock().unwrap().iter().all(|sink| sink.closed)
+        });
+    }
+
+    fn notice(&self) -> &str {
+        &self.reborn.rt.ui.notice
+    }
+
+    /// Everything the app was given at the jack and the speaker was within the
+    /// limit, from the first sample on.
+    fn assert_limit(&self) {
+        let settings = &self.reborn.rt.model.settings;
+        let limit = PEAK * volume_gain(settings.wired_volume_limit());
+        for sink in self.sinks() {
+            let wired = sink.output == AudioOutput::Wired;
+            assert!(!wired || sink.peak <= limit, "over {limit}: {sink:?}");
+        }
+    }
+}
+
+fn peer(rt: &Runtime) -> AudioOutput {
+    AudioOutput::Bluetooth(rt.bt_state.devices[0].address.clone())
+}
+
+#[test]
+fn unplugging_sends_quiet_and_says_so() {
+    // Also with the speaker off, when music would play on for nobody.
+    for speaker in [true, false] {
+        let mut rig = Rig::heard(At::Headphones);
+        let settings = &mut rig.reborn.rt.model.settings;
+        settings.speaker = speaker;
+        settings.volume = 100;
+        settings.loud_ok = false;
+        rig.jack(false);
+        rig.assert_silent("unplugged");
+        assert_eq!(rig.notice(), UNPLUGGED);
+        rig.until_quiets(1);
+        assert_eq!(rig.reborn.rt.model.playback, PlaybackState::Stopped);
+        // Headphones that come back start nothing either.
+        rig.jack(true);
+        rig.assert_silent("plugged in again");
+        rig.jack(false);
+        rig.assert_silent("unplugged again");
+        assert_eq!(rig.quiets(), 1, "told twice");
+
+        // The owner's press does, also out loud.
+        rig.play_key();
+        let at = if speaker { At::Speaker } else { At::Headphones };
+        rig.until_heard(2, at);
+        rig.assert_limit();
+    }
+
+    // An app between two songs would begin the next one out loud.
+    let mut rig = Rig::new(Reborn::new(), At::Headphones);
+    rig.reborn.started(true, SILENT);
+    rig.reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
+    rig.jack(false);
+    rig.until_quiets(1);
+
+    // Music that made way stays paused, as it would have been by this. Also if
+    // the app was quiet already, as after its sound failed.
+    for (speaker, quieted) in [(true, false), (false, false), (false, true)] {
+        let mut rig = Rig::new(Reborn::playing(), At::Headphones);
+        rig.reborn.rt.model.settings.speaker = speaker;
+        rig.reborn.started(true, ZEROS);
+        rig.reborn.a_while();
+        rig.reborn.rt.apps.running.as_mut().unwrap().quieted = quieted;
+        assert!(rig.reborn.rt.apps.interrupted.is_some());
+        rig.jack(false);
+        let waits = rig.reborn.rt.apps.interrupted.is_some();
+        assert!(!waits, "the music goes on after the app");
+        rig.reborn.die();
+        rig.reborn.until_over();
+        rig.reborn.a_while();
+        rig.reborn.assert_paused("after unplugging");
+    }
+
+    // One without sound hears nothing of it, and the music pauses as ever.
+    let mut rig = Rig::new(Reborn::new(), At::Headphones);
+    rig.reborn.rt.model.playback = PlaybackState::Playing;
+    rig.reborn.started(false, SILENT);
+    rig.jack(false);
+    assert_eq!(rig.notice(), UNPLUGGED);
+    rig.reborn.assert_paused("unplugged");
+    rig.reborn.a_while();
+    assert_eq!(rig.quiets(), 0);
+}
+
+#[test]
+fn a_lost_bluetooth_peer_sends_quiet() {
+    // To the speaker, and to headphones that are in the jack all along.
+    for plugged in [false, true] {
+        let mut rig = Rig::heard(At::Bluetooth);
+        rig.reborn.rt.headphones = Some(plugged);
+        rig.reborn.rt.model.settings.volume = 100;
+        let back = rig.lose_peer();
+        rig.assert_silent("lost");
+        assert_eq!(rig.notice(), LOST);
+        rig.until_quiets(1);
+
+        rig.play_key();
+        if plugged {
+            rig.until_heard(2, At::Headphones);
+            rig.assert_limit();
+            continue;
+        }
+        // As music, it waits for them a while.
+        rig.assert_silent("waiting");
+        assert_eq!(rig.notice(), WAITING);
+        rig.reborn.rt.bt_state = back;
+        let output = peer(&rig.reborn.rt);
+        rig.switch(output);
+        rig.until_heard(2, At::Bluetooth);
+
+        // This time they do not come back.
+        rig.lose_peer();
+        rig.until_quiets(2);
+        rig.play_key();
+        rig.reborn.a_while();
+        let lost = rig.reborn.rt.lost_peer.as_mut().unwrap();
+        let long_ago = Instant::now() - LOST_PEER_PLAY_WAIT;
+        assert!(lost.play.replace(long_ago).is_some(), "it does not wait");
+        rig.reborn.rt.lost_peer_tick();
+        rig.assert_silent("given up");
+        assert_eq!(rig.notice(), GAVE_UP);
+        rig.until_quiets(3);
+        rig.play_key();
+        rig.until_heard(3, At::Speaker);
+        rig.assert_limit();
+    }
+
+    // The owner has switched Bluetooth off: there is nothing to wait for.
+    let mut rig = Rig::heard(At::Bluetooth);
+    rig.reborn.rt.bluetooth_off_by_user = true;
+    rig.lose_peer();
+    rig.assert_silent("switched off");
+    rig.play_key();
+    rig.until_heard(2, At::Speaker);
+
+    // Nobody saw them go: it shows when the app begins.
+    let mut rig = Rig::new(Reborn::new(), At::Bluetooth);
+    rig.reborn.rt.bt_state.devices[0].connected = false;
+    rig.reborn.started(true, TONE);
+    rig.until_quiets(1);
+    assert_eq!(rig.reborn.rt.model.output, AudioOutput::Wired);
+    assert_eq!(rig.notice(), LOST);
+    rig.assert_silent("gone unseen");
+
+    // The app ends while it waits. Their return is not for the music.
+    let mut rig = Rig::new(Reborn::playing(), At::Bluetooth);
+    rig.reborn.started(true, ZEROS);
+    rig.reborn.a_while();
+    let back = rig.lose_peer();
+    rig.play_key();
+    rig.assert_silent("waiting");
+    assert_eq!(rig.notice(), WAITING);
+    rig.reborn.die();
+    rig.reborn.until_over();
+    rig.reborn.rt.bt_state = back;
+    let output = peer(&rig.reborn.rt);
+    rig.switch(output);
+    rig.reborn.a_while();
+    rig.reborn.assert_paused("after their return");
+}
+
+#[test]
+fn new_headphones_take_over() {
+    let mut rig = Rig::heard(At::Speaker);
+    let settings = &mut rig.reborn.rt.model.settings;
+    settings.volume = 100;
+    settings.loud_ok = false;
+    // Into the jack.
+    rig.jack(true);
+    rig.until_heard(2, At::Headphones);
+    // Bluetooth ones, by themselves or chosen.
+    let output = peer(&rig.reborn.rt);
+    rig.switch(output.clone());
+    rig.until_heard(3, At::Bluetooth);
+    // The jack is not in use then.
+    rig.jack(false);
+    rig.jack(true);
+    rig.reborn.a_while();
+    assert_eq!(rig.sinks().len(), 3);
+    // The same ones with another stream, as after a change of codec.
+    rig.reborn.rt.bt_state.pcms[0].transport_generation += 1;
+    rig.until_heard(4, At::Bluetooth);
+    // Only the owner can choose the jack: that moves it, even out loud.
+    rig.switch(AudioOutput::Wired);
+    rig.until_heard(5, At::Headphones);
+    rig.switch(output.clone());
+    rig.until_heard(6, At::Bluetooth);
+    rig.jack(false);
+    rig.switch(AudioOutput::Wired);
+    rig.until_heard(7, At::Speaker);
+    rig.assert_limit();
+    assert_eq!(rig.quiets(), 0);
+
+    // An app that was told to be quiet stays so.
+    rig.quiet_app();
+    rig.jack(true);
+    rig.assert_silent("plugged in while quiet");
+    rig.switch(output);
+    rig.assert_silent("connected while quiet");
+}
+
+#[test]
+fn another_volume_level_opens_again() {
+    let level = |rig: &mut Rig, level: HpLevel| {
+        rig.reborn.rt.effect(Effect::SetHpLevel(level)).unwrap();
+    };
+    for at in [At::Headphones, At::Speaker] {
+        let mut rig = Rig::heard(at);
+        // The one it has already.
+        level(&mut rig, HpLevel::Low);
+        rig.reborn.a_while();
+        assert_eq!(rig.sinks().len(), 1);
+
+        // The old one is closed before anything else is done with the volume.
+        level(&mut rig, HpLevel::High);
+        rig.reborn.pass();
+        assert!(rig.sinks()[0].closed, "sound goes on in the old output");
+        rig.until_heard(2, at);
+        rig.reborn.a_while();
+        let high = rig.reborn.rt.model.settings.volume;
+        // Lower, the number rises. That is not for the output that is open.
+        level(&mut rig, HpLevel::Low);
+        let low = rig.reborn.rt.model.settings.volume;
+        assert!(low > high, "nothing to test: {low} and {high}");
+        rig.until_heard(3, at);
+        let loudest = rig.sinks()[1].peak;
+        assert!(loudest <= PEAK * volume_gain(high), "{loudest} at {high}");
+        rig.assert_limit();
+        assert_eq!(rig.quiets(), 0);
+
+        rig.quiet_app();
+        level(&mut rig, HpLevel::Medium);
+        rig.assert_silent("another level while quiet");
+    }
+
+    // It is the jack's own.
+    let mut rig = Rig::heard(At::Bluetooth);
+    level(&mut rig, HpLevel::High);
+    rig.reborn.a_while();
+    assert_eq!(rig.sinks().len(), 1);
+    assert!(rig.open());
+}
+
+/// Does this as on a player that has been dark and untouched for so long.
+fn in_the_dark(reborn: &mut Reborn, tick: fn(&mut Runtime)) {
+    reborn.rt.headless = false;
+    tick(&mut reborn.rt);
+    reborn.rt.headless = true;
+}
+
+fn darken(reborn: &mut Reborn) {
+    let rt = &mut reborn.rt;
+    let long_ago = Instant::now() - 10 * MINUTE;
+    rt.model.screen_off = true;
+    rt.dark_since = Some(long_ago);
+    rt.last_activity = long_ago;
+    rt.sleep_attempt = None;
+}
+
+#[test]
+fn a_media_key_brings_wifi_back() {
+    type Key = fn(&mut Runtime);
+    let ways: [(&str, Key); 3] = [
+        ("the button", |rt| {
+            let press = NormalizedInput::Press(PhysicalControl::PlayPause);
+            assert_eq!(rt.app_input(press), Some(Vec::new()));
+        }),
+        ("the headphones", |rt| {
+            assert!(rt.app_remote(RemoteAction::Next));
+        }),
+        ("control", |rt| assert!(rt.app_action(Action::PlayPause))),
+    ];
+    // Wi-Fi was on, and went off in the dark.
+    let dark = |sound: bool| {
+        let mut rig = if sound {
+            Rig::heard(At::Bluetooth)
+        } else {
+            let mut rig = Rig::new(Reborn::new(), At::Bluetooth);
+            rig.reborn.started(false, SILENT);
+            rig.reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
+            rig
+        };
+        // It has been silent for long.
+        rig.reborn.rt.apps.later = 2 * MINUTE;
+        rig.reborn.rt.model.platform.battery.charging = ChargingState::OnBattery;
+        darken(&mut rig.reborn);
+        rig.reborn.rt.wifi_idle_off = true;
+        rig.reborn.a_while();
+        assert!(rig.reborn.rt.wifi_idle_off, "it came back by itself");
+        rig
+    };
+    // There is no Wi-Fi here to switch: that it was tried is what shows.
+    let tried = |rt: &Runtime| rt.wifi_idle_off || rt.wifi_idle_failed;
+    for (what, key) in ways {
+        let mut rig = dark(true);
+        key(&mut rig.reborn.rt);
+        rig.reborn.pass();
+        let rt = &mut rig.reborn.rt;
+        assert!(!rt.wifi_idle_off, "{what}: Wi-Fi stays off");
+        assert!(rt.model.screen_off, "{what}: the screen lights");
+        assert!(rt.dark_since.is_some(), "{what}: the screen lights");
+        // The app needs a while to be heard: it does not go off meanwhile.
+        rt.wifi_state.enabled = true;
+        in_the_dark(&mut rig.reborn, Runtime::wifi_idle_tick);
+        assert!(!tried(&rig.reborn.rt), "{what}: it goes off at once");
+        // If nothing comes of it, it does after the same time as before.
+        let since = rig.reborn.rt.dark_since.as_mut().unwrap();
+        *since -= 6 * MINUTE;
+        in_the_dark(&mut rig.reborn, Runtime::wifi_idle_tick);
+        assert!(tried(&rig.reborn.rt), "{what}: it stays on for ever");
+    }
+
+    // The volume is no reason, nor is a key that is not for an app's sound.
+    let mut rig = dark(true);
+    let press = NormalizedInput::Press(PhysicalControl::VolumeUp);
+    assert_eq!(rig.reborn.rt.app_input(press), None);
+    rig.reborn.a_while();
+    assert!(rig.reborn.rt.wifi_idle_off, "for the volume");
+    let mut rig = dark(false);
+    let since = rig.reborn.rt.dark_since;
+    let press = NormalizedInput::Press(PhysicalControl::PlayPause);
+    rig.reborn.rt.app_input(press).unwrap();
+    rig.reborn.a_while();
+    assert!(rig.reborn.rt.wifi_idle_off, "without sound");
+    assert_eq!(rig.reborn.rt.dark_since, since);
+
+    // The owner has it off: it is left alone.
+    let mut rig = dark(true);
+    rig.reborn.rt.wifi_idle_off = false;
+    rig.reborn.rt.wifi_state.enabled = false;
+    rig.play_key();
+    rig.reborn.a_while();
+    let log = rig.reborn.rt.log.events(100, Some("wifi"), None, None);
+    assert!(log.is_empty(), "Wi-Fi was switched");
+}
+
+#[test]
+fn an_app_paused_on_headphones_stays_awake_as_music_does() {
+    let asks = |rig: &mut Rig, later: Duration| {
+        rig.reborn.rt.apps.later = later;
+        darken(&mut rig.reborn);
+        in_the_dark(&mut rig.reborn, Runtime::automatic_sleep_tick);
+        rig.reborn.rt.sleep_requested_at.take().is_some()
+    };
+    // Its last sound is at most a little older than this test.
+    let mut rig = Rig::heard(At::Bluetooth);
+    assert!(!asks(&mut rig, 31 * SECOND), "asleep in silence");
+    assert!(!asks(&mut rig, 14 * MINUTE), "asleep in silence");
+    assert!(asks(&mut rig, 15 * MINUTE + SECOND), "awake for ever");
+
+    // Also one that the sleep timer has stopped, as it is with music.
+    let mut rig = Rig::heard(At::Bluetooth);
+    rig.reborn.rt.sleep_timer_quiets_app();
+    assert!(!asks(&mut rig, 14 * MINUTE), "asleep after the timer");
+    assert!(asks(&mut rig, 15 * MINUTE + SECOND), "awake after it");
+
+    // Music that was paused for it long ago has had its own hold.
+    let mut rig = Rig::new(Reborn::playing(), At::Bluetooth);
+    rig.reborn.started(true, TONE);
+    rig.until_heard(1, At::Bluetooth);
+    let paused = Instant::now() - 60 * MINUTE;
+    rig.reborn.rt.paused_at = Some(paused);
+    rig.reborn.rt.headset_paused = Some(paused);
+    assert!(!asks(&mut rig, 31 * SECOND), "the music's hold counts");
+    assert!(asks(&mut rig, 15 * MINUTE + SECOND));
+
+    // Nobody can press Play on headphones that are not there.
+    let mut rig = Rig::heard(At::Bluetooth);
+    rig.reborn.rt.bt_state.devices[0].connected = false;
+    assert!(asks(&mut rig, 31 * SECOND), "not connected");
+    let mut rig = Rig::heard(At::Headphones);
+    assert!(asks(&mut rig, 31 * SECOND), "at the jack");
+
+    // One that never made a sound, and one that has none.
+    for (sound, body) in [(true, ZEROS), (false, SILENT)] {
+        let mut rig = Rig::new(Reborn::new(), At::Bluetooth);
+        rig.reborn.started(sound, body);
+        rig.reborn.a_while();
+        assert!(asks(&mut rig, Duration::ZERO), "never a sound: {sound}");
+    }
+    // After the app its hold is over.
+    let mut rig = Rig::heard(At::Bluetooth);
+    let close = Effect::Apps(AppsRequest::Close);
+    rig.reborn.rt.effect(close).unwrap();
+    rig.reborn.until_over();
+    assert!(asks(&mut rig, 31 * SECOND), "after the app");
+}
+
+/// Without an app, Reborn's own waiting is as ever.
+#[test]
+fn music_still_waits_for_lost_headphones() {
+    let mut reborn = Reborn::playing();
+    reborn.rt.headphones = Some(false);
+    let output = peer(&reborn.rt);
+    let back = reborn.rt.bt_state.clone();
+    reborn.rt.bt_state.devices[0].connected = false;
+    reborn.rt.bluetooth_peer_lost("paused");
+    reborn.assert_paused("lost");
+    reborn.rt.effect(Effect::TogglePlayback).unwrap();
+    assert_eq!(reborn.rt.ui.notice, WAITING);
+    let waits = |lost: &LostPeer| lost.play.is_some();
+    assert!(reborn.rt.lost_peer.as_ref().is_some_and(waits));
+    reborn.a_while();
+    assert!(reborn.rt.lost_peer.as_ref().is_some_and(waits));
+    reborn.rt.bt_state = back;
+    let switched = reborn.rt.with_model_action(|rt| rt.switch(output));
+    assert_eq!(switched, Ok(()));
+    reborn.until_music();
+}

@@ -48,6 +48,8 @@ add_files:
   # Staying awake for an app that can be heard (task N8).
   - from: files/app_sound_awake_tests.rs
     to: app/reborn/src/app_sound_awake_tests.rs
+  - from: files/app_sound_output_tests.rs
+    to: app/reborn/src/app_sound_output_tests.rs
   # The running app in the main loop (task R10).
   - from: files/app_loop_tests.rs
     to: app/reborn/src/app_loop_tests.rs
