@@ -364,7 +364,7 @@ impl Reborn {
     pub(super) fn pass(&mut self) {
         self.rt.poll_pending_reconfiguration();
         self.rt.apply_seek();
-        while let Ok(event) = self.rt.playback.events.try_recv() {
+        for event in self.rt.playback.take_events() {
             if let PlaybackEvent::Core(event) = event {
                 self.rt.model.apply(event);
             }
@@ -534,6 +534,8 @@ fn runtime(
         dark_since: None,
         sleep_attempt: None,
         sleep_refusals: 0,
+        sleep_try_prepared: false,
+        sleep_block_told: false,
         sleep_refused_for_charger: false,
         sleep_requested_at: None,
         headset_paused: None,
@@ -826,7 +828,7 @@ fn music_cannot_start_meanwhile() {
         ("another output", false, |rt| {
             rt.with_model_action(|rt| rt.switch(AudioOutput::Bluetooth(PEER.into())))
         }),
-        ("the end of a song", true, Runtime::finish_track),
+        ("the end of a song", true, |rt| rt.finish_track(false)),
     ];
     let mut reborn = Reborn::playing();
     reborn.started(true, SILENT);

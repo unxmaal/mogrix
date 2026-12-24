@@ -556,7 +556,7 @@ impl AppPlayer {
             return Ok(());
         };
         playback.poll_start().unwrap_or(Ok(()))?;
-        while let Ok(event) = playback.events.try_recv() {
+        for event in playback.take_events() {
             let PlaybackEvent::Core(event) = event else {
                 continue;
             };
