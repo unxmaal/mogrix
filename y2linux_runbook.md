@@ -932,7 +932,7 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Red: for each game: `test_opens_and_plays`, `test_back_pauses_and_resumes`, `test_close_saves_the_score`, `test_hidden_pauses_and_draws_nothing`, `test_it_sleeps_in_menus`, `test_the_bundle_installs_and_starts`
 - Fails with: there is no recipe
 - Green: One recipe per game from `private:y2-rockbox-0.1.0-52411ffa.tar.gz` (another session writes the games; what is wrong in them is reported, not patched). App ids `rockbox-chopper` and `rockbox-invadrox`, names Chopper and Invadrox. Rockblox waits until the owner has said that its controls are fine.
-- Test: `uv run mogrix y2 build rockbox_chopper --target host; uv run mogrix y2 build rockbox_invadrox --target host; uv run pytest -q tests/y2/test_rockbox.py`
+- Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml; uv run mogrix y2 build rockbox_chopper --target host; uv run mogrix y2 build rockbox_invadrox --target host; uv run pytest -q tests/y2/test_rockbox.py`
 
 ## Lane R: Reborn
 
