@@ -1,0 +1,76 @@
+diff --git a/targets/y2/reborn/files/app_sound.rs b/targets/y2/reborn/files/app_sound.rs
+index 3095750..027b204 100644
+--- a/targets/y2/reborn/files/app_sound.rs
++++ b/targets/y2/reborn/files/app_sound.rs
+@@ -547,7 +547,7 @@ impl AppPlayer {
+             return Ok(());
+         };
+         playback.poll_start().unwrap_or(Ok(()))?;
+-        while let Ok(event) = playback.events.try_recv() {
++        for event in playback.take_events() {
+             let PlaybackEvent::Core(event) = event else {
+                 continue;
+             };
+diff --git a/targets/y2/reborn/files/app_sound_life_tests.rs b/targets/y2/reborn/files/app_sound_life_tests.rs
+index a5877ff..ea49f8b 100644
+--- a/targets/y2/reborn/files/app_sound_life_tests.rs
++++ b/targets/y2/reborn/files/app_sound_life_tests.rs
+@@ -364,7 +364,7 @@ impl Reborn {
+     fn pass(&mut self) {
+         self.rt.poll_pending_reconfiguration();
+         self.rt.apply_seek();
+-        while let Ok(event) = self.rt.playback.events.try_recv() {
++        for event in self.rt.playback.take_events() {
+             if let PlaybackEvent::Core(event) = event {
+                 self.rt.model.apply(event);
+             }
+@@ -534,6 +534,8 @@ fn runtime(
+         dark_since: None,
+         sleep_attempt: None,
+         sleep_refusals: 0,
++        sleep_try_prepared: false,
++        sleep_block_told: false,
+         sleep_refused_for_charger: false,
+         sleep_requested_at: None,
+         headset_paused: None,
+diff --git a/targets/y2/reborn/files/app_sound_tests.rs b/targets/y2/reborn/files/app_sound_tests.rs
+index 92b8968..aafecb6 100644
+--- a/targets/y2/reborn/files/app_sound_tests.rs
++++ b/targets/y2/reborn/files/app_sound_tests.rs
+@@ -957,10 +957,12 @@ fn quiet_drops_what_waits() {
+ fn the_music_hears_nothing_of_it() {
+     let mut listener = Listener::new();
+     let music = listener.outlet.playback(8).unwrap();
++    // Levels are measured only once they were asked for.
++    let _ = music.heard();
+     assert_eq!(listener.hear(level(HALF, 20_000)).len(), 20_000);
+     assert!(music.events.try_recv().is_err());
+     assert_eq!(music.audio_state()["state"], "stopped");
+-    assert!(music.heard().is_none());
++    assert_eq!(music.heard().unwrap_or_default(), Default::default());
+ }
+ 
+ #[test]
+diff --git a/targets/y2/reborn/pin.yaml b/targets/y2/reborn/pin.yaml
+index e202503..5336ac1 100644
+--- a/targets/y2/reborn/pin.yaml
++++ b/targets/y2/reborn/pin.yaml
+@@ -1 +1 @@
+-commit: 49c05d3b92ff4b8a8fd7bf6686d41b234076a790
++commit: 493822cea7daa90f1a8b5d410637069613dcdf84
+diff --git a/targets/y2/reborn/transform.yaml b/targets/y2/reborn/transform.yaml
+index 6d2a8bd..f587dc1 100644
+--- a/targets/y2/reborn/transform.yaml
++++ b/targets/y2/reborn/transform.yaml
+@@ -726,9 +726,9 @@ text_replacements:
+   # The whole journey (task D4): its test counts open files, threads and child processes.
+   - file: app/reborn/tests/architecture_guard.rs
+     match: |
+-      const ALLOWED: [(&str, &str, &str); 10] = [
+-    replace: |
+       const ALLOWED: [(&str, &str, &str); 11] = [
++    replace: |
++      const ALLOWED: [(&str, &str, &str); 12] = [
+           (
+               "app/reborn/src/app_journey_tests.rs",
+               "\"/proc/",
