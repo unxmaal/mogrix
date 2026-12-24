@@ -1,0 +1,21 @@
+name: rockbox_invadrox
+version: "0.1.0"
+source: private:y2-rockbox-0.1.0-52411ffa.tar.gz
+sha256: 11f6e51b05c1921e44a312565d56072439d45552f638aa4676460732d745f709
+licenses: [COPYING]
+needs: [sdl2, sdl2_ttf, dejavu_fonts]
+steps:
+  - |
+    # The source's own script makes the program and copies its pictures.
+    # Setting CFLAGS turns off the script's own -O2.
+    export CFLAGS="$CFLAGS -O2"
+    ./build.sh out invadrox
+  - |
+    mkdir -p "$PREFIX/bin" "$PREFIX/share"
+    cp out/rockbox-invadrox "$PREFIX/bin/"
+    cp -R out/share/rockbox-invadrox "$PREFIX/share/"
+    cp "$PREFIX/share/dejavu_fonts/DejaVuSans-Bold.ttf" "$PREFIX/share/rockbox-invadrox/"
+app:
+  id: rockbox-invadrox
+  name: Invadrox
+  exec: bin/rockbox-invadrox
