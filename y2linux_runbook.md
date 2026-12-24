@@ -1014,6 +1014,26 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Green: From `private:y2-spotify-0.1.0-d7b4fe58.tar.gz`, sha256 `d6b9710dec463638d91632559f201668c945cb7b70d249e78bb299bb63a5ccaf`, whose README gives both build commands. App id `spotify`, name Spotify, `sound: true`. Cargo runs `+1.99.0 --locked --offline`, for ARM with the toolchain of `--target arm`. Every start in a test is without a network (`unshare -rn` or `bwrap --unshare-net`), so that nothing is fetched from Spotify. Never look for a key or a login on this server. A real song is played by the owner only. What is wrong in the app is reported, not patched.
 - Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml; uv run mogrix y2 build spotify --target host; uv run mogrix y2 build spotify --target arm; uv run pytest -q tests/y2/test_spotify.py`
 
+### A18 Rockbox: scores and shots are kept
+- Kind: code
+- Who: sonnet
+- Needs: A14, A16
+- Files: `targets/y2/rockbox_chopper/recipe.yaml`, `targets/y2/rockbox_invadrox/recipe.yaml`, `targets/y2/rockbox_rockblox/recipe.yaml`, `targets/y2/rockbox_bubbles/recipe.yaml`, `targets/y2/rockbox_jewels/recipe.yaml`, `targets/y2/rockbox_metronome/recipe.yaml`, `tests/y2/test_rockbox.py`, `tests/y2/test_rockbox_more.py`, `tests/y2/rbxhelpers.py`
+- Red: `test_closing_at_game_over_keeps_the_score` (Rockblox, Bubbles, Jewels, Chopper), `test_a_shot_under_way_is_still_to_be_fired` (Bubbles: close in flight, Resume)
+- Fails with: the score or the shot is lost
+- Green: All six recipes take `private:y2-rockbox-0.1.0-72097cbb.tar.gz`, sha256 `989f86538c6454c53f2f51e8cbc83b84fc6dde84ce64dafe7ce553077beb7eb7`, with the owner's yes. An old test that relied on an old look changes in the red commit so that it holds for both.
+- Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml; for g in chopper invadrox rockblox bubbles jewels metronome; do uv run mogrix y2 build rockbox_$g --target host; done; uv run pytest -q tests/y2/test_rockbox.py tests/y2/test_rockbox_more.py tests/y2/test_rockbox_metronome.py`
+
+### A19 Spotify asks for the key first
+- Kind: code
+- Who: sonnet
+- Needs: A17
+- Files: `targets/y2/spotify/recipe.yaml`, `tests/y2/test_spotify.py`
+- Red: `test_it_asks_for_the_key_before_it_downloads`, `test_it_closes_while_soloist_hangs` (a stand-in whose `--version` never ends, and one that never answers on its port)
+- Fails with: it tries the download first, and CLOSE comes too late
+- Green: The recipe takes `private:y2-spotify-0.1.0-38c40432.tar.gz`, sha256 `0de67e77e345e402e17657426a850929acefd9ec00527ab2e22e79fe99442b10`, with the owner's yes. The rules of A17 stay: no network in any test, no real key, no Soloist.
+- Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml; uv run mogrix y2 build spotify --target host; uv run mogrix y2 build spotify --target arm; uv run pytest -q tests/y2/test_spotify.py`
+
 ## Lane R: Reborn
 
 One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic goes in new files under `targets/y2/reborn/files/`. Keep each edit to an upstream file under about ten lines, with `expected_count: 1`. Before any Cargo command here run `export PKG_CONFIG_PATH=/mnt/build/y2/prefix/hostlibs/lib/pkgconfig LD_LIBRARY_PATH=/mnt/build/y2/prefix/hostlibs/lib`: with Ubuntu's FFmpeg 6, 48 of Reborn's sound and film tests fail (O4). Always run Reborn's Cargo commands from inside its folder, or Cargo misses the vendored crates. `files/<name>.rs` is added as module `<name>` in the `src/` folder of the crate it belongs to: names starting `core_` go to `crates/reborn-core`, `ui_` to `crates/reborn-ui`, and `app_` to `app/reborn`. Every task must also leave `cargo +1.99.0 check --workspace --all-targets` passing. Reborn's own style rules apply: run `cargo fmt` and `clippy` on the transformed tree. Unmodified Reborn (6b8e9371) already has 14 `cargo fmt` hunks in seven files; add none. Run the whole `architecture_guard` test, not one test of it: it also reads our test files, and forbids file, process and time calls in `reborn-core` and `reborn-ui` that a test may be tempted to use. Run Cargo with `-j 4`.
@@ -1169,7 +1189,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 ### R17 Image E: all apps, with sound
 - Kind: check
 - Who: sonnet
-- Needs: R16, N14, A13, A14, A16, A17
+- Needs: R16, N14, A18, A19
 - Do: As R15, but from the real rules, so with N8 and N9, on Y2Linux e4408f24 with the local commit 2d5a4979. ARM bundles of all apps: LBreakoutHD, Puzzles, the five Rockbox games, Metronome and Spotify. Run each from its installed bundle in the emulator, without a network. Prove the way back to C, and the update from D with saved scores. Put it in the new folder `$W/friday-apps-e`, built like `friday-apps`, which stays as it is until the owner has the new one. Record everything in `docs/y2/evidence/R17.md`.
 - Test: `test -s docs/y2/evidence/R17.md && cd /mnt/build/y2/friday-apps-e && sha256sum --quiet -c SHA256SUMS`
 
