@@ -733,15 +733,13 @@ text_replacements:
           ),
     expected_count: 1
 
-  # Reading an app's sound (task N4): the module, not yet used, and poll(2) for its thread.
+  # Reading an app's sound (task N4): the module, and poll(2) for its thread.
   - file: app/reborn/src/main.rs
     match: |
       mod app_manager;
       mod artwork;
     replace: |
       mod app_manager;
-      // Task N5 uses it.
-      #[allow(dead_code)]
       mod app_sound;
       mod artwork;
     expected_count: 1
@@ -751,4 +749,19 @@ text_replacements:
     replace: |
       pub use native::bluetooth_wait;
       pub use native::{
+    expected_count: 1
+
+  # Playing an app's sound (task N5): its stream goes to the decoder as the tuner's does.
+  - file: app/reborn/src/playback.rs
+    match: |2
+              if track.is_radio() && reborn_platform::fm::is_fm(&track.path.to_string_lossy()) {
+    replace: |2
+              if let Some(stream) = crate::app_sound::offered(track) {
+                  let pipe = std::os::fd::AsFd::as_fd(&stream);
+                  let decoder = Decoder::open_stream(pipe, spec, dsp, cancel)
+                      .map_err(|e| format!("the app's sound could not be played: {e}"))?;
+                  let _source = Source::Radio(Box::new(stream));
+                  return Ok(Self { decoder, _source });
+              }
+              if track.is_radio() && reborn_platform::fm::is_fm(&track.path.to_string_lossy()) {
     expected_count: 1

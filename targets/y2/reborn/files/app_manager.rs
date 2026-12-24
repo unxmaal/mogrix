@@ -4,13 +4,16 @@
 //! on the screen.
 use crate::app_input::{AppInput, Routed};
 use crate::app_installer::{self, Failure, Installer, LastJob, News, Places};
+use crate::app_sound::{AppPlayer, AppSound, Device, Output};
 use crate::Runtime;
 use mogrix_apphost::catalog::{self, Installed};
 use mogrix_apphost::fsys;
 use mogrix_apphost::inbox::{Trust, Waiting, STORAGE};
 use mogrix_apphost::session::{Event, Key, Reason, Session};
 use mogrix_apphost::spawn::{SpawnSpec, User};
-use reborn_core::{Action, AppModel, AppsRequest, Effect, NormalizedInput, Screen};
+use reborn_core::{
+    Action, AppModel, AppsRequest, AudioOutput, BluetoothPcm, Effect, NormalizedInput, Screen,
+};
 use reborn_observability::{Level, Observer};
 use reborn_ui::{AppRow, Ui, WaitingRow};
 use serde_json::json;
@@ -38,6 +41,9 @@ const STOP_LIMIT: Duration = Duration::from_millis(500);
 const REAP_LIMIT: Duration = Duration::from_millis(100);
 /// How often a closing app is looked at while Reborn ends.
 const CLOSING_POLL: Duration = Duration::from_millis(5);
+/// How often the main loop looks at an output that is opening, as it does while
+/// music starts.
+const STARTING_POLL: Duration = Duration::from_millis(50);
 /// The size of an app's picture.
 const PICTURE: (u32, u32) = (480, 360);
 
@@ -69,6 +75,9 @@ pub(crate) fn apply(ui: &mut Ui, m: &mut AppModel, change: &Change) {
 /// The app has a session until its end has been reported.
 struct Running {
     name: String,
+    /// The sound of an app that has some. Before the session, so that it stops
+    /// first.
+    sound: Option<AppPlayer>,
     session: Session,
     /// When the newest picture came.
     taken: Option<Instant>,
@@ -99,6 +108,18 @@ impl Running {
             self.select_down = down;
         }
         self.session.send_key(key, down, now);
+        if let Some(sound) = self.sound.as_ref().filter(|_| down) {
+            sound.key();
+        }
+    }
+
+    /// Stops the app's sound and tells the app so. After the next press of a
+    /// key it can be heard again.
+    fn quiet(&mut self, now: Instant) {
+        if let Some(sound) = self.sound.as_mut() {
+            sound.quiet(now);
+        }
+        self.session.quiet();
     }
 
     /// Asks the app to save and exit, with no button down.
@@ -176,9 +197,10 @@ impl AppManager {
             return Change::Refused(format!("{name} is being {what}"));
         }
         match self.start(app, now) {
-            Ok(session) => {
+            Ok((session, sound)) => {
                 self.running = Some(Running {
                     name: name.clone(),
+                    sound,
                     session,
                     taken: None,
                     unpainted: false,
@@ -195,7 +217,7 @@ impl AppManager {
         }
     }
 
-    fn start(&self, app: Installed, now: Instant) -> io::Result<Session> {
+    fn start(&self, app: Installed, now: Instant) -> io::Result<(Session, Option<AppPlayer>)> {
         let state_dir = self.state_dir(&app.manifest.id)?;
         let spec = SpawnSpec {
             program: app.program,
@@ -207,7 +229,9 @@ impl AppManager {
             max_processes: self.user.map(|_| PROCESS_LIMIT),
             sound: app.manifest.sound,
         };
-        Session::start(spec, now)
+        let mut session = Session::start(spec, now)?;
+        let sound = session.take_sound().map(AppSound::start).transpose()?;
+        Ok((session, sound.map(AppPlayer::new)))
     }
 
     /// The app's own folder, made if need be. The modes are set, not left to
@@ -527,6 +551,38 @@ impl AppManager {
         }
     }
 
+    /// Whether an app is open that may play sound.
+    fn has_sound(&self) -> bool {
+        self.running.as_ref().is_some_and(|app| app.sound.is_some())
+    }
+
+    /// Whether `play` has a stream to start, for which it needs `Output::start`.
+    pub(crate) fn sound_waits(&self) -> bool {
+        let sound = self.running.as_ref().and_then(|app| app.sound.as_ref());
+        sound.is_some_and(AppPlayer::waiting)
+    }
+
+    /// Plays the app's sound, in every pass. If it cannot be played, the owner
+    /// is told once and the app is quiet until the next key. Returns whether to
+    /// draw again.
+    pub(crate) fn play(&mut self, ui: &mut Ui, output: Output, now: Instant) -> bool {
+        let Some(running) = self.running.as_mut() else {
+            return false;
+        };
+        let Some(sound) = running.sound.as_mut() else {
+            return false;
+        };
+        let log = output.log;
+        let Err(error) = sound.tick(now, output) else {
+            return false;
+        };
+        running.quiet(now);
+        ui.flash(format!("{} has no sound: {error}", running.name));
+        let (message, fields) = ("An app's sound failed", json!({"why": error}));
+        log.emit(Level::Warn, "audio", "app_sound", message, None, fields);
+        true
+    }
+
     /// Uploads the newest picture if the renderer lacks it and it can be seen.
     fn paint(
         &mut self,
@@ -577,6 +633,12 @@ impl AppManager {
     ) -> (Duration, Option<BorrowedFd<'_>>) {
         let Some(running) = &self.running else {
             return (interval, None);
+        };
+        let starting = running.sound.as_ref().is_some_and(AppPlayer::starting);
+        let interval = if starting {
+            interval.min(STARTING_POLL)
+        } else {
+            interval
         };
         let rest = running.rest(now);
         if rest.is_zero() {
@@ -693,6 +755,44 @@ impl Runtime {
         if self.apps.pass(ui, m, now, paint, &self.log) {
             self.dirty.mark_render();
         }
+        if self.apps.has_sound() {
+            self.app_sound_pass(now);
+        }
+    }
+
+    /// Hands the app's sound what `load` would play music with.
+    fn app_sound_pass(&mut self, now: Instant) {
+        let start = self.apps.sound_waits().then(|| {
+            // The output may have changed since music last played, as in `load`.
+            self.sync_bt_volume();
+            self.follow_output_eq();
+            self.app_sound_pcm()
+        });
+        let (log, root) = (&self.log, self.root.as_path());
+        let output = Output {
+            output: &self.model.output,
+            speaker: self.speaker_route(),
+            volume: self.sink_volume(),
+            settings: &self.model.settings,
+            start,
+            loaded: &mut self.loaded_dsp,
+            outlet: &Device { log, root },
+            log,
+        };
+        if self.apps.play(&mut self.ui, output, now) {
+            self.dirty.mark_render();
+        }
+    }
+
+    fn app_sound_pcm(&self) -> Result<Option<BluetoothPcm>, String> {
+        // Not on the speaker while headphones that dropped out may come back.
+        if self.awaits_lost_peer() {
+            return Err("Bluetooth headphones are still connecting".into());
+        }
+        match &self.model.output {
+            AudioOutput::Bluetooth(address) => self.bt_state.playback_pcm(address).map(Some),
+            AudioOutput::Wired => Ok(None),
+        }
     }
 }
 
@@ -790,6 +890,12 @@ fn message(name: &str, reason: Reason) -> Option<String> {
         Reason::NoHello => Some(did_not_start(name)),
         _ => Some(format!("{name} stopped unexpectedly")),
     }
+}
+
+/// For tests elsewhere that write or start a program.
+#[cfg(test)]
+pub(crate) fn starting() -> std::sync::MutexGuard<'static, ()> {
+    tests::starting()
 }
 
 #[cfg(test)]
