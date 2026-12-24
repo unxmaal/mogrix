@@ -45,3 +45,14 @@ A hook can replace most changes to existing files. It does not replace the new f
 
 Steps 1 and 2 stand on their own, so they can go upstream first. After each step we drop the matching rules and run our tests on it.
 Our tests can move along: about 70 % of our new lines (17,100 of 24,600) are tests, and `mogrix-testapp` is a small guest for them.
+
+## Review of the first drafts (2026-12-24)
+
+The session that leads the reorg plan sent drafts of "reasons to stay awake" (a) and "one owner of the output" (b). Our answers:
+
+- (a) needs a third case beside sleep and power-off: only Reborn ends (500 ms). Parties prepare side by side, with one common deadline.
+- After a sleep, also a refused one, a guest stays quiet until the next key.
+- (b) must tell the right to be heard (as long as the app is open) from the open device (closed 2 s after the last sound).
+- Music cannot take the output from a guest, even if Play is pressed. This is the owner's decision.
+- Not covered by either: lost headphones, output changes, the sleep timer, Wi-Fi for a streaming guest, headset buttons.
+- A gap of ours: installing an app does not keep the player awake.
