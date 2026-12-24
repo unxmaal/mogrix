@@ -28,10 +28,103 @@
 #define LINE_WIDTH 4		/* Untangle's lines */
 #define MORE_RADIUS 4		/* added to Untangle's points */
 
-static const struct app_game { const game *g; const char *file; } games[] = {
-    { &net, "net" }, { &mines, "mines" }, { &pattern, "pattern" },
-    { &flood, "flood" }, { &lightup, "lightup" }, { &untangle, "untangle" },
-    { &samegame, "samegame" },
+/* In the order of the chooser, each with what How to Play says of it. */
+static const struct app_game {
+    const game *g;
+    const char *file, *help;
+} games[] = {
+    { &net, "net",
+      "Turn the tiles until every one is joined to the middle, with no "
+      "loops. Select turns a tile, and a held Select locks it." },
+    { &mines, "mines",
+      "Open every square that has no mine; a number counts the mines "
+      "around it. Select opens a square, and a held Select flags it." },
+    { &pattern, "pattern",
+      "Fill squares so that each row and column has the runs of black "
+      "that its numbers give. Select fills a square, and a held Select "
+      "marks it empty." },
+    { &flood, "flood",
+      "Make the whole board one colour, spreading from the top left, "
+      "within the moves allowed. Select floods with the colour under the "
+      "cursor, and a held Select does nothing." },
+    { &lightup, "lightup",
+      "Light every square with bulbs that do not shine on each other; a "
+      "number counts the bulbs beside it. Select places a bulb, and a "
+      "held Select marks a square that gets none." },
+    { &untangle, "untangle",
+      "Move the points until no two lines cross. Select picks up or drops "
+      "a point, and a held Select goes on to the next one." },
+    { &samegame, "samegame",
+      "Clear the board by removing groups of one colour, the bigger the "
+      "better. Select marks a group and then removes it, and a held "
+      "Select lets go of it." },
+    { &dominosa, "dominosa",
+      "Split the numbers into dominoes, so that every pair appears just "
+      "once. Between two numbers, Select places a domino and a held "
+      "Select draws a line where none goes." },
+    { &flip, "flip",
+      "Turn every square light; a flip also turns the squares its small "
+      "pattern shows. Select flips, and a held Select does the same." },
+    { &galaxies, "galaxies",
+      "Draw walls so that each region looks the same turned half round "
+      "about its one dot. Select draws or removes a wall on a side, and a "
+      "held Select does the same." },
+    { &magnets, "magnets",
+      "Make each domino a magnet or blank, to match the counts at the "
+      "edges, with no like poles touching. Select lays a magnet, and a "
+      "held Select marks a domino blank." },
+    { &map, "map",
+      "Colour the map with four colours, so that neighbours never share "
+      "one. Select picks up a region's colour and puts it on another, and "
+      "a held Select pencils it there." },
+    { &mosaic, "mosaic",
+      "Make each number count the black squares in the block of nine "
+      "around it. Select paints a square black, and a held Select paints "
+      "it white." },
+    { &palisade, "palisade",
+      "Draw walls to cut regions of the size shown; a number counts the "
+      "walls round its square. Select draws a wall on a side, and a held "
+      "Select marks that there is none." },
+    { &pearl, "pearl",
+      "Draw one loop that turns at black pearls, straight on either side, "
+      "and runs straight through white ones, turning beside them. Select "
+      "starts and ends a line that follows the wheel, and a held Select "
+      "drops it." },
+    { &range, "range",
+      "Black out squares, none touching, so that each number counts the "
+      "white squares it sees, its own too, and all white ones stay "
+      "joined. Select paints black, and a held Select marks white." },
+    { &rect, "rect",
+      "Cut the grid into rectangles that each hold one number, their own "
+      "size. Select starts and ends a rectangle, and a held Select at the "
+      "end rubs out the lines inside." },
+    { &signpost, "signpost",
+      "Number the squares in order, each arrow pointing towards the next "
+      "number. Select picks a square and then the one after it, and a "
+      "held Select picks the one before." },
+    { &singles, "singles",
+      "Black out squares until no number repeats in a row or column, with "
+      "no two black touching and the white ones joined. Select blacks "
+      "out, and a held Select circles one to keep." },
+    { &slant, "slant",
+      "Slant a line across every square so that each circle gets that "
+      "many lines and no loop forms. Select turns the line one way, and a "
+      "held Select the other." },
+    { &tents, "tents",
+      "Give each tree its own tent beside it, no two tents touching, to "
+      "match the counts at the edges. Select places a tent, and a held "
+      "Select marks grass." },
+    { &tracks, "tracks",
+      "Lay one track from A to B, with as many track squares in each row "
+      "and column as shown. Select marks track on a square or side, and a "
+      "held Select marks none." },
+    { &twiddle, "twiddle",
+      "Turn blocks of tiles until the numbers are in order. Select turns "
+      "a block to the left, and a held Select to the right." },
+    { &unruly, "unruly",
+      "Make every row and column half black and half white, with never "
+      "three alike in a line. Select paints black first, and a held "
+      "Select paints white first." },
 };
 #define NGAMES ((int)lenof(games))
 
@@ -795,7 +888,7 @@ static void restore_cursor(void)
         return;
     }
     /* By the keys the player would use, as far as the largest board. */
-    for (i = 0; i < 400; i++) {
+    for (i = 0; i < 1000; i++) {
         c = before = cursor();
         if (!c.known || (c.x == x && c.y == y))
             return;
@@ -865,11 +958,59 @@ static void open_game(int which)
 
 /* ---- menus ---- */
 
+/* Wait for a click or Back, showing the picture again after being hidden. */
+static struct input wait_input(void)
+{
+    struct input in;
+    do {
+        next_input(&in, -1);
+        if (fe->dirty) {
+            fe->dirty = false;
+            present();
+        }
+    } while (in.what == IN_NONE);
+    return in;
+}
+
+/* What the game is about and what Select does, until Select or Back. */
+static void show_help(void)
+{
+    const char *rest = games[fe->game].help;
+    char line[256], longer[256];
+    int y = 74, w, n;
+
+    fprintf(stderr, "puzzles: help %s: %s\n", games[fe->game].file, rest);
+    unclip_all();
+    box(0, 0, SCREEN_W, SCREEN_H, 0xff1c1c34);
+    text_at(SCREEN_W / 2, 24, FONT_VARIABLE, 26,
+            ALIGN_HCENTRE | ALIGN_VCENTRE, 0xffffd060, games[fe->game].g->name);
+    while (*rest) {		/* as many words to a line as it holds */
+        line[0] = '\0';
+        while (*rest) {
+            n = strcspn(rest, " ");
+            snprintf(longer, sizeof(longer), "%s%s%.*s", line,
+                     *line ? " " : "", n, rest);
+            if (TTF_SizeUTF8(font(FONT_VARIABLE, 22), longer, &w, NULL) < 0)
+                fail("TTF_SizeUTF8");
+            if (*line && w > SCREEN_W - 40)
+                break;
+            strcpy(line, longer);
+            rest += n + strspn(rest + n, " ");
+        }
+        text_at(SCREEN_W / 2, y, FONT_VARIABLE, 22,
+                ALIGN_HCENTRE | ALIGN_VCENTRE, 0xffffffff, line);
+        y += 32;
+    }
+    present();
+    while (wait_input().what == IN_TURN)
+        ;
+}
+
 /* The row picked, or -1 for Back. */
 static int menu(const char *title, const char **items, int n, int at)
 {
     struct input in;
-    int top = 0, row, size, w, shown = 7;
+    int top = 0, row, size, w, shown = 8;
     for (;;) {
         if (at < top)
             top = at;
@@ -880,9 +1021,9 @@ static int menu(const char *title, const char **items, int n, int at)
         text_at(SCREEN_W / 2, 24, FONT_VARIABLE, 26,
                 ALIGN_HCENTRE | ALIGN_VCENTRE, 0xffffd060, title);
         for (row = 0; row < shown && top + row < n; row++) {
-            int y = 70 + row * 42;
+            int y = 60 + row * 40;
             if (top + row == at)
-                box(30, y - 20, SCREEN_W - 60, 40, 0xffb4b4de);
+                box(30, y - 19, SCREEN_W - 60, 38, 0xffb4b4de);
             for (size = 23;; size--) {	/* long preset names must still fit */
                 TTF_SizeUTF8(font(FONT_VARIABLE, size), items[top + row], &w,
                              NULL);
@@ -894,19 +1035,13 @@ static int menu(const char *title, const char **items, int n, int at)
                     top + row == at ? 0xff000000 : 0xffffffff, items[top + row]);
         }
         if (top > 0)
-            text_at(SCREEN_W - 16, 70, FONT_VARIABLE, 20,
+            text_at(SCREEN_W - 16, 60, FONT_VARIABLE, 20,
                     ALIGN_HCENTRE | ALIGN_VCENTRE, 0xffffd060, "\342\226\262");
         if (top + shown < n)
-            text_at(SCREEN_W - 16, 322, FONT_VARIABLE, 20,
+            text_at(SCREEN_W - 16, 340, FONT_VARIABLE, 20,
                     ALIGN_HCENTRE | ALIGN_VCENTRE, 0xffffd060, "\342\226\274");
         present();
-        do {
-            next_input(&in, -1);
-            if (fe->dirty) {
-                fe->dirty = false;
-                present();
-            }
-        } while (in.what == IN_NONE);
+        in = wait_input();
         if (in.what == IN_TURN)
             at = (at + in.turn + n) % n;
         else if (in.what == IN_BACK)
@@ -936,13 +1071,18 @@ struct preset { const char *title; game_params *params; int id; };
 /* The cell size these parameters would get here. */
 static int tile_for(const game *g, const game_params *params)
 {
-    /* No game_ui: no compute_size reads it, and Mines' new_ui(NULL) crashes. */
+    /* Only Pearl's compute_size reads the game_ui. Others must not be asked
+       for one with no game: new_ui(NULL) crashes in Mines and Same Game. */
+    game_ui *ui = g == &pearl ? g->new_ui(NULL) : NULL;
+    int room = SCREEN_H - (midend_wants_statusbar(fe->me) ? BAR_H : 0);
     int ts, w, h;
     for (ts = 1; ts < 200; ts++) {
-        g->compute_size(params, ts + 1, NULL, &w, &h);
-        if (w > SCREEN_W || h > SCREEN_H - BAR_H)
+        g->compute_size(params, ts + 1, ui, &w, &h);
+        if (w > SCREEN_W || h > room)
             break;
     }
+    if (ui)
+        g->free_ui(ui);
     return ts;
 }
 
@@ -993,7 +1133,7 @@ static void game_menu(void)
 {
     static const char *items[] = {
         "Resume", "New Game", "Undo", "Restart", "Size", "Choose Puzzle",
-        "Quit",
+        "Quit", "How to Play",
     };
     int pick = 0;
     save();
@@ -1015,6 +1155,7 @@ static void game_menu(void)
           case 4: if (!choose_size()) continue; break;
           case 5: if (!choose_game()) continue; break;
           case 6: quit(); break;
+          case 7: show_help(); continue;
         }
         break;
     }
