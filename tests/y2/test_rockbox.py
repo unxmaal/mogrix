@@ -15,98 +15,35 @@ the colour behind a menu.
 from __future__ import annotations
 
 import re
-import subprocess
-import time
 from pathlib import Path
 
 import pytest
 
-from mogrix.y2 import recipe as recipes
-from mogrix.y2.bundle import bundle_app, bundle_for_test
 from mogrix.y2.hostsim import BACK, SELECT, HostSim
 from tests.y2.puzhelpers import changed, same, turn, wait_for, wait_picture
-
-INSTALLER = (
-    Path(__file__).resolve().parents[2]
-    / "targets/y2/apphost/target/debug/mogrix-app"
+from tests.y2.rbxhelpers import (
+    back_stays,
+    bundle_installs_and_starts,
+    busy,
+    close,
+    draws_nothing,
+    hide_and_show,
+    hide_with_select_down,
+    in_menu,
+    launch,
+    quick,
+    save_picture,
+    sleeps,
+    wait_menu,
 )
-SHOTS = recipes.WORK / "shots" / "A9"
+
 NAMES = {"chopper": "Chopper", "invadrox": "Invadrox"}
 both = pytest.mark.parametrize("game", list(NAMES))
 
 _ROW = 480 * 4
-# Behind every menu, at the top left corner.
-_MENU = bytes((28, 28, 52, 255))
-# The helicopter's body.
-_BLUE = bytes((49, 48, 206, 255))
+# The helicopter's body, in the older and the newer colours.
+_BODIES = (bytes((49, 48, 206, 255)), bytes((66, 89, 255, 255)))
 _WHITE = bytes((255, 255, 255, 255))
-
-
-# ---- any game ----
-
-
-def built(game: str) -> recipes.Recipe:
-    """The game's recipe, which must have been built."""
-    one = recipes.load(f"rockbox_{game}")
-    program = recipes.prefix_dir("host") / one.app.exec
-    assert program.is_file(), f"build {one.name} first: {program} is missing"
-    return one
-
-
-def launch(game: str, home) -> HostSim:
-    one = built(game)
-    prefix = recipes.prefix_dir("host")
-    return HostSim(
-        [prefix / one.app.exec], home, env={"MOGRIX_APP_DIR": str(prefix)}
-    )
-
-
-def quick(sim: HostSim, code=SELECT) -> None:
-    """Down and up at once, as the player sends a short press of Back."""
-    sim.key(code, True)
-    sim.key(code, False)
-
-
-def in_menu(frame: bytes) -> bool:
-    return frame[:4] == _MENU
-
-
-def wait_menu(sim: HostSim, timeout=5.0) -> bytes:
-    wait_for(sim, "menu", in_menu, timeout)
-    return sim.wait_stable(quiet=0.3, timeout=5)
-
-
-def draws_nothing(sim: HostSim, seconds=1.0) -> None:
-    drawn = sim.frames
-    with pytest.raises(TimeoutError):
-        sim.wait_frame(seconds)
-    assert sim.frames == drawn
-
-
-def close(sim: HostSim, where: str) -> None:
-    began = time.monotonic()
-    assert sim.close() == 0, where
-    assert time.monotonic() - began < 2, where
-
-
-def hide_and_show(sim: HostSim) -> None:
-    sim.visible(False)
-    sim.wait_stable(quiet=0.3, timeout=5)
-    draws_nothing(sim)
-    sim.visible(True)
-
-
-def hide_with_select_down(sim: HostSim, menu: bytes) -> None:
-    """The release that hiding brings must not pick the item of a menu."""
-    sim.key(SELECT, True)
-    hide_and_show(sim)
-    sim.key(SELECT, False)
-    assert same(sim.wait_stable(quiet=0.5, timeout=5), menu)
-
-
-def save_picture(sim: HostSim, name: str, frame=None) -> None:
-    SHOTS.mkdir(parents=True, exist_ok=True)
-    sim.save_png(SHOTS / f"{name}.png", frame)
 
 
 # ---- Chopper ----
@@ -116,10 +53,14 @@ def chopper_y(frame: bytes) -> int | None:
     """The top row of the helicopter, if it is on the picture."""
     if in_menu(frame):
         return None
-    at = frame.find(_BLUE)
-    while at >= 0 and at % 4:
-        at = frame.find(_BLUE, at + 1)
-    return None if at < 0 else at // _ROW
+    found = []
+    for body in _BODIES:
+        at = frame.find(body)
+        while at >= 0 and at % 4:
+            at = frame.find(body, at + 1)
+        if at >= 0:
+            found.append(at // _ROW)
+    return min(found, default=None)
 
 
 def wait_chopper(sim: HostSim, what="helicopter", ready=lambda y: True):
@@ -190,6 +131,27 @@ def shot(frame: bytes, ship: int) -> bool:
         for y in range(230, 300)
         for x in range(ship + 14, ship + 20)
     )
+
+
+def shot_widths(frame: bytes, ship: int) -> set[int]:
+    """How wide the shot above the ship is, in each row that it fills."""
+
+    def white(x, y):
+        return frame[y * _ROW + x * 4 : y * _ROW + x * 4 + 4] == _WHITE
+
+    rows = range(230, 300)
+    left = min(
+        x for y in rows for x in range(ship + 14, ship + 20) if white(x, y)
+    )
+    widths = set()
+    for y in rows:
+        if white(left, y):
+            assert not white(left - 1, y), "not the left edge of the shot"
+            width = 1
+            while white(left + width, y):
+                width += 1
+            widths.add(width)
+    return widths
 
 
 def make_score(sim: HostSim) -> bytes:
@@ -300,6 +262,9 @@ def _close_chopper(home):
         close(sim, "in the first menu")
     assert saved.read_text() == best
 
+    # A run that is closed at once does not beat this, so it must be kept.
+    best = "highscore: 40000\n"
+    saved.write_text(best)
     with launch("chopper", home) as sim:
         start_chopper(sim)
         close(sim, "in play")
@@ -383,32 +348,6 @@ def test_hidden_pauses_and_draws_nothing(tmp_path, game):
     )
 
 
-def wakeups(sim: HostSim) -> int:
-    """The times that any thread of the program has gone to sleep."""
-    return sum(
-        int(re.search(r"^voluntary_ctxt_switches:\s+(\d+)", text, re.M)[1])
-        for text in (
-            path.read_text()
-            for path in Path(f"/proc/{sim.pid}/task").glob("*/status")
-        )
-    )
-
-
-def sleeps(sim: HostSim, where: str) -> None:
-    sim.wait_stable(quiet=0.5, timeout=5)
-    before = wakeups(sim)
-    draws_nothing(sim, 2.0)
-    assert wakeups(sim) - before <= 1, f"it wakes in {where}"
-
-
-def busy(sim: HostSim) -> None:
-    """The count does see a program that is awake: a game in play."""
-    before = wakeups(sim)
-    for _ in range(5):
-        sim.wait_frame(2)
-    assert wakeups(sim) - before >= 5
-
-
 def _sleeps_chopper(home):
     with launch("chopper", home) as sim:
         wait_menu(sim)
@@ -448,37 +387,62 @@ def test_it_sleeps_in_menus(tmp_path, game):
 
 @both
 def test_the_bundle_installs_and_starts(tmp_path, monkeypatch, game):
-    one = built(game)
-    assert INSTALLER.is_file(), f"build the installer first: {INSTALLER}"
-    keys = bundle_for_test(tmp_path / "keys")
-    monkeypatch.setenv("MOGRIX_Y2_KEY", str(keys.private_key))
-    made = bundle_app(one.name, "host", say=lambda text: None)
-    root = tmp_path / "apps"
-    try:
-        done = subprocess.run(
-            [str(INSTALLER), "--root", str(root),
-             "--key", str(keys.public_key), "install", str(made.path)],
-            capture_output=True, text=True, timeout=60,
-        )
-    finally:
-        made.path.unlink()  # signed with a key that is thrown away
-    assert done.returncode == 0, done.stderr
-
-    app = root / f"rockbox-{game}" / "current"
-    assert f'"name":"{NAMES[game]}"' in (app / "app.json").read_text().replace(
-        ": ", ":"
+    bundle_installs_and_starts(
+        tmp_path, monkeypatch, game, NAMES[game],
+        wait_picture if game == "chopper" else wait_ship,
     )
-    assert (app / f"share/rockbox-{game}/DejaVuSans-Bold.ttf").is_file()
-    assert (app / f"licenses/rockbox_{game}/COPYING").is_file()
-    assert (app / "licenses/dejavu_fonts/LICENSE").is_file()
-    with HostSim([app / f"bin/rockbox-{game}"], tmp_path / "home") as sim:
-        wait_picture(sim) if game == "chopper" else wait_ship(sim)
-        libraries = {
-            line.split()[-1]
-            for line in Path(f"/proc/{sim.pid}/maps").read_text().splitlines()
-            if "libSDL2" in line
-        }
-        assert len(libraries) == 2, libraries
-        inside = str(app.resolve())
-        assert all(path.startswith(inside) for path in libraries), libraries
-        close(sim, "installed")
+
+
+def _back_chopper(home):
+    with launch("chopper", home) as sim:
+        wait_menu(sim)
+        back_stays(sim)
+        quick(sim)  # Start New Game, still
+        wait_chopper(sim)
+        close(sim, "after Back in the first menu")
+
+
+def _back_invadrox(home):
+    with launch("invadrox", home) as sim:
+        wait_ship(sim)
+        # Nothing is done until the aliens have won, which has taken from half
+        # a minute to two.
+        save_picture(sim, "invadrox-over", wait_menu(sim, timeout=240))
+        back_stays(sim)
+        quick(sim)  # Play Again
+        wait_ship(sim, "next game")
+        close(sim, "in the next game")
+
+
+@both
+def test_back_never_leaves_a_menu(tmp_path, game):
+    {"chopper": _back_chopper, "invadrox": _back_invadrox}[game](
+        tmp_path / "home"
+    )
+
+
+def test_a_run_that_is_left_counts(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    saved = home / "chopper.cfg"
+    saved.write_text("highscore: 1\n")
+    with launch("chopper", home) as sim:
+        start = start_chopper(sim)
+        # Each picture of the fall is a point or so further along.
+        wait_chopper(sim, "fall", lambda y: y >= start + 32)
+        close(sim, "in play")
+    found = re.fullmatch(r"highscore: (\d+)\n", saved.read_text())
+    assert found and int(found[1]) > 1, saved.read_text()
+
+
+def test_the_shot_is_two_wide(tmp_path):
+    with launch("invadrox", tmp_path / "home") as sim:
+        wait_ship(sim)
+        ship = wheel_ship(sim, GAP)
+        assert not shot(sim.latest_frame(), ship)
+        quick(sim)
+        frame = wait_for(sim, "shot", lambda f: shot(f, ship))
+        save_picture(sim, "invadrox-shot", frame)
+        # Two of the game's own pixels, each two of the screen's.
+        assert shot_widths(frame, ship) == {4}
+        close(sim, "in play")
