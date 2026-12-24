@@ -9,6 +9,10 @@ interface:
         sim.wheel(1)
         assert sim.close() == 0
 
+With `sound=True` the app has sound, as lane N of the runbook says: a pipe as
+descriptor 5, which is read at the speed of playback. `played` and `wait_sound`
+give what was read.
+
 One thread does all the work: it starts the app, answers its messages, copies
 its output to the log and reaps it. It lives exactly as long as the app, which
 matters because the app's parent-death signal is tied to it.
@@ -53,6 +57,16 @@ _EXIT_LIMIT = 2.0
 # How long a method waits for the thread to finish with an ended app.
 _END_LIMIT = 10.0
 
+# The sound pipe holds S16LE stereo at 44100 Hz, which is this much a second.
+_SOUND_RATE = 44100 * 4
+_SOUND_PIPE = 16 * 1024
+_SOUND_CHUNK = 4096
+# What a player reads ahead: the most time that is made up after a silence.
+_SOUND_SLACK = 0.1
+# How often the pipe is read, and the most reads each time.
+_SOUND_TICK = 0.01
+_SOUND_READS = 16
+
 # Message types of the host protocol.
 _HELLO, _FRAME = 1, 2
 _WELCOME, _RELEASE, _KEY, _WHEEL, _CLOSE, _VISIBLE = range(101, 107)
@@ -60,23 +74,29 @@ _QUIET = 107
 _MESSAGE = struct.Struct("<HHi")
 
 # Run by `python -I -S -c`. Arguments: the socket, the frame memory, a pipe for
-# the error if the program cannot be started, the parent, the environment as
-# JSON, and the program with its arguments.
+# the error if the program cannot be started, the parent, the sound pipe or -1,
+# the environment as JSON, and the program with its arguments.
 _LAUNCHER = """
 import ctypes, fcntl, json, os, resource, signal, sys
 
-sock, memory, status, parent = (int(value) for value in sys.argv[1:5])
+sock, memory, status, parent, sound = (int(value) for value in sys.argv[1:6])
 status = fcntl.fcntl(status, fcntl.F_DUPFD_CLOEXEC, 10)
 try:
-    env = json.loads(sys.argv[5])
-    command = sys.argv[6:]
+    env = json.loads(sys.argv[6])
+    command = sys.argv[7:]
     sock = fcntl.fcntl(sock, fcntl.F_DUPFD_CLOEXEC, 10)
     memory = fcntl.fcntl(memory, fcntl.F_DUPFD_CLOEXEC, 10)
+    if sound >= 0:
+        sound = fcntl.fcntl(sound, fcntl.F_DUPFD_CLOEXEC, 10)
     os.dup2(sock, 3)
     os.dup2(memory, 4)
+    kept = 5
+    if sound >= 0:
+        os.dup2(sound, 5)
+        kept = 6
     for name in os.listdir("/proc/self/fd"):
         number = int(name)
-        if number >= 5 and number != status:
+        if number >= kept and number != status:
             try:
                 os.close(number)
             except OSError:
@@ -142,9 +162,12 @@ class HostSim:
         `home` is the app's `HOME`, and `home/app.log` receives its output.
         `env` adds to or replaces the environment of the contract. Returns when
         the program is running; raises OSError if it cannot be started.
+
+        `sound` is the manifest's key. With True the app has the sound pipe.
+        With False it has none, and `quiet` and the media keys are not sent to
+        it, as the player does. None, when nothing is said, gives no pipe and
+        sends them all the same.
         """
-        if sound:
-            raise NotImplementedError("HostSim takes no sound")
         self.sound = sound
         argv = [os.fspath(item) for item in argv]
         argv[0] = os.path.abspath(argv[0])
@@ -171,7 +194,7 @@ class HostSim:
             "SDL_VIDEODRIVER": "mogrix",
             "SDL_RENDER_DRIVER": "software",
             "SDL_AUDIODRIVER": "dummy",
-        } | env
+        } | ({"MOGRIX_SOUND_FD": "5"} if sound else {}) | env
 
         # Guards everything below, and is notified of every change.
         self._changed = threading.Condition()
@@ -191,6 +214,12 @@ class HostSim:
         self._reported = False
         self._done = False
         self._final_buffers = None
+        self._sound = None  # the read end of the sound pipe, while it is read
+        self._played = []  # (time, whole frames), as read
+        self._half = b""  # the start of a frame whose rest has not come
+        self._quieted = False  # what the app writes is thrown away
+        self._heard = None  # when a sample that was not zero was last read
+        self._due = 0.0  # when the next byte of sound is to be played
         self._started_at = self._last_input = time.monotonic()
         self._socket = None
         self._wake = None
@@ -291,16 +320,41 @@ class HostSim:
         _write_png(Path(path), frame)
 
     def played(self):
-        """What has been played."""
-        raise NotImplementedError("HostSim takes no sound")
+        """All that has been played so far, as a list of (time, bytes) pairs.
+
+        The bytes are whole frames of S16LE stereo, and the time is that of
+        `time.monotonic` when they were read. Joined, they are the sound without
+        its pauses. It can still be asked once the app has ended.
+        """
+        self._needs_sound()
+        with self._changed:
+            self._check(passive=True)
+            return list(self._played)
 
     def wait_sound(self, timeout=5, since=None):
-        """Wait until something can be heard."""
-        raise NotImplementedError("HostSim takes no sound")
+        """The first pair of `played` that can be heard, among those read at
+        `since` or later. `since` is a `time.monotonic` time, by default now.
+        """
+        self._needs_sound()
+        start = time.monotonic()
+        since = start if since is None else since
+        looked = 0
+        with self._changed:
+            while True:
+                for at, data in self._played[looked:]:
+                    if at >= since and any(data):
+                        return at, data
+                looked = len(self._played)
+                self._check()
+                left = start + timeout - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError(self._describe(f"no sound in {timeout} s"))
+                # Nobody is told of sound: look again at the next tick.
+                self._changed.wait(min(left, _SOUND_TICK))
 
     def key(self, code, down):
         """A button going down or up: SELECT, BACK, PLAY_PAUSE, NEXT or
-        PREVIOUS."""
+        PREVIOUS. After `quiet`, a button going down lets the app be heard."""
         if code not in (SELECT, BACK, PLAY_PAUSE, NEXT, PREVIOUS):
             raise ValueError(f"there is no key {code}")
         self._input(_KEY, code, int(bool(down)))
@@ -322,7 +376,10 @@ class HostSim:
         """Tell the app to stop its sound. This is not input."""
         with self._changed:
             self._ready()
-            if self._closing is None:
+            if self._closing is None and self.sound is not False:
+                # What waits in the pipe is thrown away too.
+                self._quieted = True
+                self._pump_sound()
                 self._send(_QUIET)
                 self._check_sent()
 
@@ -367,6 +424,10 @@ class HostSim:
 
     # The caller's side of the workings.
 
+    def _needs_sound(self):
+        if not self.sound:
+            raise RuntimeError("HostSim was not started with sound=True")
+
     def _close(self):
         with self._changed:
             if not self._done:
@@ -392,7 +453,7 @@ class HostSim:
             raise ProtocolError(self._describe(self._error))
         what = f"the app ended with exit code {self.returncode}"
         if self._idle_closed:
-            what += f", closed after {self.IDLE_LIMIT:g} s without input"
+            what += f", closed after {self._idle_limit():g} s without input"
         raise AppEnded(self.returncode, self._describe(what))
 
     def _check_sent(self):
@@ -413,6 +474,13 @@ class HostSim:
         with self._changed:
             if check:
                 self._ready()
+            if kind == _KEY and self.sound is False and a >= PLAY_PAUSE:
+                return
+            if kind == _KEY and b and self._quieted:
+                # What was written before the key is still thrown away.
+                self._pump_sound()
+                self._quieted = False
+                self._due = max(self._due, time.monotonic() - _SOUND_SLACK)
             self._last_input = time.monotonic()
             if self._closing is None and not self._disconnected:
                 self._send(kind, a, b)
@@ -508,6 +576,7 @@ class HostSim:
             return ends
 
         process = host = None
+        sound = app_sound = -1
         try:
             memfd = os.memfd_create("mogrix-fb", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
             opened.append(memfd)
@@ -522,18 +591,28 @@ class HostSim:
                 wake, poke = pipe(os.O_NONBLOCK)
                 log = _new_log(self.log_path)
                 opened.append(log)
+                if self.sound:
+                    sound, app_sound = pipe()
+                    got = fcntl.fcntl(app_sound, fcntl.F_SETPIPE_SZ, _SOUND_PIPE)
+                    if got != _SOUND_PIPE:
+                        raise OSError(f"the sound pipe has {got} bytes, not {_SOUND_PIPE}")
+                    os.set_blocking(sound, False)
                 passed = (theirs.fileno(), memfd, app_status)
+                passed_on = (*passed, app_sound) if self.sound else passed
                 process = subprocess.Popen(
                     [sys.executable, "-I", "-S", "-c", _LAUNCHER]
-                    + [str(number) for number in (*passed, os.getpid())]
+                    + [str(number) for number in (*passed, os.getpid(), app_sound)]
                     + [json.dumps(self._env), *argv],
                     stdin=subprocess.DEVNULL,
                     stdout=app_output,
                     stderr=app_output,
-                    pass_fds=passed,
+                    pass_fds=passed_on,
                     process_group=0,
                 )
-            for number in (app_output, app_status):
+            # Kept open here, the sound pipe would never end.
+            for number in (app_output, app_status, app_sound):
+                if number < 0:
+                    continue
                 os.close(number)
                 opened.remove(number)
             # End of file means the program is running.
@@ -561,7 +640,8 @@ class HostSim:
         self._socket, self._memfd = host, memfd
         self._output, self._log, self._log_room = output, log, _LOG_CAP
         self._wake_read, self._wake = wake, poke
-        self._started_at = self._last_input = time.monotonic()
+        self._sound = sound if self.sound else None
+        self._started_at = self._last_input = self._due = time.monotonic()
 
     def _serve(self):
         """Answer the app until it ends or has to be killed."""
@@ -576,13 +656,16 @@ class HostSim:
                 if self._socket is not None and not self._eof:
                     poller.register(self._socket, select.POLLIN)
                 deadline = self._deadline()
-            wait = max(0.0, deadline - time.monotonic()) * 1000
-            poller.poll(wait + 1)
+            wait = max(0.0, deadline - time.monotonic())
+            if self._sound is not None:
+                wait = min(wait, _SOUND_TICK)
+            poller.poll(wait * 1000 + 1)
             with self._changed:
                 if _readable(self._wake_read):
                     os.read(self._wake_read, 4096)
                 if output_open:
                     output_open = self._copy_output() is not None
+                self._pump_sound()
                 # Asked before reading: if it has ended, all it sent is waiting.
                 ended = _readable(self._pidfd)
                 if self._socket is not None and not self._eof and not self._error:
@@ -594,7 +677,7 @@ class HostSim:
         """When the next time limit passes."""
         if self._closing is not None:
             return self._closing + _EXIT_LIMIT
-        limits = [self._last_input + self.IDLE_LIMIT]
+        limits = [self._last_input + self._idle_limit()]
         if not self._disconnected:
             if self._hung_up is not None:
                 limits.append(self._hung_up + _EXIT_LIMIT)
@@ -604,7 +687,7 @@ class HostSim:
 
     def _overdue(self, now):
         """Act on a passed time limit. True if the app is to be killed."""
-        if self._closing is None and now - self._last_input >= self.IDLE_LIMIT:
+        if self._closing is None and now - self._last_input >= self._idle_limit():
             self._idle_closed = True
             self._begin_close()
         # Once closing, only the time since then counts.
@@ -621,6 +704,46 @@ class HostSim:
             self._error = f"no HELLO within {self.HELLO_LIMIT:g} s"
             return True
         return False
+
+    def _idle_limit(self):
+        return self.SOUND_IDLE_LIMIT if self.sound else self.IDLE_LIMIT
+
+    def _pump_sound(self):
+        """Read as much sound as is due by the clock, or all of it while quiet.
+
+        Never waits. While the app can be heard it is not idle.
+        """
+        if self._sound is None:
+            return
+        now = time.monotonic()
+        for _ in range(_SOUND_READS):
+            most = _SOUND_CHUNK
+            if not self._quieted:
+                most = min(most, int((now - self._due) * _SOUND_RATE))
+                if most < 1:
+                    break
+            try:
+                data = os.read(self._sound, most)
+            except BlockingIOError:
+                # Nothing to play: this time is not to be made up.
+                self._due = max(self._due, now - _SOUND_SLACK)
+                break
+            if not data:  # every writer has gone
+                os.close(self._sound)
+                self._sound = None
+                break
+            if not self._quieted:
+                self._due += len(data) / _SOUND_RATE
+            data = self._half + data
+            whole = len(data) - len(data) % 4
+            data, self._half = data[:whole], data[whole:]
+            if data and not self._quieted:
+                self._played.append((now, data))
+                if any(data):
+                    self._heard = now
+        if not self._quieted and self._heard is not None:
+            if now - self._heard < self.HEARD:
+                self._last_input = max(self._last_input, now)
 
     def _read(self):
         """Take every waiting message, then send what they call for."""
@@ -734,6 +857,10 @@ class HostSim:
             self._memory.close()
             self._close_socket()
             wake, self._wake = self._wake, None
+            # What is left in the pipe is not played, as on the player.
+            if self._sound is not None:
+                os.close(self._sound)
+                self._sound = None
             for number in (
                 wake,
                 self._wake_read,
