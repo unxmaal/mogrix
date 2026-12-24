@@ -207,6 +207,17 @@ impl Shared {
     }
 }
 
+/// Whether an app can be heard, asked apart from all else that is its sound.
+pub(crate) struct Ear(Arc<Shared>);
+
+impl Ear {
+    /// Whether a sample other than zero was handed on in the last 30 seconds.
+    pub(crate) fn sounding(&self, now: Instant) -> bool {
+        let heard = self.0.core().heard;
+        heard.is_some_and(|at| now.saturating_duration_since(at) < HEARD)
+    }
+}
+
 /// One app's sound. Dropping it ends the stream, closes the app's pipe and ends
 /// the thread, without waiting for that.
 pub(crate) struct AppSound {
@@ -296,10 +307,13 @@ impl AppSound {
         self.shared.core().quiet = false;
     }
 
-    /// Whether a sample other than zero was handed on in the last 30 seconds.
+    pub(crate) fn ear(&self) -> Ear {
+        Ear(Arc::clone(&self.shared))
+    }
+
+    /// `Ear::sounding`.
     pub(crate) fn sounding(&self, now: Instant) -> bool {
-        let heard = self.shared.core().heard;
-        heard.is_some_and(|at| now.saturating_duration_since(at) < HEARD)
+        self.ear().sounding(now)
     }
 
     /// The thread has ended: the app is gone and all it sent has been handed on.
@@ -472,6 +486,10 @@ impl AppPlayer {
     /// A KEY has been sent to the app.
     pub(crate) fn key(&self) {
         self.sound.key();
+    }
+
+    pub(crate) fn ear(&self) -> Ear {
+        self.sound.ear()
     }
 
     /// `AppSound::sounding`.

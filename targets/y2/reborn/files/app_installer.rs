@@ -158,12 +158,33 @@ pub(crate) enum News {
 
 enum Job {
     Look,
-    Install(PathBuf),
+    Install {
+        file: PathBuf,
+        _under_way: UnderWay,
+    },
     /// `state`: what the app saved goes too.
     Remove {
         id: String,
         state: bool,
+        _under_way: UnderWay,
     },
+}
+
+/// Says that an install or a removal is under way for as long as its job is
+/// there: also if the worker dies, or never comes.
+struct UnderWay(Arc<AtomicBool>);
+
+impl UnderWay {
+    fn new(flag: &Arc<AtomicBool>) -> UnderWay {
+        flag.store(true, Ordering::Relaxed);
+        UnderWay(flag.clone())
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
 }
 
 /// What the worker and the main loop both see. Neither keeps the lock while it
@@ -226,6 +247,9 @@ pub(crate) struct Installer {
     looking: bool,
     /// Something may have changed since the look under way began.
     look_again: bool,
+    /// An install or a removal is being done. The worker says when it is over,
+    /// without waiting for its news to be read.
+    under_way: Arc<AtomicBool>,
 }
 
 impl Installer {
@@ -238,6 +262,7 @@ impl Installer {
             removing: None,
             looking: false,
             look_again: false,
+            under_way: Arc::default(),
         }
     }
 
@@ -256,7 +281,10 @@ impl Installer {
     /// Begins to install this file. How it went comes as news.
     pub(crate) fn install(&mut self, file: PathBuf) -> Result<(), Failure> {
         self.free()?;
-        self.send(Job::Install(file.clone()))?;
+        self.send(Job::Install {
+            file: file.clone(),
+            _under_way: UnderWay::new(&self.under_way),
+        })?;
         self.installing = Some(file);
         Ok(())
     }
@@ -271,6 +299,7 @@ impl Installer {
         let job = Job::Remove {
             id: id.clone(),
             state,
+            _under_way: UnderWay::new(&self.under_way),
         };
         self.send(job)?;
         self.removing = Some(id);
@@ -279,6 +308,11 @@ impl Installer {
 
     pub(crate) fn removing(&self) -> Option<&String> {
         self.removing.as_ref()
+    }
+
+    /// Whether an install or a removal is being done, for who must know at once.
+    pub(crate) fn under_way(&self) -> Arc<AtomicBool> {
+        self.under_way.clone()
     }
 
     /// One job at a time.
@@ -402,11 +436,11 @@ fn work(job: Job, places: &Places, shared: &Shared) -> News {
             let storage: Vec<&Path> = places.storage.iter().map(PathBuf::as_path).collect();
             News::Waiting(waiting(&storage, &places.key))
         }
-        Job::Install(file) => match install_file(&file, places, shared) {
+        Job::Install { file, .. } => match install_file(&file, places, shared) {
             Ok((name, left_over)) => News::Installed { name, left_over },
             Err(why) => News::Failed { file, why },
         },
-        Job::Remove { id, state } => match remove_app(&id, state, places, shared) {
+        Job::Remove { id, state, .. } => match remove_app(&id, state, places, shared) {
             Ok(()) => News::Removed(id),
             Err(why) => News::NotRemoved { id, why },
         },
