@@ -155,6 +155,35 @@ static bool is_game(const game *g)
     return fe->game >= 0 && games[fe->game].g == g;
 }
 
+/*
+ * Clues where the cursor's frame goes: Slant's and Galaxies' circles lie on
+ * the corners and sides of squares, and Dominosa's numbers lie close about the
+ * cursor between them. They are noted as they are drawn, on the screen, and
+ * put back on top of the frame: a box, or the disc within it.
+ */
+struct clue { SDL_Rect r; bool round; };
+static struct clue *clues;
+static int nclues, clues_room;
+
+static void note_clue(SDL_Rect r, bool round)
+{
+    int i;
+    for (i = 0; i < nclues; i++)	/* drawn again in the same place */
+        if (clues[i].round == round &&
+            clues[i].r.x * 2 + clues[i].r.w == r.x * 2 + r.w &&
+            clues[i].r.y * 2 + clues[i].r.h == r.y * 2 + r.h)
+            break;
+    if (i == nclues) {
+        if (nclues == clues_room) {
+            clues_room = clues_room * 2 + 64;
+            clues = sresize(clues, clues_room, struct clue);
+        }
+        nclues++;
+    }
+    clues[i].r = r;
+    clues[i].round = round;
+}
+
 static void fail(const char *what)
 {
     fprintf(stderr, "puzzles: %s: %s\n", what, SDL_GetError());
@@ -293,16 +322,45 @@ static TTF_Font *font(int type, int size)
     return fonts[nfonts++].font;
 }
 
-/* Screen coordinates; `align` as in puzzles.h. */
-static void text_at(int x, int y, int type, int size, int align,
+/*
+ * The box of what a rendered text inks, with 1 px about it, when the text is
+ * put at x, y. It comes from the letters alone, so that what a game has drawn
+ * behind them cannot change it.
+ */
+static SDL_Rect ink_box(const SDL_Surface *t, int x, int y)
+{
+    SDL_Rect ink = { 0, 0, 0, 0 };
+    int i, j, left = t->w, top = t->h, right = -1, bottom = -1;
+    for (j = 0; j < t->h; j++) {
+        const Uint32 *row =
+            (const Uint32 *)((const Uint8 *)t->pixels + j * t->pitch);
+        for (i = 0; i < t->w; i++)
+            if (row[i] & t->format->Amask) {
+                left = min(left, i);
+                top = min(top, j);
+                right = max(right, i);
+                bottom = max(bottom, j);
+            }
+    }
+    if (right >= 0) {
+        ink.x = x + left - 1;
+        ink.y = y + top - 1;
+        ink.w = right - left + 3;
+        ink.h = bottom - top + 3;
+    }
+    return ink;
+}
+
+/* Screen coordinates; `align` as in puzzles.h. Gives the box of the ink. */
+static SDL_Rect text_at(int x, int y, int type, int size, int align,
                     uint32_t ink, const char *s)
 {
     TTF_Font *f;
     SDL_Surface *t;
     SDL_Color colour = { ink >> 16, ink >> 8, ink, 255 };
-    SDL_Rect r;
+    SDL_Rect r, inked = { 0, 0, 0, 0 };
     if (!*s)
-        return;
+        return inked;
     f = font(type, size);
     t = TTF_RenderUTF8_Blended(f, s, colour);
     if (!t)
@@ -312,10 +370,12 @@ static void text_at(int x, int y, int type, int size, int align,
     r.y = y - (align & ALIGN_VCENTRE ? t->h / 2 : TTF_FontAscent(f));
     r.w = t->w;
     r.h = t->h;
+    inked = ink_box(t, r.x, r.y);
     SDL_SetClipRect(fe->canvas, &fe->clip);
     SDL_BlitSurface(t, NULL, fe->canvas, &r);
     SDL_SetClipRect(fe->canvas, NULL);
     SDL_FreeSurface(t);
+    return inked;
 }
 
 /* The size, at most `size`, at which `s` is no wider than `room`. */
@@ -341,7 +401,10 @@ static void d_text(drawing *dr, int x, int y, int type, int size, int align,
         size = fit_size(type, tile, align & ALIGN_HCENTRE ? tile - 2 : x - 1,
                         s);
     }
-    text_at(x + fe->ox, y + fe->oy, type, size, align, rgb(colour), s);
+    SDL_Rect ink = text_at(x + fe->ox, y + fe->oy, type, size, align,
+                           rgb(colour), s);
+    if (is_game(&dominosa) && ink.w)
+        note_clue(ink, false);
 }
 
 static void d_rect(drawing *dr, int x, int y, int w, int h, int colour)
@@ -405,6 +468,12 @@ static void d_circle(drawing *dr, int cx, int cy, int radius, int fill,
     int x, y;
     if (is_game(&untangle))
         radius += MORE_RADIUS;
+    if (is_game(&slant) || is_game(&galaxies)) {
+        /* With the outline, which is smoothed to 1 px beyond the radius. */
+        SDL_Rect r = { cx + fe->ox - radius - 1, cy + fe->oy - radius - 1,
+                       2 * radius + 3, 2 * radius + 3 };
+        note_clue(r, true);
+    }
     for (y = -radius - 1; y <= radius + 1; y++)
         for (x = -radius - 1; x <= radius + 1; x++) {
             float d = sqrtf((float)(x * x + y * y));
@@ -689,6 +758,24 @@ static void draw_cursor(void)
     ring_box(left + 2, top + 2, right - 2, bottom - 2, thick, CURSOR_COLOUR);
 }
 
+/* Put the clues back on the frame, from the picture without it. */
+static void draw_clues(const uint32_t *board)
+{
+    int i, x, y;
+    for (i = 0; i < nclues; i++) {
+        SDL_Rect r = clues[i].r;
+        int radius = r.w / 2;
+        for (y = r.y; y < r.y + r.h; y++)
+            for (x = r.x; x < r.x + r.w; x++) {
+                int dx = x - r.x - radius, dy = y - r.y - radius;
+                if (clues[i].round && dx * dx + dy * dy > radius * radius)
+                    continue;
+                if (x >= 0 && y >= 0 && x < SCREEN_W && y < SCREEN_H)
+                    fe->px[y * SCREEN_W + x] = board[y * SCREEN_W + x];
+            }
+    }
+}
+
 static void show_game(void)
 {
     static uint32_t board[SCREEN_W * SCREEN_H];
@@ -697,6 +784,7 @@ static void show_game(void)
     unclip_all();
     fe->clip.h -= fe->bar ? BAR_H : 0;
     draw_cursor();
+    draw_clues(board);
     unclip_all();
     if (fe->hold_shown)
         box(SCREEN_W - 40, 0, 40, 10, 0xffff8000);
@@ -709,6 +797,7 @@ static void full_redraw(void)
 {
     unclip_all();
     box(0, 0, SCREEN_W, SCREEN_H, rgb(0));
+    nclues = 0;			/* all of them are drawn again */
     midend_force_redraw(fe->me);
     fe->dirty = true;
 }
