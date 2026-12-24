@@ -5,7 +5,7 @@
 //! hooks at the end.
 use crate::app_input::{AppInput, Routed};
 use crate::app_installer::{self, Failure, Installer, LastJob, News, Places};
-use crate::app_party::AppParty;
+use crate::app_party::{AppParty, Stage, Voice};
 use crate::app_sound::{AppPlayer, AppSound, Device, Outlet, Output};
 use crate::outputs::selected_peer_gone;
 use crate::{sleep_timer, Runtime, HEADPHONES_LOST};
@@ -27,7 +27,11 @@ use std::{
     os::fd::BorrowedFd,
     os::unix::fs::{chown, PermissionsExt},
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver},
+    rc::Rc,
+    sync::{
+        mpsc::{self, Receiver},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -87,6 +91,8 @@ struct Running {
     /// The sound of an app that has some. Before the session, so that it stops
     /// first.
     sound: Option<AppPlayer>,
+    /// What Reborn's parties hear of it.
+    voice: Arc<Voice>,
     session: Session,
     /// When the newest picture came.
     taken: Option<Instant>,
@@ -140,6 +146,7 @@ impl Running {
             // Before the app has the key, or the start of its answer could be lost.
             sound.key();
             self.quieted = false;
+            self.tell_party();
             self.media |= matches!(key, Key::PlayPause | Key::Next | Key::Previous);
         }
         self.used = now;
@@ -168,7 +175,13 @@ impl Running {
             sound.quiet(now);
         }
         self.quieted = true;
+        self.tell_party();
         self.session.quiet();
+    }
+
+    /// To follow every change of `quieted` and `closing`.
+    fn tell_party(&self) {
+        self.voice.hush(self.closing || self.quieted);
     }
 
     /// Lets go of the output, so that what the app writes next goes to the new
@@ -196,6 +209,7 @@ impl Running {
             self.session.send_key(key, false, now);
         }
         self.closing = true;
+        self.tell_party();
         self.session.close(now);
     }
 }
@@ -230,6 +244,8 @@ pub(crate) struct AppManager {
     /// The buttons that went down in an app.
     input: AppInput,
     installer: Installer,
+    /// What our party is told of the running app.
+    stage: Rc<Stage>,
     /// The installed apps are to be read again.
     refresh: bool,
     /// Why the last app did not start or did not end well, for the log.
@@ -272,6 +288,7 @@ impl AppManager {
             user,
             running: None,
             input: AppInput::default(),
+            stage: Rc::default(),
             refresh: true,
             why: None,
             interrupted: None,
@@ -285,13 +302,14 @@ impl AppManager {
 
     /// Our part in Reborn's list of parties.
     pub(crate) fn party(&self) -> AppParty {
-        AppParty
+        AppParty::new(Rc::clone(&self.stage), self.installer.under_way())
     }
 
     /// Makes it this much later for whether an app can be heard.
     #[cfg(test)]
     pub(crate) fn set_later(&mut self, later: Duration) {
         self.later = later;
+        self.stage.later.set(later);
     }
 
     /// Starts an installed app. As the app is killed when the calling thread
@@ -337,9 +355,12 @@ impl AppManager {
         let name = app.manifest.name.clone();
         match self.start(app, now) {
             Ok((session, sound)) => {
+                let voice = Voice::new(sound.as_ref().map(AppPlayer::ear));
+                *self.stage.voice.borrow_mut() = Arc::downgrade(&voice);
                 self.running = Some(Running {
                     name: name.clone(),
                     sound,
+                    voice,
                     session,
                     taken: None,
                     unpainted: false,
@@ -829,6 +850,7 @@ impl AppManager {
         };
         let released = sound.release(now);
         running.quieted = true;
+        running.tell_party();
         running.session.quiet();
         released
     }
