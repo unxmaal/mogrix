@@ -106,6 +106,20 @@ fn silence_allows_both() {
     }
 }
 
+/// A player that cannot sleep any more powers off after hours without use.
+/// Nothing here says that it cannot sleep, so nothing here powers off.
+#[test]
+fn a_sounding_app_is_use_of_the_player() {
+    for (mut reborn, used) in [(heard(), true), (zeros(Reborn::new()), false)] {
+        reborn.rt.model.output = AudioOutput::Wired;
+        let hours_ago = Instant::now() - 180 * MINUTE;
+        reborn.rt.unused.seconds(false, hours_ago);
+        in_the_dark(&mut reborn, Runtime::automatic_sleep_tick);
+        let unused = reborn.rt.unused.seconds(false, Instant::now());
+        assert_eq!(unused < 60, used, "unused for {unused} s");
+    }
+}
+
 #[test]
 fn a_short_power_press_only_darkens() {
     let press = |reborn: &mut Reborn| {

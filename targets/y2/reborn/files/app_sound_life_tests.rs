@@ -537,6 +537,8 @@ fn runtime(
         sleep_refusals: 0,
         sleep_try_prepared: false,
         sleep_block_told: false,
+        sleepless_off_asked: false,
+        unused: Default::default(),
         sleep_refused_for_charger: false,
         sleep_requested_at: None,
         headset_paused: None,
