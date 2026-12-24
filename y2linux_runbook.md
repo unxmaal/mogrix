@@ -997,7 +997,7 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 ### A16 Metronome
 - Kind: code
 - Who: sonnet
-- Needs: A14, A15
+- Needs: A13, A15
 - Files: `targets/y2/rockbox_metronome/recipe.yaml`, `tests/y2/test_rockbox_metronome.py`
 - Red: `test_the_clicks_are_evenly_spaced` (measured in samples, at two tempos), `test_select_and_play_start_and_stop`, `test_the_wheel_sets_the_tempo_and_it_is_kept`, `test_it_goes_on_while_hidden_and_draws_nothing`, `test_quiet_stops_the_sound`, `test_it_sleeps_when_stopped`, `test_the_bundle_asks_for_sound_and_starts`
 - Fails with: there is no recipe
