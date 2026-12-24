@@ -45,6 +45,9 @@ add_files:
   # Music and an app that has sound (task N6).
   - from: files/app_sound_life_tests.rs
     to: app/reborn/src/app_sound_life_tests.rs
+  # Staying awake for an app that can be heard (task N8).
+  - from: files/app_sound_awake_tests.rs
+    to: app/reborn/src/app_sound_awake_tests.rs
   # The running app in the main loop (task R10).
   - from: files/app_loop_tests.rs
     to: app/reborn/src/app_loop_tests.rs
@@ -1064,4 +1067,101 @@ text_replacements:
                   }
                   PlaybackAction::Next => self.effect(Effect::NextTrack),
                   PlaybackAction::Previous => self.effect(Effect::PreviousTrack),
+    expected_count: 1
+
+  # Staying awake for an app that can be heard (task N8), as for music: no sleep by itself, no
+  # Wi-Fi off, Power only darkens, and the platform is refused if it asks meanwhile.
+  - file: app/reborn/src/runtime/idle.rs
+    match: |2
+              let streaming = playing && self.model.current().is_some_and(|t| t.is_radio());
+    replace: |2
+              // Nor does an app that can be heard go without it (mogrix).
+              let streaming =
+                  self.apps.sounding() || (playing && self.model.current().is_some_and(|t| t.is_radio()));
+    expected_count: 1
+  - file: app/reborn/src/runtime/idle.rs
+    match: |2
+              );
+              let busy = self.model.platform.busy.is_some()
+                  || self.playback.has_pending_start()
+    replace: |2
+              ) || self.apps.sounding();
+              let busy = self.model.platform.busy.is_some()
+                  || self.playback.has_pending_start()
+    expected_count: 1
+  - file: app/reborn/src/runtime/effects/platform.rs
+    match: |2
+          pub(crate) fn on_platform(&mut self, task: reborn_core::PlatformTask) -> Result<(), String> {
+    replace: |2
+          pub(crate) fn on_platform(&mut self, task: reborn_core::PlatformTask) -> Result<(), String> {
+              let sounding = self.apps.sounding();
+              // On the app's own screen this is Power, for which the menus see only that no music
+              // plays (mogrix). Sleep Now is refused below.
+              if task == reborn_core::PlatformTask::SleepRequest
+                  && sounding
+                  && self.model.screen == Screen::AppRunning
+              {
+                  return self.effect_inner(Effect::ScreenSleep);
+              }
+    expected_count: 1
+  - file: app/reborn/src/runtime/effects/platform.rs
+    match: |2
+              if task == reborn_core::PlatformTask::SleepRequest
+                  && !matches!(
+    replace: |2
+              if task == reborn_core::PlatformTask::SleepRequest
+                  && !sounding
+                  && !matches!(
+    expected_count: 1
+  - file: app/reborn/src/runtime/effects/platform.rs
+    match: |2
+                  if matches!(
+                      self.model.playback,
+                      PlaybackState::Playing | PlaybackState::Buffering
+                  ) {
+                      self.model.platform.snapshot.sleep = SleepState {
+    replace: |2
+                  if matches!(
+                      self.model.playback,
+                      PlaybackState::Playing | PlaybackState::Buffering
+                  ) || sounding
+                  {
+                      self.model.platform.snapshot.sleep = SleepState {
+    expected_count: 1
+  - file: app/reborn/src/runtime/sleep.rs
+    match: |2
+              ) {
+                  return Err("playback_active".into());
+    replace: |2
+              ) || self.apps.sounding()
+              {
+                  return Err("playback_active".into());
+    expected_count: 1
+  - file: app/reborn/src/runtime/audio.rs
+    match: |2
+                  && self.model.playback == PlaybackState::Playing
+                  && s.volume > s.hp_level.safe_volume();
+    replace: |2
+                  && (self.model.playback == PlaybackState::Playing || self.apps.sounding())
+                  && s.volume > s.hp_level.safe_volume();
+    expected_count: 1
+  - file: app/reborn/src/main_loop.rs
+    match: |2
+                          ),
+                          rt.crossfade_heavy() || xrun_heavy,
+    replace: |2
+                          ) || rt.apps.sounding(),
+                          rt.crossfade_heavy() || xrun_heavy,
+    expected_count: 1
+  # The owner's sleep timer ends an app's sound too.
+  - file: app/reborn/src/sleep_timer.rs
+    match: |2
+                          self.pause();
+                          self.ui.flash("Sleep timer paused playback");
+                      }
+    replace: |2
+                          self.pause();
+                          self.ui.flash("Sleep timer paused playback");
+                      }
+                      self.sleep_timer_quiets_app();
     expected_count: 1

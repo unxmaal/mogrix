@@ -1,0 +1,385 @@
+//! An app that can be heard keeps the player awake as music does, and a silent
+//! one does not. As in `sound_life_tests`, there is one pretend sound device.
+//! There is no platform to ask for sleep either, so that a request ends there.
+use super::sound_life_tests::{Reborn, Who, LIMIT, SILENT, TONE, ZEROS};
+use super::Interrupted;
+use crate::*;
+use reborn_core::platform::ChargingState;
+use reborn_core::{Action, AppsRequest, PlatformTask, SleepChoice, LOUD_LISTENING_LIMIT_S};
+use reborn_platform::avrcp::RemoteAction;
+
+const SECOND: Duration = Duration::from_secs(1);
+const MINUTE: Duration = Duration::from_secs(60);
+/// After this an app that has gone silent can be heard no more.
+const SILENCE: Duration = Duration::from_secs(31);
+
+/// With an app that is heard.
+fn heard() -> Reborn {
+    let mut reborn = Reborn::new();
+    reborn.started(true, TONE);
+    reborn.until_app_sounds();
+    reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
+    reborn
+}
+
+/// With an app that has the device and has never made a sound.
+fn zeros(mut reborn: Reborn) -> Reborn {
+    reborn.started(true, ZEROS);
+    reborn.until("zeros", |r| r.speaker.open() == Some(Who::App));
+    reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
+    reborn
+}
+
+/// Does this as on a player that has been dark and untouched for ten minutes.
+/// The screen is off already, so nothing here turns it off or on.
+fn in_the_dark(reborn: &mut Reborn, tick: fn(&mut Runtime)) {
+    let rt = &mut reborn.rt;
+    let long_ago = Instant::now() - 10 * MINUTE;
+    rt.model.screen_off = true;
+    rt.dark_since = Some(long_ago);
+    rt.last_activity = long_ago;
+    rt.sleep_attempt = None;
+    rt.headless = false;
+    tick(rt);
+    rt.headless = true;
+}
+
+/// Whether Reborn has asked for sleep since the last time.
+fn asked_for_sleep(reborn: &mut Reborn) -> bool {
+    reborn.rt.sleep_requested_at.take().is_some()
+}
+
+/// The app's part of a pass at another time.
+fn tick_at(reborn: &mut Reborn, now: Instant) {
+    let m = &reborn.rt.model;
+    reborn.rt.apps.tick(m.screen, m.screen_off, now);
+    // Or the next pass would think a picture from then too new to look again.
+    if let Some(app) = reborn.rt.apps.running.as_mut() {
+        app.taken = None;
+    }
+}
+
+/// Nobody has pressed anything for 30 minutes.
+fn idle_close(reborn: &mut Reborn, now: Instant) {
+    tick_at(reborn, now + 30 * MINUTE + SECOND);
+    reborn.until("CLOSE", |r| r.told("CLOSE"));
+    // One that does not go by itself is killed.
+    tick_at(reborn, now + 30 * MINUTE + 10 * SECOND);
+    reborn.until_over();
+}
+
+#[test]
+fn sounding_holds_off_sleep_and_the_idle_close() {
+    let mut reborn = heard();
+    in_the_dark(&mut reborn, Runtime::automatic_sleep_tick);
+    assert!(!asked_for_sleep(&mut reborn), "sleep is requested");
+    // The minute to sleep begins after the last sound.
+    let attempt = reborn.rt.sleep_attempt.expect("no word of the app");
+    assert!(attempt.elapsed() < LIMIT);
+    assert_eq!(reborn.speaker.open(), Some(Who::App));
+
+    // It is still heard 20 seconds from now: 30 minutes from then it is closed.
+    let now = Instant::now();
+    tick_at(&mut reborn, now + 20 * SECOND);
+    tick_at(&mut reborn, now + 30 * MINUTE + 10 * SECOND);
+    reborn.a_while();
+    assert!(reborn.rt.apps.app_open(), "the app was closed");
+    assert!(!reborn.told("CLOSE"), "the app was closed");
+}
+
+#[test]
+fn silence_allows_both() {
+    // One that went silent, and one that never made a sound.
+    for (mut reborn, later) in [(heard(), SILENCE), (zeros(Reborn::new()), Duration::ZERO)] {
+        reborn.rt.apps.later = later;
+        let now = Instant::now();
+        tick_at(&mut reborn, now + 20 * SECOND);
+        in_the_dark(&mut reborn, Runtime::automatic_sleep_tick);
+        assert!(asked_for_sleep(&mut reborn), "it keeps the player awake");
+        assert_eq!(reborn.speaker.open(), None);
+
+        reborn.pass();
+        assert!(!reborn.told("CLOSE"));
+        idle_close(&mut reborn, now);
+    }
+}
+
+#[test]
+fn a_short_power_press_only_darkens() {
+    let press = |reborn: &mut Reborn| {
+        let rt = &mut reborn.rt;
+        let effect = rt.ui.model_action(&mut rt.model, Action::PowerShort);
+        rt.effect(effect)
+    };
+    // Also while the platform works, when a request would wait for its turn.
+    for busy in [None, Some(PlatformTask::Refresh)] {
+        let mut reborn = heard();
+        reborn.rt.model.platform.busy = busy;
+        assert_eq!(press(&mut reborn), Ok(()), "sleep is requested");
+        assert!(reborn.rt.model.screen_off);
+        assert!(!asked_for_sleep(&mut reborn), "sleep is requested");
+        assert_eq!(reborn.rt.queued_platform, None);
+        reborn.a_while();
+        assert_eq!(reborn.speaker.open(), Some(Who::App));
+        assert!(reborn.told("VISIBLE 0"));
+        assert!(!reborn.told("QUIET"));
+    }
+
+    // One that is silent sleeps, and so does one that is on its way out, as it
+    // is when the owner has gone to Sleep Now in the settings.
+    for closing in [false, true] {
+        let mut reborn = heard();
+        if closing {
+            reborn.rt.apps.close(Instant::now());
+        } else {
+            reborn.rt.apps.later = SILENCE;
+        }
+        assert!(press(&mut reborn).is_err(), "there is a platform");
+        assert!(reborn.rt.model.screen_off);
+        assert!(asked_for_sleep(&mut reborn));
+        assert_eq!(reborn.speaker.open(), None);
+    }
+}
+
+#[test]
+fn sleep_now_does_what_it_does_during_music() {
+    let sleep_now = |reborn: &mut Reborn| {
+        let rt = &mut reborn.rt;
+        rt.model.screen = Screen::Sleep;
+        rt.model.navigation.focus = 0;
+        let effect = rt.ui.model_action(&mut rt.model, Action::Select);
+        assert_eq!(effect, Effect::Platform(PlatformTask::SleepRequest));
+        rt.effect(effect)
+    };
+    let mut music = Reborn::playing();
+    let answer = sleep_now(&mut music);
+    let mut app = heard();
+    assert_eq!(sleep_now(&mut app), answer, "sleep is requested");
+    let state = |r: &Reborn| (r.rt.model.platform.snapshot.sleep, r.rt.model.screen_off);
+    assert_eq!(state(&app), state(&music));
+    for reborn in [&mut music, &mut app] {
+        assert!(!asked_for_sleep(reborn));
+    }
+    assert_eq!(app.speaker.open(), Some(Who::App));
+}
+
+#[test]
+fn a_refused_sleep_leaves_the_app_usable() {
+    type Refused = fn(&mut Runtime);
+    let ways: [(&str, Refused); 3] = [
+        ("the request", |rt| {
+            let asked = rt.on_platform(PlatformTask::SleepRequest);
+            assert!(asked.is_err(), "there is a platform");
+        }),
+        ("the preparation", |rt| {
+            let _ = rt.on_platform(PlatformTask::SleepRequest);
+            rt.model.library.scanning = true;
+            assert_eq!(rt.prepare_sleep(), Err("sleep_preparation_busy".into()));
+            rt.model.library.scanning = false;
+        }),
+        ("the sleep itself", |rt| {
+            rt.prepare_sleep().unwrap();
+            rt.restore_sleep(true).unwrap();
+        }),
+    ];
+    for (what, refused) in ways {
+        let mut reborn = heard();
+        reborn.rt.apps.later = SILENCE;
+        refused(&mut reborn.rt);
+        asked_for_sleep(&mut reborn);
+        assert_eq!(reborn.speaker.open(), None, "{what}");
+        reborn.rt.apps.later = Duration::ZERO;
+
+        // Play, on headphones and still in the dark.
+        assert!(reborn.rt.app_remote(RemoteAction::Toggle), "{what}");
+        reborn.until("the app again", |r| r.speaker.open() == Some(Who::App));
+        in_the_dark(&mut reborn, Runtime::automatic_sleep_tick);
+        assert!(!asked_for_sleep(&mut reborn), "{what}: sleep is requested");
+    }
+}
+
+#[test]
+fn wifi_stays_on() {
+    // There is no Wi-Fi to switch here: that it tried is what shows.
+    let tried = |rt: &Runtime| rt.wifi_idle_off || rt.wifi_idle_failed;
+    let mut reborn = heard();
+    reborn.rt.wifi_state.enabled = true;
+    reborn.rt.model.platform.battery.charging = ChargingState::OnBattery;
+    in_the_dark(&mut reborn, Runtime::wifi_idle_tick);
+    assert!(!tried(&reborn.rt), "Wi-Fi goes off while the app plays");
+
+    // One that is heard again has it back.
+    reborn.rt.wifi_idle_off = true;
+    in_the_dark(&mut reborn, Runtime::wifi_idle_tick);
+    assert!(!reborn.rt.wifi_idle_off, "Wi-Fi stays off");
+
+    // Silent, it does not keep it.
+    reborn.rt.apps.later = SILENCE;
+    in_the_dark(&mut reborn, Runtime::wifi_idle_tick);
+    assert!(tried(&reborn.rt), "silence keeps Wi-Fi on");
+    reborn.rt.wifi_idle_off = true;
+    in_the_dark(&mut reborn, Runtime::wifi_idle_tick);
+    assert!(reborn.rt.wifi_idle_off, "silence brings Wi-Fi back");
+}
+
+#[test]
+fn loud_listening_counts() {
+    let mut reborn = Reborn::new();
+    reborn.rt.model.output = AudioOutput::Wired;
+    reborn.rt.headphones = Some(true);
+    let settings = &mut reborn.rt.model.settings;
+    settings.loud_ok = true;
+    settings.volume = 100;
+    reborn.started(true, TONE);
+    reborn.until_app_sounds();
+    reborn.rt.loud_listening_tick(10 * SECOND);
+    assert_eq!(reborn.rt.model.settings.loud_seconds, 10);
+
+    reborn.rt.apps.later = SILENCE;
+    reborn.rt.loud_listening_tick(10 * SECOND);
+    assert_eq!(reborn.rt.model.settings.loud_seconds, 10, "in silence");
+
+    reborn.rt.apps.later = Duration::ZERO;
+    reborn.rt.model.settings.loud_seconds = LOUD_LISTENING_LIMIT_S - 5;
+    reborn.rt.loud_listening_tick(10 * SECOND);
+    let settings = &reborn.rt.model.settings;
+    assert!(!settings.loud_ok);
+    assert_eq!(settings.volume, settings.hp_level.safe_volume());
+}
+
+#[test]
+fn the_sleep_timer_sends_quiet() {
+    let mut reborn = heard();
+    let full = reborn.rt.app_volume();
+    assert!(full > 0);
+    let set = |reborn: &mut Reborn, left: Duration| {
+        reborn.rt.set_sleep_timer(SleepChoice::Minutes(15));
+        let timer = reborn.rt.model.sleep_timer.as_mut().unwrap();
+        timer.until = Some(Instant::now() + left);
+        reborn.rt.sleep_timer_tick();
+    };
+    set(&mut reborn, MINUTE);
+    assert_eq!(reborn.rt.app_volume(), full);
+    assert!(!reborn.told("QUIET"));
+    // As music, it fades over the last ten seconds.
+    set(&mut reborn, 5 * SECOND);
+    assert!(reborn.rt.app_volume() < full, "it does not fade");
+
+    set(&mut reborn, Duration::ZERO);
+    assert_eq!(reborn.rt.model.sleep_timer, None);
+    reborn.until("QUIET", |r| r.told("QUIET"));
+    reborn.until("a free device", |r| r.speaker.open().is_none());
+    assert_eq!(reborn.rt.ui.notice, "Sleep timer paused playback");
+    // No music was playing, and none is paused now.
+    assert_eq!(reborn.rt.model.playback, PlaybackState::Stopped);
+    assert!(reborn.rt.apps.app_open());
+    // The player may sleep at once, until a key brings the sound back.
+    in_the_dark(&mut reborn, Runtime::automatic_sleep_tick);
+    assert!(asked_for_sleep(&mut reborn), "it keeps the player awake");
+    reborn.rt.effect(Effect::ScreenWake).unwrap();
+    reborn.pass();
+    assert_eq!(reborn.rt.app_volume(), full);
+    reborn.select();
+    reborn.select();
+    reborn.until("the app again", |r| r.speaker.open() == Some(Who::App));
+}
+
+#[test]
+fn sleep_closes_the_output() {
+    let mut reborn = heard();
+    // As while music plays, the platform is told no.
+    let refused = reborn.rt.prepare_sleep();
+    assert_eq!(refused, Err("playback_active".into()));
+    assert_eq!(reborn.speaker.open(), Some(Who::App));
+    reborn.a_while();
+    assert!(!reborn.told("QUIET"));
+
+    reborn.rt.apps.later = SILENCE;
+    reborn.rt.prepare_sleep().unwrap();
+    assert_eq!(reborn.speaker.open(), None);
+    reborn.rt.restore_sleep(false).unwrap();
+    reborn.until("QUIET", |r| r.told("QUIET"));
+    // What it writes after that is thrown away.
+    reborn.rt.apps.later = Duration::ZERO;
+    reborn.a_while();
+    assert_eq!(reborn.speaker.open(), None);
+    reborn.rt.prepare_sleep().unwrap();
+}
+
+#[test]
+fn music_stays_paused_after_an_idle_close_or_sleep() {
+    type Rest = fn(&mut Reborn);
+    let ways: [(&str, Rest); 5] = [
+        ("an idle close", |r| idle_close(r, Instant::now())),
+        ("a request for sleep", |r| {
+            let asked = r.rt.on_platform(PlatformTask::SleepRequest);
+            assert!(asked.is_err(), "there is a platform");
+            r.rt.effect(Effect::ScreenWake).unwrap();
+            r.die();
+        }),
+        ("sleep", |r| {
+            r.rt.prepare_sleep().unwrap();
+            r.rt.restore_sleep(false).unwrap();
+            r.die();
+        }),
+        ("an end while asleep", |r| {
+            r.rt.prepare_sleep().unwrap();
+            r.die();
+            r.until_over();
+            r.rt.restore_sleep(false).unwrap();
+        }),
+        ("the sleep timer", |r| {
+            r.rt.set_sleep_timer(SleepChoice::Minutes(15));
+            let timer = r.rt.model.sleep_timer.as_mut().unwrap();
+            timer.until = Some(Instant::now());
+            r.rt.sleep_timer_tick();
+            r.die();
+        }),
+    ];
+    for (what, rest) in ways {
+        let mut reborn = zeros(Reborn::playing());
+        assert!(reborn.rt.apps.interrupted.is_some(), "{what}");
+        rest(&mut reborn);
+        reborn.until_over();
+        reborn.a_while();
+        reborn.assert_paused(what);
+        assert_eq!(reborn.speaker.open(), None, "{what}");
+    }
+}
+
+#[test]
+fn music_goes_on_after_the_owners_close() {
+    let mut reborn = Reborn::playing();
+    reborn.started(true, SILENT);
+    reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
+    // Nearly idle, and then a button: the 30 minutes begin again.
+    let now = Instant::now();
+    let wheel = vec![super::Routed::Wheel(1)];
+    reborn.rt.apps.act(wheel, now + 29 * MINUTE);
+    tick_at(&mut reborn, now + 31 * MINUTE);
+    let waits: Option<Interrupted> = reborn.rt.apps.interrupted;
+    assert!(waits.is_some(), "forgotten too soon");
+    let close = Effect::Apps(AppsRequest::Close);
+    reborn.rt.effect(close).unwrap();
+    reborn.until_over();
+    reborn.until_music();
+}
+
+/// Without the comments, and with one space for each gap.
+fn code(source: &str) -> String {
+    let lines = source.lines().map(|l| l.split("//").next().unwrap());
+    let words = lines.flat_map(str::split_whitespace);
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// The other hooks are seen at work above. For this one a whole main loop
+/// would have to run, and what it tells the platform's processor clock.
+#[test]
+fn hooks_are_applied() {
+    let source = code(include_str!("main_loop.rs"));
+    let body = source.split("fn observations(").nth(1).unwrap();
+    let body = body.split(" fn ").next().unwrap();
+    let hook = "workload::playback_class( matches!( rt.model.playback, \
+                PlaybackState::Playing | PlaybackState::Buffering ) || rt.apps.sounding(),";
+    assert_eq!(body.matches(hook).count(), 1);
+}

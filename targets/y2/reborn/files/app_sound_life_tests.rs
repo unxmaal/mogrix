@@ -24,8 +24,8 @@ use std::{
 };
 
 /// The longest that anything that is not timed may take.
-const LIMIT: Duration = Duration::from_secs(20);
-const MS: Duration = Duration::from_millis(1);
+pub(super) const LIMIT: Duration = Duration::from_secs(20);
+pub(super) const MS: Duration = Duration::from_millis(1);
 const PEER: &str = "01:02:03:04:05:06";
 const OFF: &str = "Music stays paused while Clock is open";
 
@@ -35,7 +35,7 @@ type Opened = Result<Box<dyn AudioSink>, String>;
 
 /// Who has the sound device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Who {
+pub(super) enum Who {
     Music,
     App,
 }
@@ -53,7 +53,7 @@ struct State {
 
 /// The one sound device.
 #[derive(Default)]
-struct Speaker {
+pub(super) struct Speaker {
     state: Mutex<State>,
     /// What is written to it is never taken.
     stuck: AtomicBool,
@@ -82,7 +82,7 @@ impl Speaker {
         })
     }
 
-    fn open(&self) -> Option<Who> {
+    pub(super) fn open(&self) -> Option<Who> {
         self.state.lock().unwrap().open
     }
 
@@ -243,15 +243,15 @@ fn song(path: &Path) {
 }
 
 /// Reborn with three songs, on its Apps screen.
-struct Reborn {
+pub(super) struct Reborn {
     // First, so that the app is killed before its folder is removed.
-    rt: Runtime,
-    speaker: Arc<Speaker>,
+    pub(super) rt: Runtime,
+    pub(super) speaker: Arc<Speaker>,
     folder: Folder,
 }
 
 impl Reborn {
-    fn new() -> Reborn {
+    pub(super) fn new() -> Reborn {
         let folder = Folder::new();
         let root = folder.0.clone();
         let music = root.join("music");
@@ -297,14 +297,14 @@ impl Reborn {
     }
 
     /// The same, playing the first song.
-    fn playing() -> Reborn {
+    pub(super) fn playing() -> Reborn {
         let mut reborn = Reborn::new();
         reborn.rt.effect(Effect::Play(0)).unwrap();
         reborn.until_music();
         reborn
     }
 
-    fn until_music(&mut self) {
+    pub(super) fn until_music(&mut self) {
         let from = self.rt.model.position_ms;
         self.until("music", |r| {
             r.rt.model.playback == PlaybackState::Playing
@@ -350,18 +350,18 @@ impl Reborn {
     }
 
     /// Clock runs this, and has just been started.
-    fn started(&mut self, sound: bool, body: &str) {
+    pub(super) fn started(&mut self, sound: bool, body: &str) {
         self.install(sound, body);
         self.launch();
         assert!(self.rt.apps.app_open(), "{}", self.rt.ui.notice);
     }
 
-    fn die(&self) {
+    pub(super) fn die(&self) {
         fs::write(self.folder.0.join("die"), "").unwrap();
     }
 
     /// The parts of a pass of the main loop that music and apps have.
-    fn pass(&mut self) {
+    pub(super) fn pass(&mut self) {
         self.rt.poll_pending_reconfiguration();
         self.rt.apply_seek();
         while let Ok(event) = self.rt.playback.events.try_recv() {
@@ -372,7 +372,7 @@ impl Reborn {
         self.rt.apps_pass();
     }
 
-    fn until(&mut self, what: &str, mut done: impl FnMut(&Reborn) -> bool) {
+    pub(super) fn until(&mut self, what: &str, mut done: impl FnMut(&Reborn) -> bool) {
         let end = Instant::now() + LIMIT;
         while !done(self) {
             assert!(Instant::now() < end, "timed out waiting for {what}");
@@ -382,18 +382,18 @@ impl Reborn {
     }
 
     /// Long enough for whatever is under way to show.
-    fn a_while(&mut self) {
+    pub(super) fn a_while(&mut self) {
         for _ in 0..100 {
             self.pass();
             sleep(2 * MS);
         }
     }
 
-    fn until_over(&mut self) {
+    pub(super) fn until_over(&mut self) {
         self.until("the end", |r| !r.rt.apps.app_open());
     }
 
-    fn until_app_sounds(&mut self) {
+    pub(super) fn until_app_sounds(&mut self) {
         self.until("the app's sound", |r| {
             r.speaker.heard().last() == Some(&Who::App)
         });
@@ -414,18 +414,18 @@ impl Reborn {
         (queue, m.queue_position, m.position_ms)
     }
 
-    fn assert_paused(&self, what: &str) {
+    pub(super) fn assert_paused(&self, what: &str) {
         let playback = self.rt.model.playback;
         assert_eq!(playback, PlaybackState::Paused, "{what}: music still plays");
     }
 
-    fn told(&self, line: &str) -> bool {
+    pub(super) fn told(&self, line: &str) -> bool {
         let file = self.folder.0.join("apps/state/clock/messages");
         let messages = fs::read_to_string(file).unwrap_or_default();
         messages.lines().any(|l| l == line)
     }
 
-    fn select(&mut self) {
+    pub(super) fn select(&mut self) {
         for input in [NormalizedInput::Press, NormalizedInput::Release] {
             let ours = self.rt.app_input(input(PhysicalControl::Select));
             assert_eq!(ours, Some(Vec::new()));
@@ -547,10 +547,10 @@ fn runtime(
 }
 
 /// Never writes a sound.
-const SILENT: &str = "exec \"$APP\" good";
-const TONE: &str = "exec \"$APP\" sound";
+pub(super) const SILENT: &str = "exec \"$APP\" good";
+pub(super) const TONE: &str = "exec \"$APP\" sound";
 /// Plays zeros until it dies.
-const ZEROS: &str = "\"$APP\" good & cat /dev/zero >&5 &
+pub(super) const ZEROS: &str = "\"$APP\" good & cat /dev/zero >&5 &
 while [ ! -e \"$DIE\" ]; do sleep 0.02; done; kill -s SEGV $$";
 /// Plays a tone until it dies.
 const DOOMED: &str = "\"$APP\" sound &
@@ -918,6 +918,8 @@ fn sleep_frees_the_output_until_a_key() {
         reborn.started(true, TONE);
         reborn.until_app_sounds();
         reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
+        // Long after its last sound, or it would keep the player awake.
+        reborn.rt.apps.later = Duration::from_secs(31);
         sleep(&mut reborn.rt);
         assert_eq!(reborn.speaker.open(), None, "{what}");
         reborn.a_while();

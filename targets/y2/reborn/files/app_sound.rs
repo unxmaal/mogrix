@@ -297,7 +297,6 @@ impl AppSound {
     }
 
     /// Whether a sample other than zero was handed on in the last 30 seconds.
-    #[allow(dead_code)] // Task N8 uses it.
     pub(crate) fn sounding(&self, now: Instant) -> bool {
         let heard = self.shared.core().heard;
         heard.is_some_and(|at| now.saturating_duration_since(at) < HEARD)
@@ -473,6 +472,11 @@ impl AppPlayer {
     /// A KEY has been sent to the app.
     pub(crate) fn key(&self) {
         self.sound.key();
+    }
+
+    /// `AppSound::sounding`.
+    pub(crate) fn sounding(&self, now: Instant) -> bool {
+        self.sound.sounding(now)
     }
 
     /// Whether a sample other than zero was ever handed on.
