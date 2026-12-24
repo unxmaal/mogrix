@@ -354,7 +354,7 @@ fn life_hooks_are_applied() {
     // Asked first and waited for last, after all that Reborn has to save and
     // show, but before the platform hears that it may cut the power.
     let steps = [
-        "{ let closing = rt.apps.shut_down(shutdown_intent.is_some(), Instant::now()); let mut farewell",
+        "rt.parties.begin(what); let closing = rt.apps.shut_down(shutdown_intent.is_some(), Instant::now()); let mut farewell",
         "rt.playback.shutdown(",
         "rt.checkpoint();",
         "rt.db.shutdown(",

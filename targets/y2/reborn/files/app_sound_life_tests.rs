@@ -546,6 +546,7 @@ fn runtime(
         wifi_idle_failed: false,
         bt_idle_off: false,
         awake_published: None,
+        parties: Default::default(),
         log,
         root,
     }
