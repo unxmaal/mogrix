@@ -39,6 +39,10 @@ const STREAM_PIPE: i32 = 4096;
 const READS: usize = 16;
 /// A stream with no data for this long ends.
 const GAP: Duration = Duration::from_secs(2);
+/// How many decoded blocks may wait for an app's sink, each of 1024 frames
+/// (23 ms). With the block being written that is 116 to 139 ms, for which the
+/// decoder can be late. Two more, and all of 350 ms would wait before the sink.
+const QUEUE: usize = 5;
 /// How long after a sound the app can still be heard.
 const HEARD: Duration = Duration::from_secs(30);
 /// No time limit: poll is given the longest it takes.
@@ -371,7 +375,8 @@ impl Drop for Offer {
 
 /// Where sound comes out. Tests have one of their own.
 pub(crate) trait Outlet {
-    fn playback(&self) -> Result<Playback, String>;
+    /// `blocks`: how many decoded blocks may wait for the sink.
+    fn playback(&self, blocks: usize) -> Result<Playback, String>;
     /// The sink of the jack and the speaker, as `AlsaSink::plan` gives it.
     fn plan_wired(&self) -> Result<SinkSpec, String>;
 }
@@ -384,8 +389,8 @@ pub(crate) struct Device<'a> {
 }
 
 impl Outlet for Device<'_> {
-    fn playback(&self) -> Result<Playback, String> {
-        Playback::spawn(self.log.clone(), self.root.join("cache"))
+    fn playback(&self, blocks: usize) -> Result<Playback, String> {
+        Playback::spawn_queued(self.log.clone(), self.root.join("cache"), blocks)
     }
 
     fn plan_wired(&self) -> Result<SinkSpec, String> {
@@ -562,7 +567,7 @@ impl AppPlayer {
         };
         let playback = match &mut self.playback {
             Some(playback) => playback,
-            none => none.insert(output.outlet.playback()?),
+            none => none.insert(output.outlet.playback(QUEUE)?),
         };
         let stream = Offer::new(stream);
         let (volume, speaker) = (output.volume(), output.speaker);
