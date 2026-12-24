@@ -242,8 +242,30 @@ def _hash(path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def _wrong_hash(source: str | Path, expected: str, found: str) -> BuildError:
+    return BuildError(
+        f"wrong sha256 for {source}\nexpected {expected}\nfound    {found}"
+    )
+
+
+def _private_source(one: recipes.Recipe) -> Path:
+    """The owner's file. It is only read, and nothing is downloaded."""
+    path = one.archive
+    if not path.is_file():
+        raise BuildError(f"{path.name} is not in {path.parent}; put it there")
+    found = _hash(path)
+    if found != one.sha256:
+        raise _wrong_hash(path, one.sha256, found)
+    return path
+
+
 def _fetch(one: recipes.Recipe) -> Path:
-    """The source archive, from the cache or its URL, with the right hash."""
+    """The source archive, with the right hash.
+
+    It is the owner's file, or comes from the download cache or its URL.
+    """
+    if one.private:
+        return _private_source(one)
     cached = one.archive
     cached.parent.mkdir(parents=True, exist_ok=True)
     part = cached.with_name(f".{one.sha256}.{os.getpid()}.part")
@@ -261,10 +283,7 @@ def _fetch(one: recipes.Recipe) -> Path:
         found = _hash(part if part.exists() else cached)
         if found != one.sha256:
             cached.unlink(missing_ok=True)  # so that a retry downloads again
-            raise BuildError(
-                f"wrong sha256 for {one.source}\n"
-                f"expected {one.sha256}\nfound    {found}"
-            )
+            raise _wrong_hash(one.source, one.sha256, found)
         if part.exists():
             os.replace(part, cached)
     finally:

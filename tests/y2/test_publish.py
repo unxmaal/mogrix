@@ -606,3 +606,18 @@ def test_a_manifest_with_sound_false_is_refused(tmp_path, keys):
     resigned(made, keys, False)
     output = failed(tmp_path, keys)
     assert "tiny.run" in output and "sound" in output
+
+
+@pytest.mark.parametrize("which", ["game", "libs"], ids=["the-app", "a-need"])
+def test_publish_refuses_a_private_source(tmp_path, keys, which):
+    make_recipes()
+    make_bundle(tmp_path, keys)
+    path = recipe.TARGETS / which / "recipe.yaml"
+    data = yaml.safe_load(path.read_text())
+    data["source"] = f"private:{which}-1.0.tar.gz"
+    path.write_text(yaml.safe_dump(data))
+    kept = recipe.WORK / "private-src" / f"{which}-1.0.tar.gz"
+    kept.parent.mkdir(parents=True)
+    shutil.copyfile(recipe.WORK / "dl" / data["sha256"], kept)
+    output = failed(tmp_path, keys)
+    assert f"{which} is private: its source has to be public first" in output

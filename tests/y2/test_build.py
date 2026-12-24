@@ -555,3 +555,63 @@ def test_two_builds_in_one_prefix_take_turns(tmp_path):
     order = lines(log)
     assert [line.split("-")[0] for line in order] == ["start", "end"] * 2
     assert any("waiting" in line for line in said)
+
+
+@pytest.fixture
+def no_network(monkeypatch):
+    """The addresses asked for. None can be reached."""
+    asked = []
+
+    def refuse(url, *args, **kwargs):
+        asked.append(url)
+        raise OSError("no network in this test")
+
+    monkeypatch.setattr(build.urllib.request, "urlopen", refuse)
+    return asked
+
+
+def make_private(tmp_path, **changes):
+    """A recipe with a private source. Return where the owner keeps the file."""
+    make(tmp_path, source="private:demo.tar.gz", **changes)
+    kept = recipe.WORK / "private-src" / "demo.tar.gz"
+    kept.parent.mkdir(parents=True)
+    kept.write_bytes((tmp_path / "demo source.tar.gz").read_bytes())
+    return kept
+
+
+def test_a_private_source_is_built(tmp_path, prefix, no_network):
+    kept = make_private(tmp_path)
+    before = kept.read_bytes()
+    ok()
+    assert installed(prefix) == ["bin/demo.txt", "share/licenses/demo/COPYING"]
+    assert kept.read_bytes() == before
+    assert not list((recipe.WORK / "dl").glob("*"))
+    assert no_network == []
+
+
+def test_a_private_source_with_the_wrong_hash_is_refused(
+    tmp_path, prefix, no_network
+):
+    kept = make_private(tmp_path, sha256="0" * 64)
+    before = kept.read_bytes()
+    output = failed()
+    assert "wrong sha256" in output and str(kept) in output
+    assert "0" * 64 in output and hashlib.sha256(before).hexdigest() in output
+    assert kept.read_bytes() == before  # the owner's file is never removed
+    assert not (prefix / "src" / "demo").exists()
+    assert installed(prefix) == []
+    assert no_network == []
+
+
+def test_a_missing_private_source_says_where_it_belongs(tmp_path, no_network):
+    kept = make_private(tmp_path)
+    data = kept.read_bytes()
+    kept.unlink()
+    missing = f"demo.tar.gz is not in {recipe.WORK / 'private-src'}"
+    assert missing in failed()
+    # A download cache that happens to hold the same bytes is not used.
+    cached = recipe.WORK / "dl" / hashlib.sha256(data).hexdigest()
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    cached.write_bytes(data)
+    assert missing in failed()
+    assert no_network == []

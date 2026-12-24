@@ -17,6 +17,10 @@ TARGETS = Path(__file__).resolve().parents[2] / "targets" / "y2"
 _REQUIRED = ("name", "version", "source", "sha256", "steps", "licenses")
 _FIELDS = (*_REQUIRED, "needs", "app")
 _APP_FIELDS = ("id", "name", "exec")
+# A source that starts so is the owner's own file, never downloaded.
+_PRIVATE = "private:"
+# The names that tar archives have.
+TAR_NAME = r"[\w.+-]+\.(tar(\.\w+)?|tgz|tbz2|txz)"
 
 
 class RecipeError(Exception):
@@ -35,7 +39,7 @@ class App:
 class Recipe:
     name: str
     version: str
-    source: str  # URL of a tar archive with one top folder
+    source: str  # URL of a tar archive with one top folder, or private:NAME
     sha256: str
     steps: tuple[str, ...]
     needs: tuple[str, ...]
@@ -44,8 +48,15 @@ class Recipe:
     folder: Path
 
     @property
+    def private(self) -> bool:
+        """Whether the source is the owner's own file, not to be given out."""
+        return self.source.startswith(_PRIVATE)
+
+    @property
     def archive(self) -> Path:
-        """Where the downloaded source is kept once a build has fetched it."""
+        """Where the source is: the download cache, or the owner's folder."""
+        if self.private:
+            return WORK / "private-src" / self.source.removeprefix(_PRIVATE)
         return WORK / "dl" / self.sha256
 
 
@@ -163,10 +174,22 @@ def load(name: str) -> Recipe:
         if not _is_relative(app.exec, ("", ".", "..")):
             fail(f"'app.exec' must be a plain relative path, not {app.exec!r}")
 
+    where = text(data["source"], "source")
+    if where.startswith(_PRIVATE):
+        file = where.removeprefix(_PRIVATE)
+        if (
+            not re.fullmatch(TAR_NAME, file)
+            or file.startswith(".") or ".." in file
+        ):
+            fail(
+                f"'source' must be {_PRIVATE} and one plain tar file name (no '/', "
+                f"no '..', no leading dot), not {where!r}"
+            )
+
     return Recipe(
         name=name,
         version=text(data["version"], "version"),
-        source=text(data["source"], "source"),
+        source=where,
         sha256=sha256,
         steps=steps,
         needs=needs,

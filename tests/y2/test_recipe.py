@@ -228,3 +228,16 @@ def test_y2_is_a_mogrix_command():
         raise result.exception
     assert result.exit_code == 0
     assert "build" in result.output
+
+
+def test_a_private_source_name_is_plain():
+    for name in ("demo.tar.gz", "demo-1.0.tar.xz", "demo.tgz", "demo.tar"):
+        write("demo", good(source=f"private:{name}"))
+        assert recipe.load("demo").archive == recipe.WORK / "private-src" / name
+    for name in (
+        "", "demo", "demo.zip", "a/demo.tar.gz", "/demo.tar.gz",
+        "../demo.tar.gz", "a..b.tar.gz", ".demo.tar.gz", ".tar.gz",
+        "a\nb.tar.gz", "a\0b.tar.gz",
+    ):
+        write("demo", good(source=f"private:{name}"))
+        refused("demo", "'source'", "private:")
