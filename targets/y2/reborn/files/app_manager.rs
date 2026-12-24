@@ -6,7 +6,7 @@
 use crate::app_input::{AppInput, Routed};
 use crate::app_installer::{self, Failure, Installer, LastJob, News, Places};
 use crate::app_sound::{AppPlayer, AppSound, Device, Outlet, Output};
-use crate::Runtime;
+use crate::{sleep_timer, Runtime};
 use mogrix_apphost::catalog::{self, Installed};
 use mogrix_apphost::fsys;
 use mogrix_apphost::inbox::{Trust, Waiting, STORAGE};
@@ -47,6 +47,8 @@ const CLOSING_POLL: Duration = Duration::from_millis(5);
 /// How often the main loop looks at an output that is opening, as it does while
 /// music starts.
 const STARTING_POLL: Duration = Duration::from_millis(50);
+/// How long an app with sound may go without a button, as its session has it.
+const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// How the refusal of music begins, which is said as it is.
 pub(crate) const MUSIC_OFF: &str = "Music stays paused";
 /// The size of an app's picture.
@@ -92,6 +94,10 @@ struct Running {
     broken: bool,
     /// The keys that the app has been told are down, and not yet that they are up.
     held: Vec<Key>,
+    /// When the app last had a button, or could still be heard.
+    used: Instant,
+    /// Its sound has been stopped, until the next key.
+    quieted: bool,
     /// The app has been asked to exit: it gets no more keys.
     closing: bool,
 }
@@ -124,7 +130,9 @@ impl Running {
             }
             // Before the app has the key, or the start of its answer could be lost.
             sound.key();
+            self.quieted = false;
         }
+        self.used = now;
         self.session.send_key(key, down, now);
         if early {
             self.session.send_key(key, false, now);
@@ -149,7 +157,15 @@ impl Running {
         if let Some(sound) = self.sound.as_mut() {
             sound.quiet(now);
         }
+        self.quieted = true;
         self.session.quiet();
+    }
+
+    /// Whether the app can be heard. One that is closing does not count: it is
+    /// not to hold off what the owner does next.
+    fn sounding(&self, now: Instant) -> bool {
+        let sound = self.sound.as_ref();
+        !self.closing && !self.quieted && sound.is_some_and(|sound| sound.sounding(now))
     }
 
     /// Asks the app to save and exit, with no button down.
@@ -281,6 +297,8 @@ impl AppManager {
                     unpainted: false,
                     broken: false,
                     held: Vec::new(),
+                    used: now,
+                    quieted: false,
                     closing: false,
                 });
                 Change::Started(name)
@@ -458,7 +476,10 @@ impl AppManager {
             match (routed, self.running.as_mut()) {
                 (Routed::Music(effect), _) => actions.extend(music(&effect)),
                 (Routed::Key(key, down), Some(app)) => app.send_key(key, down, now),
-                (Routed::Wheel(clicks), Some(app)) => app.session.send_wheel(clicks, now),
+                (Routed::Wheel(clicks), Some(app)) => {
+                    app.used = now;
+                    app.session.send_wheel(clicks, now);
+                }
                 (Routed::CloseApp, _) => self.close(now),
                 _ => {}
             }
@@ -469,9 +490,17 @@ impl AppManager {
     /// `show`, then what the app has to say.
     pub(crate) fn tick(&mut self, screen: Screen, hidden: bool, now: Instant) -> Vec<Change> {
         self.show(screen, hidden, now);
+        let sounding = self.sounding_at(now);
         let Some(running) = self.running.as_mut() else {
             return Vec::new();
         };
+        if sounding {
+            running.used = now;
+            running.session.keep_alive(now);
+        } else if now.saturating_duration_since(running.used) >= IDLE_LIMIT {
+            // The session closes it now, and nobody may be listening.
+            self.interrupted = None;
+        }
         let mut changes = Vec::new();
         for event in running.session.poll(now) {
             match event {
@@ -681,9 +710,14 @@ impl AppManager {
     }
 
     /// Whether an app can be heard, which keeps the player awake as music does.
-    #[allow(dead_code)] // Nothing asks yet.
     pub(crate) fn sounding(&self) -> bool {
-        false
+        self.sounding_at(Instant::now())
+    }
+
+    fn sounding_at(&self, now: Instant) -> bool {
+        #[cfg(test)]
+        let now = now + self.later;
+        self.running.as_ref().is_some_and(|app| app.sounding(now))
     }
 
     /// Why no music can start now: `Runtime::load` asks, which every way to
@@ -706,8 +740,10 @@ impl AppManager {
     }
 
     /// Before sleep: the app is to be quiet, and the device is free when this
-    /// returns. After the next key the app can be heard again.
+    /// returns. After the next key the app can be heard again. The music that
+    /// made way does not go on: nobody may be listening.
     pub(crate) fn release_sound(&mut self, now: Instant) -> Result<(), String> {
+        self.interrupted = None;
         let Some(running) = self.running.as_mut() else {
             return Ok(());
         };
@@ -715,6 +751,7 @@ impl AppManager {
             return Ok(());
         };
         let released = sound.release(now);
+        running.quieted = true;
         running.session.quiet();
         released
     }
@@ -1043,9 +1080,25 @@ impl Runtime {
         }
     }
 
-    /// `sink_volume` for an app.
+    /// `sink_volume` for an app, which the sleep timer fades out as music.
     fn app_volume(&self) -> u8 {
-        self.sink_volume()
+        let until = self.model.sleep_timer.and_then(|timer| timer.until);
+        let left = until.map_or(Duration::MAX, |until| {
+            until.saturating_duration_since(Instant::now())
+        });
+        sleep_timer::faded(self.sink_volume(), left)
+    }
+
+    /// The minutes of the sleep timer are over, for an app as for music.
+    pub(crate) fn sleep_timer_quiets_app(&mut self) {
+        if self.apps.sounding() {
+            self.ui.flash("Sleep timer paused playback");
+        }
+        self.apps.interrupted = None;
+        // Also one that is silent just now.
+        if let Some(app) = self.apps.running.as_mut() {
+            app.quiet(Instant::now());
+        }
     }
 
     fn app_sound_pcm(&self) -> Result<Option<BluetoothPcm>, String> {
