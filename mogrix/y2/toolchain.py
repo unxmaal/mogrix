@@ -114,9 +114,10 @@ def install(say=print) -> Path:
         if _stamp(root) == config["sha256"]:
             say(f"the ARM toolchain is already installed in {root}")
             return root
-        # _fetch wants a recipe: its archive, url and sha256 are all it reads.
+        # _fetch wants a recipe: these are all it reads of one.
         source = types.SimpleNamespace(
             archive=recipe.WORK / "dl" / config["sha256"],
+            private=False,
             source=config["url"],
             sha256=config["sha256"],
         )
