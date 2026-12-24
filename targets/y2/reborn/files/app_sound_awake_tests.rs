@@ -94,6 +94,8 @@ fn silence_allows_both() {
         reborn.rt.apps.later = later;
         let now = Instant::now();
         tick_at(&mut reborn, now + 20 * SECOND);
+        // Bluetooth headphones would hold it off, as in a pause of music.
+        reborn.rt.model.output = AudioOutput::Wired;
         in_the_dark(&mut reborn, Runtime::automatic_sleep_tick);
         assert!(asked_for_sleep(&mut reborn), "it keeps the player awake");
         assert_eq!(reborn.speaker.open(), None);
@@ -274,6 +276,8 @@ fn the_sleep_timer_sends_quiet() {
     assert_eq!(reborn.rt.model.playback, PlaybackState::Stopped);
     assert!(reborn.rt.apps.app_open());
     // The player may sleep at once, until a key brings the sound back.
+    // Bluetooth headphones would hold it off, as in a pause of music.
+    reborn.rt.model.output = AudioOutput::Wired;
     in_the_dark(&mut reborn, Runtime::automatic_sleep_tick);
     assert!(asked_for_sleep(&mut reborn), "it keeps the player awake");
     reborn.rt.effect(Effect::ScreenWake).unwrap();
