@@ -1194,7 +1194,7 @@ Reborn's FM radio is the pattern: a pipe from `arecord` into `Decoder::open_stre
 
 ### N13 A short delay
 - Kind: code
-- Who: opus
+- Who: sonnet
 - Needs: N5
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_sound.rs`, `targets/y2/reborn/files/app_sound_tests.rs`
 - Red: `at_most_350_ms_wait_before_the_sink`, `a_short_sound_is_heard_at_once`, `the_sound_does_not_stutter`, `radio_and_music_buffer_as_before`
@@ -1205,7 +1205,7 @@ Reborn's FM radio is the pattern: a pipe from `arecord` into `Decoder::open_stre
 ### N6 Start and end
 - Kind: code
 - Who: sonnet
-- Needs: N5
+- Needs: N13
 - Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_sound_life_tests.rs`
 - Red: `music_pauses_and_lets_go_before_the_start`, `it_says_that_music_is_paused`, `music_stays_paused_after_an_app_that_sounded`, `a_failed_start_resumes_music`, `a_silent_crash_resumes_music`, `a_crash_leaves_the_output_free`, `music_cannot_start_meanwhile`, `apps_without_the_key_leave_music_alone`
 - Fails with: music still plays
