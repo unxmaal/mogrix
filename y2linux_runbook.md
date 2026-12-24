@@ -907,10 +907,20 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Green: A game that turns out not to work well with the wheel is left out and named in the report, not forced. In `test_puzzles.py` change only the list of games.
 - Test: `uv run mogrix y2 build puzzles --target host && uv run pytest -q tests/y2/test_puzzles.py tests/y2/test_puzzles_look.py tests/y2/test_puzzles_more.py`
 
+### A10 Slant shows its clues under the cursor
+- Kind: code
+- Who: sonnet
+- Needs: A6
+- Files: `targets/y2/puzzles/files/sdlfe.c`, `targets/y2/puzzles/transform.yaml`, `tests/y2/test_puzzles_look.py`
+- Red: `test_slant_clues_stay_visible_under_the_cursor` (all four corners, at the edge and in the middle), `test_the_cursor_never_covers_a_clue` for the other games whose clues lie on lines or corners
+- Fails with: the clue's pixels are gone
+- Green: The cursor in Slant is drawn inside its square, or the clues again on top of it, and is still easy to see. Other games keep theirs unless the second test finds one covered.
+- Test: `uv run mogrix y2 build puzzles --target host && uv run pytest -q tests/y2/test_puzzles_look.py`
+
 ### A7 Puzzles: ARM bundle
 - Kind: check
 - Who: sonnet
-- Needs: A6, L9
+- Needs: A6, A10, L9
 - Do: As L9, for `puzzles`. Start every game once under qemu, and look at the pictures. Time the slowest new puzzle of each game at each size offered: CLOSE must be answered within 2 seconds even then. Take out sizes that cannot. Record sizes, hashes and times in `docs/y2/evidence/A7.md`.
 - Test: `MOGRIX_Y2_KEY=/mnt/build/y2/test-key.pem uv run mogrix y2 bundle puzzles --target arm`
 
@@ -1075,7 +1085,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 ### R15 Image D: apps on the sleep image
 - Kind: check
 - Who: sonnet
-- Needs: R12, D3, D6, N6, A6, L10
+- Needs: R12, D3, D6, N6, A6, A10, L10
 - Do: The owner agreed on 2026-12-24 to a fourth image for Friday the 25th: image C (Y2Linux e4408f24, Reborn 493822ce) with our Reborn. Change the `ALLOWED` rule as F5 says if that commit needs it, in this build's copy of the rules only: `pin.yaml` moves after the power comparison. Build in `$W/image` in place of the R12 build, which is ours; never write in `power-images` or `friday-kit`, whose files are shared. Repeat the R11 and R12 checks. The image holds the public half of the app key that signs the bundles. Bundle LBreakoutHD and Puzzles for ARM, and the Rockbox games if A9 is closed; no app with sound. Its preserve-data scatter must write only BOOTIMG and ANDROID. Put the image, the bundles and short steps for the owner, among them how to go back to C, in the new folder `$W/friday-apps`. Before that, prove the way back: the session schema (3) and the library schema (1) must be those of C, our files stay in `/data/apps` and `/data/mogrix*`, and C's Reborn, run headless on a copy of a data folder that D's Reborn has used, still shows its library, settings and queue. The owner flashes it, after L8 and after A, B and C are measured. No battery figure of D is compared with theirs. Record everything in `docs/y2/evidence/R15.md`.
 - Test: `test -s docs/y2/evidence/R15.md && cd /mnt/build/y2/friday-apps && sha256sum --quiet -c SHA256SUMS`
 
