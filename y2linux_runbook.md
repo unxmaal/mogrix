@@ -1283,7 +1283,7 @@ Reborn's FM radio is the pattern: a pipe from `arecord` into `Decoder::open_stre
 - Kind: code
 - Who: sonnet
 - Needs: N8
-- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_sound_output_tests.rs`
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_sound.rs`, `targets/y2/reborn/files/app_sound_awake_tests.rs`, `targets/y2/reborn/files/app_sound_output_tests.rs`
 - Red: `unplugging_sends_quiet_and_says_so`, `a_lost_bluetooth_peer_sends_quiet`, `new_headphones_take_over`, `another_volume_level_opens_again`, `a_media_key_brings_wifi_back`, `an_app_paused_on_headphones_stays_awake_as_music_does`
 - Fails with: sound goes on in the old output
 - Green: Compare the wanted and the open output on every pass; hooks in `jack_changed`, `bluetooth_peer_lost` and `load`. Sound must never move by itself from headphones to the speaker. After N8, Wi-Fi goes off in the dark while a streaming app is paused: a media key for an app with sound brings it back as lighting the screen does, with the screen staying dark. An app with sound that falls silent on connected Bluetooth headphones gets the hold that paused music gets (`headset_paused` in `automatic_sleep_tick`), counted from its last sound, or the headphones' own Play button is dead after about 90 seconds.
