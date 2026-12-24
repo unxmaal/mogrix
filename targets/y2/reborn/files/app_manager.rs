@@ -1,7 +1,8 @@
 //! The running app: starting it, watching it and saying how it ended (mogrix).
 //!
 //! The manager never touches playback. It returns `Change`s, which `apply` puts
-//! on the screen.
+//! on the screen. Reborn's music makes way for an app that has sound in the
+//! hooks at the end.
 use crate::app_input::{AppInput, Routed};
 use crate::app_installer::{self, Failure, Installer, LastJob, News, Places};
 use crate::app_sound::{AppPlayer, AppSound, Device, Outlet, Output};
@@ -12,7 +13,8 @@ use mogrix_apphost::inbox::{Trust, Waiting, STORAGE};
 use mogrix_apphost::session::{Event, Key, Reason, Session};
 use mogrix_apphost::spawn::{SpawnSpec, User};
 use reborn_core::{
-    Action, AppModel, AppsRequest, AudioOutput, BluetoothPcm, Effect, NormalizedInput, Screen,
+    Action, AppModel, AppsRequest, AudioOutput, BluetoothPcm, Effect, NormalizedInput,
+    PlaybackState, Screen,
 };
 use reborn_observability::{Level, Observer};
 use reborn_ui::{AppRow, Ui, WaitingRow};
@@ -44,6 +46,8 @@ const CLOSING_POLL: Duration = Duration::from_millis(5);
 /// How often the main loop looks at an output that is opening, as it does while
 /// music starts.
 const STARTING_POLL: Duration = Duration::from_millis(50);
+/// How the refusal of music begins, which is said as it is.
+pub(crate) const MUSIC_OFF: &str = "Music stays paused";
 /// The size of an app's picture.
 const PICTURE: (u32, u32) = (480, 360);
 
@@ -129,6 +133,15 @@ impl Running {
     }
 }
 
+/// Music that was paused for an app.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Interrupted {
+    /// When, as `Runtime::paused_at` has it.
+    at: Option<Instant>,
+    /// It played on the speaker.
+    speaker: bool,
+}
+
 /// At most one app at a time.
 pub(crate) struct AppManager {
     root: PathBuf,
@@ -142,6 +155,8 @@ pub(crate) struct AppManager {
     refresh: bool,
     /// Why the last app did not start or did not end well, for the log.
     why: Option<String>,
+    /// What goes on after the app, unless that makes a sound.
+    interrupted: Option<Interrupted>,
     /// Where apps' sound comes out in a test.
     #[cfg(test)]
     outlet: Option<std::rc::Rc<dyn Outlet>>,
@@ -175,6 +190,7 @@ impl AppManager {
             input: AppInput::default(),
             refresh: true,
             why: None,
+            interrupted: None,
             #[cfg(test)]
             outlet: None,
         }
@@ -182,9 +198,19 @@ impl AppManager {
 
     /// Starts an installed app. As the app is killed when the calling thread
     /// ends, call this from the main loop's.
+    #[cfg(test)]
     pub(crate) fn launch(&mut self, id: &str, now: Instant) -> Change {
+        match self.find(id) {
+            Ok(app) => self.run(app, now),
+            Err(refused) => refused,
+        }
+    }
+
+    /// The app of this id, if it can be started now. It is the installer's no
+    /// more: `run` or `give_back` is to follow.
+    fn find(&mut self, id: &str) -> Result<Installed, Change> {
         if self.running.is_some() {
-            return Change::Refused("Another app is still closing".into());
+            return Err(Change::Refused("Another app is still closing".into()));
         }
         // Asked first, or the installer could take the app after it was found.
         let free = self.installer.app_starts(id);
@@ -193,14 +219,24 @@ impl AppManager {
             if free {
                 self.installer.app_ended();
             }
-            return Change::Refused("That app is not installed".into());
+            return Err(Change::Refused("That app is not installed".into()));
         };
-        let name = app.manifest.name.clone();
         if !free {
+            let name = app.manifest.name;
             let removing = self.installer.removing().is_some_and(|gone| gone == id);
             let what = if removing { "removed" } else { "updated" };
-            return Change::Refused(format!("{name} is being {what}"));
+            return Err(Change::Refused(format!("{name} is being {what}")));
         }
+        Ok(app)
+    }
+
+    /// The app that `find` gave is not started after all.
+    fn give_back(&mut self) {
+        self.installer.app_ended();
+    }
+
+    fn run(&mut self, app: Installed, now: Instant) -> Change {
+        let name = app.manifest.name.clone();
         match self.start(app, now) {
             Ok((session, sound)) => {
                 self.running = Some(Running {
@@ -215,7 +251,7 @@ impl AppManager {
                 Change::Started(name)
             }
             Err(error) => {
-                self.installer.app_ended();
+                self.give_back();
                 self.why = Some(error.to_string());
                 Change::Refused(did_not_start(&name))
             }
@@ -388,6 +424,10 @@ impl AppManager {
             }
         }
         if matches!(changes.last(), Some(Change::Ended(_))) {
+            if running.sound.as_ref().is_some_and(AppPlayer::ever_sounded) {
+                self.interrupted = None;
+            }
+            // This frees the device.
             self.running = None;
             self.installer.app_ended();
             // The next app must not get the rest of a press.
@@ -417,19 +457,11 @@ impl AppManager {
         match request {
             AppsRequest::Refresh => self.refresh = true,
             AppsRequest::Launch(id) => {
-                let change = self.launch(&id, now);
-                apply(ui, m, &change);
-                if let Change::Refused(message) = change {
-                    let fields = json!({"app": id, "why": self.why.take()});
-                    log.emit(
-                        Level::Warn,
-                        "core",
-                        "app_not_started",
-                        &message,
-                        None,
-                        fields,
-                    );
-                }
+                let change = match self.find(&id) {
+                    Ok(app) => self.run(app, now),
+                    Err(refused) => refused,
+                };
+                self.launched(ui, m, &id, &change, log);
             }
             AppsRequest::Close => self.close(now),
             AppsRequest::Install(file) => {
@@ -442,6 +474,29 @@ impl AppManager {
                     not_removed(ui, &id, &why, log);
                 }
             }
+        }
+    }
+
+    /// Puts on the screen what came of a launch.
+    fn launched(
+        &mut self,
+        ui: &mut Ui,
+        m: &mut AppModel,
+        id: &str,
+        change: &Change,
+        log: &Observer,
+    ) {
+        apply(ui, m, change);
+        if let Change::Refused(message) = change {
+            let fields = json!({"app": id, "why": self.why.take()});
+            log.emit(
+                Level::Warn,
+                "core",
+                "app_not_started",
+                message,
+                None,
+                fields,
+            );
         }
     }
 
@@ -557,8 +612,40 @@ impl AppManager {
     }
 
     /// Whether an app is open that may play sound.
-    fn has_sound(&self) -> bool {
+    pub(crate) fn has_sound(&self) -> bool {
         self.running.as_ref().is_some_and(|app| app.sound.is_some())
+    }
+
+    /// Why no music can start now: `Runtime::load` asks, which every way to
+    /// music goes through.
+    pub(crate) fn music_refused(&self) -> Option<String> {
+        let app = self.running.as_ref().filter(|_| self.has_sound())?;
+        Some(format!("{MUSIC_OFF} while {} is open", app.name))
+    }
+
+    /// Whether this is of a media button, wherever that is, and does nothing
+    /// now. Without this some would still move the paused music.
+    pub(crate) fn drops(&self, effect: &Effect) -> bool {
+        use Effect::{NextTrack, PreviousTrack, Seek, SeekTo, TogglePlayback};
+        let media = matches!(
+            effect,
+            TogglePlayback | NextTrack | PreviousTrack | Seek(_) | SeekTo(_)
+        );
+        media && self.has_sound()
+    }
+
+    /// Before sleep: the app is to be quiet, and the device is free when this
+    /// returns. After the next key the app can be heard again.
+    pub(crate) fn release_sound(&mut self, now: Instant) -> Result<(), String> {
+        let Some(running) = self.running.as_mut() else {
+            return Ok(());
+        };
+        let Some(sound) = running.sound.as_mut() else {
+            return Ok(());
+        };
+        let released = sound.release(now);
+        running.session.quiet();
+        released
     }
 
     /// Whether `play` has a stream to start, for which it needs `Output::start`.
@@ -731,8 +818,83 @@ fn close_until(mut running: Running, until: Instant) -> Option<Reason> {
 /// The hooks in Reborn's own files.
 impl Runtime {
     pub(crate) fn apps_request(&mut self, request: AppsRequest) {
+        if let AppsRequest::Launch(id) = request {
+            return self.launch_app(&id);
+        }
         let (ui, m) = (&mut self.ui, &mut self.model);
         self.apps.request(ui, m, request, Instant::now(), &self.log);
+    }
+
+    /// For an app that has sound the music pauses first. A refusal that is
+    /// known before that leaves it alone.
+    fn launch_app(&mut self, id: &str) {
+        let mut paused = None;
+        let change = match self.apps.find(id) {
+            Err(refused) => refused,
+            Ok(app) if !app.manifest.sound => self.apps.run(app, Instant::now()),
+            Ok(app) => match self.music_makes_way() {
+                Ok(interrupted) => {
+                    self.apps.interrupted = interrupted;
+                    paused = interrupted.map(|_| app.manifest.name.clone());
+                    self.apps.run(app, Instant::now())
+                }
+                Err(why) => {
+                    self.apps.give_back();
+                    self.apps.why = Some(why);
+                    let name = did_not_start(&app.manifest.name);
+                    Change::Refused(format!("{name}. The sound output is still in use."))
+                }
+            },
+        };
+        let (ui, m) = (&mut self.ui, &mut self.model);
+        self.apps.launched(ui, m, id, &change, &self.log);
+        if let (Change::Started(_), Some(name)) = (&change, paused) {
+            self.ui.flash(format!("Music paused for {name}"));
+        }
+    }
+
+    /// Pauses the music and frees the device, also from a pause or a click that
+    /// still has it. Returns what was playing. It waits as long as a change of
+    /// track may.
+    fn music_makes_way(&mut self) -> Result<Option<Interrupted>, String> {
+        let playing = matches!(
+            self.model.playback,
+            PlaybackState::Playing | PlaybackState::Buffering
+        );
+        let speaker = self.speaker_route();
+        if playing {
+            // As its button does, which keeps a song that is still starting.
+            self.effect(Effect::TogglePlayback)?;
+        }
+        // The headphones it waits for, if any, will be the app's.
+        if let Some(lost) = self.lost_peer.as_mut() {
+            lost.play = None;
+        }
+        // Not `release_hold_with(true)`, which would be a second wait.
+        self.release_hold();
+        self.playback.stop_and_wait(self.model.generation)?;
+        let at = self.paused_at;
+        Ok(playing.then_some(Interrupted { at, speaker }))
+    }
+
+    /// Once no app is open, also after one that did not start: the music that
+    /// was paused for it goes on, unless the app made a sound, someone has
+    /// paused it since, or it would now play out loud.
+    fn music_goes_on(&mut self) {
+        if self.apps.app_open() || self.sleep_prepared {
+            return;
+        }
+        let Some(interrupted) = self.apps.interrupted.take() else {
+            return;
+        };
+        let paused = self.model.playback == PlaybackState::Paused;
+        let out_loud = self.speaker_route() && !interrupted.speaker;
+        if !paused || self.paused_at != interrupted.at || out_loud {
+            return;
+        }
+        if let Err(error) = self.effect(Effect::TogglePlayback) {
+            self.fail("playback", error);
+        }
     }
 
     /// Reborn's actions for a button that went down in an app. `None`: this
@@ -763,6 +925,7 @@ impl Runtime {
         if self.apps.has_sound() {
             self.app_sound_pass(now);
         }
+        self.music_goes_on();
     }
 
     /// Hands the app's sound what `load` would play music with.

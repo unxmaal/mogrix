@@ -476,9 +476,15 @@ impl AppPlayer {
     }
 
     /// Whether a sample other than zero was ever handed on.
-    #[allow(dead_code)]
     pub(crate) fn ever_sounded(&self) -> bool {
-        false
+        self.sound.shared.core().heard.is_some()
+    }
+
+    /// `quiet`, and the device is free when this returns, for which it waits as
+    /// long as a change of track may.
+    pub(crate) fn release(&mut self, now: Instant) -> Result<(), String> {
+        self.quiet(now);
+        self.close()
     }
 
     /// Stops at once: all that waits anywhere is dropped, and so is what the app
@@ -511,7 +517,7 @@ impl AppPlayer {
             .ended
             .is_some_and(|at| now.saturating_duration_since(at) >= KEPT);
         if self.stream.is_none() && over && !self.fading {
-            self.close();
+            let _ = self.close();
         }
         Ok(())
     }
@@ -640,18 +646,19 @@ impl AppPlayer {
     }
 
     /// Ends the threads and frees the device.
-    fn close(&mut self) {
-        if let Some(mut playback) = self.playback.take() {
-            // Its threads must not be waiting for room for their news.
-            while playback.events.try_recv().is_ok() {}
-            let _ = playback.shutdown(self.generation + 1);
-        }
+    fn close(&mut self) -> Result<(), String> {
+        let Some(mut playback) = self.playback.take() else {
+            return Ok(());
+        };
+        // Its threads must not be waiting for room for their news.
+        while playback.events.try_recv().is_ok() {}
+        playback.shutdown(self.generation + 1)
     }
 }
 
 impl Drop for AppPlayer {
     fn drop(&mut self) {
-        self.close();
+        let _ = self.close();
     }
 }
 

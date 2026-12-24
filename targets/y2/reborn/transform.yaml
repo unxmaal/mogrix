@@ -970,3 +970,61 @@ text_replacements:
         if (total == 0)
           return 0;
     expected_count: 1
+
+  # Music and an app that has sound (task N6). Whatever starts music comes through `load`, which
+  # refuses; an attempt, so that the model goes back to what it was, as after a failed start.
+  - file: app/reborn/src/runtime/transport.rs
+    match: |2
+          pub(crate) fn load(&mut self) -> Result<(), String> {
+    replace: |2
+          pub(crate) fn load(&mut self) -> Result<(), String> {
+              if let Some(why) = self.apps.music_refused() {
+                  self.reconfiguration_attempted = true;
+                  return Err(why);
+              }
+    expected_count: 1
+  - file: app/reborn/src/main.rs
+    match: |2
+          if lower.contains("connect bluetooth") || lower.contains("pause music") {
+    replace: |2
+          if error.starts_with(app_manager::MUSIC_OFF)
+              || lower.contains("connect bluetooth")
+              || lower.contains("pause music")
+          {
+    expected_count: 1
+  # What does not come through `load`: the media buttons, also Bluetooth's, and the wheel's click.
+  - file: app/reborn/src/runtime/effects.rs
+    match: |2
+          fn run_effect(&mut self, e: Effect) -> Result<(), String> {
+    replace: |2
+          fn run_effect(&mut self, e: Effect) -> Result<(), String> {
+              if self.apps.drops(&e) {
+                  return Ok(());
+              }
+    expected_count: 1
+  - file: app/reborn/src/runtime/transport.rs
+    match: |2
+          pub(crate) fn wheel_click(&mut self) {
+    replace: |2
+          pub(crate) fn wheel_click(&mut self) {
+              if self.apps.has_sound() {
+                  return;
+              }
+    expected_count: 1
+  # Sleep frees the device from the app too: when it is asked for, as the platform refuses it
+  # while the device is open, and again when it comes.
+  - file: app/reborn/src/runtime/effects/platform.rs
+    match: |2
+                  // So does a sink kept after a song or for wheel clicks (#77).
+    replace: |2
+                  // So does an app's sound (mogrix). If it is late, `prepare_sleep` says so.
+                  let _ = self.apps.release_sound(Instant::now());
+                  // So does a sink kept after a song or for wheel clicks (#77).
+    expected_count: 1
+  - file: app/reborn/src/runtime/sleep.rs
+    match: |2
+                  self.playback.stop_and_wait(self.model.generation)?;
+    replace: |2
+                  self.playback.stop_and_wait(self.model.generation)?;
+                  self.apps.release_sound(Instant::now())?;
+    expected_count: 1
