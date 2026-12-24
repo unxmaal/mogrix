@@ -524,6 +524,7 @@ fn runtime(
         loaded_dsp: None,
         seek_until: None,
         seek_run: None,
+        went_on_to: None,
         reconfiguration_attempted: false,
         sink_release_started: false,
         transition_generation: None,
