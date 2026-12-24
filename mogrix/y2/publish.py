@@ -221,6 +221,11 @@ def _app(name: str, data: bytes, key, say) -> _App:
             f"the recipe's is {one.app.sound!r}"
         )
     wanted = recipes.order(one.name)
+    for each in wanted:
+        if each.private:
+            raise PublishError(
+                f"{each.name} is private: its source has to be public first"
+            )
     expected = {f"licenses/{r.name}/{each}" for r in wanted for each in r.licenses}
     if {f for f in files if f.startswith("licenses/")} != expected:
         changed("its licence files are not those of the recipe and what it needs")
@@ -292,7 +297,7 @@ def _original(one: recipes.Recipe) -> bytes:
 
 def _archive_name(one: recipes.Recipe) -> str:
     for part in reversed(one.source.split("/")):
-        if re.fullmatch(r"[\w.+-]+\.(tar(\.\w+)?|tgz|tbz2|txz)", part, re.ASCII):
+        if re.fullmatch(recipes.TAR_NAME, part, re.ASCII):
             return f"archives/{one.name}/{part}"
     return f"archives/{one.name}/{one.name}.tar"  # tar finds the compression
 
