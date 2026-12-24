@@ -17,6 +17,7 @@ use reborn_core::{
     PlaybackState, Screen,
 };
 use reborn_observability::{Level, Observer};
+use reborn_platform::avrcp::RemoteAction;
 use reborn_ui::{AppRow, Ui, WaitingRow};
 use serde_json::json;
 use std::{
@@ -369,7 +370,9 @@ impl AppManager {
         if !has_screen && !self.input.owns(input) {
             return None;
         }
-        let routed = self.input.route(input, dialog_open(ui, m), m.screen_off);
+        let routed = self
+            .input
+            .route(input, self.has_sound(), dialog_open(ui, m), m.screen_off);
         if routed.contains(&Routed::Reborn) {
             return None;
         }
@@ -378,6 +381,18 @@ impl AppManager {
             full_speed();
         }
         Some(self.act(routed, now))
+    }
+
+    /// A button of Bluetooth headphones. Returns whether it was for an app.
+    #[allow(dead_code)] // Not yet hooked in.
+    pub(crate) fn remote(&mut self, _request: RemoteAction, _now: Instant) -> bool {
+        false
+    }
+
+    /// The same for an action that did not come from a button.
+    #[allow(dead_code)] // Not yet hooked in.
+    pub(crate) fn media_action(&mut self, _action: Action, _now: Instant) -> bool {
+        false
     }
 
     /// Reborn's router has forgotten every button, and so do we.

@@ -42,6 +42,7 @@ impl AppInput {
     pub(crate) fn route(
         &mut self,
         input: NormalizedInput,
+        _sound: bool,
         dialog_open: bool,
         screen_off: bool,
     ) -> Vec<Routed> {
