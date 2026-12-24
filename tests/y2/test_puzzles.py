@@ -14,7 +14,6 @@ from mogrix.y2.hostsim import BACK, SELECT
 from tests.y2.puzhelpers import (
     CHOOSE,
     FLOOD,
-    GAMES,
     LIGHTUP,
     MINES,
     NET,
@@ -44,6 +43,8 @@ from tests.y2.puzhelpers import (
     wait_picture,
     wait_until,
 )
+# The list of games, with those added after the first seven.
+from tests.y2.test_puzzles_more import GAMES
 
 # The games whose cursor the wheel walks by rows, and their cells at the size
 # they start with: 5x5, 9x9, 10x10, 12x12, 7x7 and 5x5.
@@ -53,7 +54,7 @@ CELLS = {NET: 25, MINES: 81, PATTERN: 100, FLOOD: 144, LIGHTUP: 49, SAMEGAME: 25
 def test_chooser_lists_the_seven_games(tmp_path):
     with launch(tmp_path / "home") as sim:
         seen = [wait_picture(sim)]
-        for _ in range(12):
+        for _ in range(2 * len(GAMES)):
             frame = turn(sim, 1)
             if same(frame, seen[0]):
                 break
