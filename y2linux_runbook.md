@@ -924,6 +924,16 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Do: As L9, for `puzzles`. Start every game once under qemu, and look at the pictures. Time the slowest new puzzle of each game at each size offered: CLOSE must be answered within 2 seconds even then. Take out sizes that cannot. Record sizes, hashes and times in `docs/y2/evidence/A7.md`.
 - Test: `MOGRIX_Y2_KEY=/mnt/build/y2/test-key.pem uv run mogrix y2 bundle puzzles --target arm`
 
+### A11 Two slips that N10 found
+- Kind: code
+- Who: coordinator
+- Needs: A8, S10
+- Files: `mogrix/y2/toolchain.py`, `tests/y2/test_sdl_keys.py`
+- Red: The 6 tests of `test_toolchain.py` that install a compiler, which A8 broke. In `test_a_wrong_message_is_ignored` the button that means nothing becomes 6, as S10 gave 3 a meaning.
+- Fails with: `has no attribute 'private'`
+- Green: The stand-in for a recipe in `toolchain.py` says that it is not private.
+- Test: `uv run mogrix y2 build sdl2 --target host; uv run pytest -q tests/y2/test_toolchain.py tests/y2/test_sdl_keys.py`
+
 ### A8 Private source archives
 - Kind: code
 - Who: sonnet
