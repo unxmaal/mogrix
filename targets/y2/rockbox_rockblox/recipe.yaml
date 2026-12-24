@@ -1,0 +1,21 @@
+name: rockbox_rockblox
+version: "0.1.0"
+source: private:y2-rockbox-0.1.0-80057973.tar.gz
+sha256: 8079014e9d3f17990525fd69229f6660af153119e35923fe599b2e5bc2180a13
+licenses: [COPYING]
+needs: [sdl2, sdl2_ttf, dejavu_fonts]
+steps:
+  - |
+    # The source's own script makes the program and copies its pictures.
+    # Setting CFLAGS turns off the script's own -O2.
+    export CFLAGS="$CFLAGS -O2"
+    ./build.sh out rockblox
+  - |
+    mkdir -p "$PREFIX/bin" "$PREFIX/share"
+    cp out/rockbox-rockblox "$PREFIX/bin/"
+    cp -R out/share/rockbox-rockblox "$PREFIX/share/"
+    cp "$PREFIX/share/dejavu_fonts/DejaVuSans-Bold.ttf" "$PREFIX/share/rockbox-rockblox/"
+app:
+  id: rockbox-rockblox
+  name: Rockblox
+  exec: bin/rockbox-rockblox
