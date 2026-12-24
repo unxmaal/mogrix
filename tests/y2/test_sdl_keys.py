@@ -240,8 +240,8 @@ def test_order_is_kept_for_what_is_read_while_waiting_for_welcome(play):
 
 @pytest.mark.parametrize(
     "message",
-    [(KEY, 0, 1), (KEY, 3, 1), (KEY, SELECT, 2), (KEY, SELECT, -1), (200, 1, 1)],
-    ids=["key 0", "key 3", "flag 2", "flag -1", "unknown type"],
+    [(KEY, 0, 1), (KEY, 6, 1), (KEY, SELECT, 2), (KEY, SELECT, -1), (200, 1, 1)],
+    ids=["key 0", "key 6", "flag 2", "flag -1", "unknown type"],
 )
 def test_a_wrong_message_is_ignored(play, message):
     # The wheel comes between, or a wrong Back would hide in the right one.
