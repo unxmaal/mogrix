@@ -5,6 +5,7 @@
 //! hooks at the end.
 use crate::app_input::{AppInput, Routed};
 use crate::app_installer::{self, Failure, Installer, LastJob, News, Places};
+use crate::app_party::AppParty;
 use crate::app_sound::{AppPlayer, AppSound, Device, Outlet, Output};
 use crate::outputs::selected_peer_gone;
 use crate::{sleep_timer, Runtime, HEADPHONES_LOST};
@@ -280,6 +281,17 @@ impl AppManager {
             #[cfg(test)]
             later: Duration::ZERO,
         }
+    }
+
+    /// Our part in Reborn's list of parties.
+    pub(crate) fn party(&self) -> AppParty {
+        AppParty
+    }
+
+    /// Makes it this much later for whether an app can be heard.
+    #[cfg(test)]
+    pub(crate) fn set_later(&mut self, later: Duration) {
+        self.later = later;
     }
 
     /// Starts an installed app. As the app is killed when the calling thread
@@ -1429,3 +1441,7 @@ mod app_installer_tests;
 #[cfg(test)]
 #[path = "app_journey_tests.rs"]
 mod app_journey_tests;
+
+#[cfg(test)]
+#[path = "app_party_tests.rs"]
+mod app_party_tests;

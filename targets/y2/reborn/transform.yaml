@@ -48,6 +48,11 @@ add_files:
   # Staying awake for an app that can be heard (task N8).
   - from: files/app_sound_awake_tests.rs
     to: app/reborn/src/app_sound_awake_tests.rs
+  # Our apps as one of Reborn's parties (task R22).
+  - from: files/app_party.rs
+    to: app/reborn/src/app_party.rs
+  - from: files/app_party_tests.rs
+    to: app/reborn/src/app_party_tests.rs
   - from: files/app_sound_output_tests.rs
     to: app/reborn/src/app_sound_output_tests.rs
   # The running app in the main loop (task R10).
@@ -1190,4 +1195,27 @@ text_replacements:
                           until: Some(since + hold),
                           ..Need::open(AwakeReason::HeadsetPause)
                       }),
+    expected_count: 1
+
+  # Our apps as one of the parties (task R22).
+  - file: app/reborn/src/main.rs
+    match: |
+      mod app_manager;
+      mod app_sound;
+    replace: |
+      mod app_manager;
+      mod app_party;
+      mod app_sound;
+    expected_count: 1
+  - file: app/reborn/src/main_loop.rs
+    match: |2
+              parties: Default::default(),
+          };
+          rt.model.library.shelf = books::load_shelf(&root.join("state/books.json"));
+    replace: |2
+              parties: Default::default(),
+          };
+          // Our apps are asked with the other parties (mogrix).
+          rt.parties.add(Box::new(rt.apps.party()));
+          rt.model.library.shelf = books::load_shelf(&root.join("state/books.json"));
     expected_count: 1
