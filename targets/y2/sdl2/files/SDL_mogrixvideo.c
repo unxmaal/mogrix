@@ -67,9 +67,15 @@
 #define MOGRIX_PIXELS_DEFAULT 16
 #define MOGRIX_PIXELS_MOST    480
 
+/* The host asks for the app's sound to stop. */
+#define MOGRIX_QUIET 107
+
 /* The buttons that KEY names. */
-#define MOGRIX_SELECT 1
-#define MOGRIX_BACK   2
+#define MOGRIX_SELECT     1
+#define MOGRIX_BACK       2
+#define MOGRIX_PLAY_PAUSE 3
+#define MOGRIX_NEXT       4
+#define MOGRIX_PREVIOUS   5
 
 /* The connection to the host. The descriptors are inherited and cannot be had
    again, so it outlives SDL_VideoQuit and ends with the process. All of this
@@ -524,17 +530,17 @@ static void MOGRIX_HandleSelect(Sint32 down)
     }
 }
 
-/* Back is Escape, down and up as the button is. */
-static void MOGRIX_HandleBack(Sint32 down)
+/* A button that is one key, down and up as the button is. */
+static void MOGRIX_HandleButton(SDL_Scancode scancode, Sint32 down)
 {
     if (down == 1) {
         /* As for Select. */
-        if (!SDL_GetKeyboardState(NULL)[SDL_SCANCODE_ESCAPE]) {
-            SDL_SendKeyboardKey(SDL_PRESSED, SDL_SCANCODE_ESCAPE);
+        if (!SDL_GetKeyboardState(NULL)[scancode]) {
+            SDL_SendKeyboardKey(SDL_PRESSED, scancode);
         }
     } else if (down == 0) {
         /* SDL drops the up of a key that is not down. */
-        SDL_SendKeyboardKey(SDL_RELEASED, SDL_SCANCODE_ESCAPE);
+        SDL_SendKeyboardKey(SDL_RELEASED, scancode);
     }
 }
 
@@ -543,8 +549,21 @@ static void MOGRIX_HandleKey(Uint16 button, Sint32 down)
     if (button == MOGRIX_SELECT) {
         MOGRIX_HandleSelect(down);
     } else if (button == MOGRIX_BACK) {
-        MOGRIX_HandleBack(down);
+        MOGRIX_HandleButton(SDL_SCANCODE_ESCAPE, down);
+    } else if (button == MOGRIX_PLAY_PAUSE) {
+        MOGRIX_HandleButton(SDL_SCANCODE_AUDIOPLAY, down);
+    } else if (button == MOGRIX_NEXT) {
+        MOGRIX_HandleButton(SDL_SCANCODE_AUDIONEXT, down);
+    } else if (button == MOGRIX_PREVIOUS) {
+        MOGRIX_HandleButton(SDL_SCANCODE_AUDIOPREV, down);
     }
+}
+
+/* QUIET is no button: it is a tap of the key that stops sound. */
+static void MOGRIX_HandleQuiet(void)
+{
+    SDL_SendKeyboardKey(SDL_PRESSED, SDL_SCANCODE_AUDIOSTOP);
+    SDL_SendKeyboardKey(SDL_RELEASED, SDL_SCANCODE_AUDIOSTOP);
 }
 
 /* Tell the program that it cannot be seen, or can again. The window events are
@@ -562,7 +581,10 @@ static void MOGRIX_HandleVisible(_THIS, SDL_bool visible)
     if (hidden) {
         /* The host may give no up for a button that is held now. */
         MOGRIX_HandleSelect(0);
-        MOGRIX_HandleBack(0);
+        MOGRIX_HandleKey(MOGRIX_BACK, 0);
+        MOGRIX_HandleKey(MOGRIX_PLAY_PAUSE, 0);
+        MOGRIX_HandleKey(MOGRIX_NEXT, 0);
+        MOGRIX_HandleKey(MOGRIX_PREVIOUS, 0);
     }
     if (SDL_GetEventState(SDL_WINDOWEVENT) != SDL_ENABLE) {
         return;
@@ -598,6 +620,9 @@ static void MOGRIX_HandleMessage(_THIS, const MOGRIX_Message *message)
         break;
     case MOGRIX_KEY:
         MOGRIX_HandleKey(message->a, message->b);
+        break;
+    case MOGRIX_QUIET:
+        MOGRIX_HandleQuiet();
         break;
     default:
         break;

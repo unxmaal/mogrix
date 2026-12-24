@@ -37,6 +37,9 @@ from pathlib import Path
 
 SELECT = 1
 BACK = 2
+PLAY_PAUSE = 3
+NEXT = 4
+PREVIOUS = 5
 
 _WIDTH, _HEIGHT = 480, 360
 _BUFFER = _WIDTH * _HEIGHT * 4
@@ -53,6 +56,7 @@ _END_LIMIT = 10.0
 # Message types of the host protocol.
 _HELLO, _FRAME = 1, 2
 _WELCOME, _RELEASE, _KEY, _WHEEL, _CLOSE, _VISIBLE = range(101, 107)
+_QUIET = 107
 _MESSAGE = struct.Struct("<HHi")
 
 # Run by `python -I -S -c`. Arguments: the socket, the frame memory, a pipe for
@@ -280,8 +284,9 @@ class HostSim:
         _write_png(Path(path), frame)
 
     def key(self, code, down):
-        """A button going down or up: SELECT or BACK."""
-        if code not in (SELECT, BACK):
+        """A button going down or up: SELECT, BACK, PLAY_PAUSE, NEXT or
+        PREVIOUS."""
+        if code not in (SELECT, BACK, PLAY_PAUSE, NEXT, PREVIOUS):
             raise ValueError(f"there is no key {code}")
         self._input(_KEY, code, int(bool(down)))
 
@@ -297,6 +302,14 @@ class HostSim:
     def wheel(self, n):
         """Turn the wheel `n` clicks, clockwise positive."""
         self._input(_WHEEL, 0, n)
+
+    def quiet(self):
+        """Tell the app to stop its sound. This is not input."""
+        with self._changed:
+            self._ready()
+            if self._closing is None:
+                self._send(_QUIET)
+                self._check_sent()
 
     def visible(self, on):
         """Say whether the app can be seen, which it can at first."""
