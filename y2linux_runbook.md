@@ -1186,10 +1186,17 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Do: The owner merged pull requests 6 to 13 of their fork; its main is 6b8e9371. `$W/src/Y2Reborn` has it as branch `fork-main`; the fork is only read, and nothing goes back to it. Point `targets/y2/reborn/pin.yaml` at the full id. Images A, B and C are built and keep their Reborn, so the power comparison is not touched. Start from `docs/y2/evidence/R15-rules.diff`. A rule that no longer matches must fail the build; never loosen its count. Read by hand every upstream change in a file that a rule touches, and those in playback, sleep, the queue, transport and the main loop, against what our hooks assume. Then the checks of N10, and plain 6b8e9371 for comparison if anything fails. Compare the session and library schema numbers with those of 493822ce. Save to `docs/y2/evidence/R16.md`.
 - Test: `test -s docs/y2/evidence/R16.md && grep -q 6b8e9371 targets/y2/reborn/pin.yaml`
 
+### R18 Reborn 84d58ab9
+- Kind: check
+- Who: coordinator
+- Needs: R16, N14
+- Do: The owner merged pull request 14 (84d58ab9) on 2026-12-24, before image E was sealed. Move `pin.yaml` to it as in R16: read upstream's changes against our hooks, above all the new way a song that cannot be played is passed over, then run the checks of N10. If anything of ours fails and is not repaired at once, image E stays on 6b8e9371. Save to `docs/y2/evidence/R18.md`.
+- Test: `test -s docs/y2/evidence/R18.md && grep -q 84d58ab9 targets/y2/reborn/pin.yaml`
+
 ### R17 Image E: all apps, with sound
 - Kind: check
 - Who: sonnet
-- Needs: R16, N14, A18, A19
+- Needs: R16, N14, R18, A18, A19
 - Do: As R15, but from the real rules, so with N8 and N9, on Y2Linux e4408f24 with the local commit 2d5a4979. ARM bundles of all apps: LBreakoutHD, Puzzles, the five Rockbox games, Metronome and Spotify. Run each from its installed bundle in the emulator, without a network. Prove the way back to C, and the update from D with saved scores. Put it in the new folder `$W/friday-apps-e`, built like `friday-apps`, which stays as it is until the owner has the new one. Record everything in `docs/y2/evidence/R17.md`.
 - Test: `test -s docs/y2/evidence/R17.md && cd /mnt/build/y2/friday-apps-e && sha256sum --quiet -c SHA256SUMS`
 
