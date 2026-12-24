@@ -39,8 +39,10 @@ const STREAM_PIPE: i32 = 4096;
 const READS: usize = 16;
 /// A stream with no data for this long ends.
 const GAP: Duration = Duration::from_secs(2);
-/// How many decoded blocks may wait for an app's sink: as many as music's.
-const QUEUE: usize = 8;
+/// How many decoded blocks may wait for an app's sink, each of 1024 frames
+/// (23 ms). With the block being written that is 116 to 139 ms, for which the
+/// decoder can be late. Two more, and all of 350 ms would wait before the sink.
+const QUEUE: usize = 5;
 /// How long after a sound the app can still be heard.
 const HEARD: Duration = Duration::from_secs(30);
 /// No time limit: poll is given the longest it takes.

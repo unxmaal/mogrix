@@ -758,7 +758,7 @@ text_replacements:
     replace: |2
               if let Some(stream) = crate::app_sound::offered(track) {
                   let pipe = std::os::fd::AsFd::as_fd(&stream);
-                  let decoder = Decoder::open_stream(pipe, spec, dsp, cancel)
+                  let decoder = Decoder::open_app_stream(pipe, spec, dsp, cancel)
                       .map_err(|e| format!("the app's sound could not be played: {e}"))?;
                   let _source = Source::Radio(Box::new(stream));
                   return Ok(Self { decoder, _source });
@@ -829,14 +829,141 @@ text_replacements:
     match: |2
           fn open_named(
     replace: |2
-          /// An app's sound (mogrix).
+          /// An app's sound (mogrix): as `open_stream`, but it must begin with our WAV header,
+          /// and little of it waits here: each block is 1024 frames, or what came before a pause.
           pub fn open_app_stream(
               pipe: std::os::fd::BorrowedFd<'_>,
               spec: OutputSpec,
               dsp: DspConfig,
               cancel: Cancel,
           ) -> Result<Self, String> {
-              Self::open_stream(pipe, spec, dsp, cancel)
+              use std::os::fd::AsRawFd;
+              let name = CString::new(format!("app:rbpipe:{}", pipe.as_raw_fd()));
+              Self::open_named(name.map_err(|_| "NUL")?, spec, dsp, cancel)
           }
           fn open_named(
+    expected_count: 1
+  # The rest is that way in media.c. Its header is read and compared before FFmpeg is asked,
+  # which then has nothing to find out and so reads nothing ahead.
+  - file: crates/reborn-media/native/media.c
+    match: |2
+        int stream_fd;
+        int64_t file_size;
+    replace: |2
+        int stream_fd;
+        /* An app's sound (mogrix): where in its stream the packet under way began. 0: no app's. */
+        uint64_t app_packet;
+        int64_t file_size;
+    expected_count: 1
+  - file: crates/reborn-media/native/media.c
+    match: |
+      static int stream_read(void *opaque, uint8_t *buffer, int size) {
+        RbMedia *m = opaque;
+        uint64_t waited = 0;
+    replace: |
+      /* An app's packets: 1024 frames, 23 ms. */
+      #define RB_APP_PACKET 4096
+      static int stream_read(void *opaque, uint8_t *buffer, int size) {
+        RbMedia *m = opaque;
+        uint64_t waited = 0;
+        /* FFmpeg may look ahead while it opens an app's stream: there is nothing to see. */
+        if (m->app_packet && !m->c) return AVERROR(EAGAIN);
+        int part = m->app_packet && (m->io_read - m->app_packet) % RB_APP_PACKET;
+    expected_count: 1
+  - file: crates/reborn-media/native/media.c
+    match: |2
+          int r = poll(&p, 1, 200);
+          if (r < 0 && errno != EINTR) return AVERROR(errno);
+    replace: |2
+          int r = poll(&p, 1, part ? 25 : 200);
+          if (r < 0 && errno != EINTR) return AVERROR(errno);
+          /* An app that pauses is heard to its last sample: the packet ends here. */
+          if (r == 0 && part) {
+            m->app_packet = m->io_read;
+            return AVERROR(EAGAIN);
+          }
+    expected_count: 1
+  - file: crates/reborn-media/native/media.c
+    match: |
+      static int open_stream(RbMedia *m, int fd) {
+    replace: |
+      /* Reads the only header an app's stream may have, and hands it to FFmpeg as read. */
+      static int app_header(RbMedia *m) {
+        static const char header[] = "RIFF\xff\xff\xff\xffWAVEfmt \x10\0\0\0\x01\0\x02\0"
+                                     "\x44\xac\0\0\x10\xb1\x02\0\x04\0\x10\0" "data\xff\xff\xff\xff";
+        int size = sizeof(header) - 1, n = 0;
+        while ((int)m->io_read < size)
+          if ((n = stream_read(m, m->io->buffer + m->io_read, size - (int)m->io_read)) < 0) return n;
+        if (memcmp(m->io->buffer, header, (size_t)size)) return AVERROR_INVALIDDATA;
+        m->io->buf_end = m->io->buffer + size;
+        m->app_packet = (uint64_t)(m->io->pos = size);
+        return 0;
+      }
+      static int open_stream(RbMedia *m, int fd, int app) {
+    expected_count: 1
+  - file: crates/reborn-media/native/media.c
+    match: |2
+        m->io->seekable = 0;
+    replace: |2
+        int ret = 0;
+        if (app && (ret = app_header(m)) < 0) return ret;
+        m->io->seekable = 0;
+    expected_count: 1
+  - file: crates/reborn-media/native/media.c
+    match: |2
+        av_dict_set(&options, "format_whitelist", "mp3,aac,ogg,flac,wav", 0);
+        uint64_t start = micros();
+        int ret = avformat_open_input(&m->f, "", NULL, &options);
+    replace: |2
+        av_dict_set(&options, "format_whitelist", app ? "wav" : "mp3,aac,ogg,flac,wav", 0);
+        if (app) av_dict_set_int(&options, "max_size", RB_APP_PACKET, 0);
+        /* It holds packets back to guess at the codec of PCM: only the first, then. */
+        if (app) m->f->max_probe_packets = 1;
+        uint64_t start = micros();
+        ret = avformat_open_input(&m->f, "", app ? av_find_input_format("wav") : NULL, &options);
+    expected_count: 1
+  - file: crates/reborn-media/native/media.c
+    match: |2
+        int stream = stream_fd_from_path(path);
+        if (stream >= 0) return open_stream(m, stream);
+    replace: |2
+        int app = !strncmp(path, "app:", 4);
+        int stream = stream_fd_from_path(app ? path + 4 : path);
+        if (stream >= 0) return open_stream(m, stream, app);
+    expected_count: 1
+  - file: crates/reborn-media/native/media.c
+    match: |2
+        if (ret < 0 || (ret = stream_info(m)) < 0)
+          goto fail;
+        const AVCodec *codec = NULL;
+    replace: |2
+        /* An app's header has said it all. */
+        if (ret < 0 || (!m->app_packet && (ret = stream_info(m)) < 0))
+          goto fail;
+        const AVCodec *codec = NULL;
+    expected_count: 1
+  - file: crates/reborn-media/native/media.c
+    match: |2
+          r = av_read_frame(m->f, m->p);
+          if (r == AVERROR_EOF) {
+            r = avcodec_send_packet(m->c, NULL);
+    replace: |2
+          /* What ended an app's last packet has not ended its stream. */
+          if (m->app_packet) m->io->eof_reached = m->io->error = 0;
+          r = av_read_frame(m->f, m->p);
+          if (r == AVERROR_EOF) {
+            r = avcodec_send_packet(m->c, NULL);
+    expected_count: 1
+  - file: crates/reborn-media/native/media.c
+    match: |2
+          total += n;
+        }
+        if (total == 0)
+          return 0;
+    replace: |2
+          total += n;
+          if (m->app_packet) break; /* An app's sound does not wait for a full block. */
+        }
+        if (total == 0)
+          return 0;
     expected_count: 1
