@@ -334,8 +334,9 @@ text_replacements:
       		}
       		bool askToQuit = mogrix_take_hidden();
 
-      		/* handle events */
-      		if (SDL_PollEvent(&ev)) {
+      		/* handle events. They were read above: reading more here could
+      		 * bring the end of a quick press before the button is looked at. */
+      		if (SDL_PeepEvents(&ev, 1, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT) > 0) {
     expected_count: 1
 
   - file: src/view.cpp
