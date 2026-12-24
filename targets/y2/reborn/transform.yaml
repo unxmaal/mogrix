@@ -50,6 +50,9 @@ add_files:
     to: app/reborn/src/app_sound_awake_tests.rs
   - from: files/app_sound_output_tests.rs
     to: app/reborn/src/app_sound_output_tests.rs
+  # A worker that ended owes no heartbeat (task N15).
+  - from: files/observability_ended_tests.rs
+    to: crates/reborn-observability/src/ended_tests.rs
   # The running app in the main loop (task R10).
   - from: files/app_loop_tests.rs
     to: app/reborn/src/app_loop_tests.rs
@@ -1215,4 +1218,30 @@ text_replacements:
                   self.headset_paused
                       .max(self.app_headset_hold())
                       .map(|since| since.elapsed().as_secs()),
+    expected_count: 1
+
+  # A worker that ended owes no heartbeat (task N15).
+  - file: crates/reborn-observability/src/lib.rs
+    match: |
+      #![forbid(unsafe_code)]
+    replace: |
+      #![forbid(unsafe_code)]
+      #[cfg(test)]
+      mod ended_tests;
+    expected_count: 1
+  - file: crates/reborn-observability/src/lib.rs
+    match: |2
+          pub fn health(&self) -> Value {
+    replace: |2
+          /// Whether a heartbeat is owed under this name.
+          pub fn owes(&self, worker: &str) -> bool {
+              let state = self.0.state.lock();
+              state.is_ok_and(|s| s.heartbeats.contains_key(worker))
+          }
+          /// The worker's thread is ending: its last beat is owed by nobody. Only that thread may
+          /// call this, as the last thing it does. A panic skips it, and so is still reported.
+          pub fn worker_ended(&self, worker: &str) {
+              let _ = worker;
+          }
+          pub fn health(&self) -> Value {
     expected_count: 1

@@ -1256,3 +1256,49 @@ fn a_sink_that_cannot_open_sends_quiet_and_says_so() {
         }
     }
 }
+
+/// Until neither thread of a `Playback` owes a heartbeat, and it stays so: a
+/// decoder that waits for work owes none for a moment before it ends.
+fn until_nothing_owed(log: &Observer) {
+    let owed = || ["audio", "playback"].map(|worker| (worker, log.owes(worker)));
+    let end = Instant::now() + LIMIT / 2;
+    let mut clear = None;
+    loop {
+        if owed().iter().any(|(_, owed)| *owed) {
+            clear = None;
+        } else if clear.get_or_insert_with(Instant::now).elapsed() >= 10 * MOMENT {
+            return;
+        }
+        assert!(Instant::now() < end, "still owed: {:?}", owed());
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn an_apps_player_that_closed_owes_nothing() {
+    let mut listener = Listener::new();
+    let log = listener.outlet.log.clone();
+    listener.write(level(HALF, 5_000));
+    listener.until("no sound", |l| l.frames(0) > 0);
+    assert!(log.owes("audio"), "it was never watched");
+    // Silent for `KEPT`, and closed.
+    listener.until("not closed", |l| l.player.playback.is_none());
+    until_nothing_owed(&log);
+    // The next sound is watched as the first was.
+    listener.write(level(HALF, 5_000));
+    listener.until("no second sound", |l| l.frames(1) > 0);
+    assert!(log.owes("audio"), "the second player is not watched");
+}
+
+#[test]
+fn an_app_that_dies_owes_nothing() {
+    let mut listener = Listener::new();
+    let log = listener.outlet.log.clone();
+    listener.outlet.slow.store(true, Ordering::Relaxed);
+    listener.write(level(HALF, 20_000));
+    listener.until("no sound", |l| l.frames(0) > 0);
+    assert!(listener.player.stream.is_some(), "the sound is over");
+    assert!(log.owes("audio"), "it was never watched");
+    drop(listener);
+    until_nothing_owed(&log);
+}

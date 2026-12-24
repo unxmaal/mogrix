@@ -667,6 +667,20 @@ fn music_stays_paused_after_an_app_that_sounded() {
 }
 
 #[test]
+fn music_after_an_app_is_watched_again() {
+    let mut reborn = Reborn::playing();
+    reborn.started(true, TONE);
+    reborn.until_app_sounds();
+    reborn.rt.effect(Effect::Apps(AppsRequest::Close)).unwrap();
+    reborn.until_over();
+    reborn.rt.effect(Effect::TogglePlayback).unwrap();
+    reborn.until_music();
+    for worker in ["audio", "playback"] {
+        assert!(reborn.rt.log.owes(worker), "{worker} is not watched");
+    }
+}
+
+#[test]
 fn a_sound_is_never_forgotten() {
     for (bytes, sounded) in [([9; 400], true), ([0; 400], false)] {
         let (read, mut app) = sized_pipe(16 * 1024).unwrap();
