@@ -270,6 +270,7 @@ pub(crate) fn draw(ui: &Ui, m: &AppModel) -> Option<Canvas> {
         return None;
     }
     ui.skin_animated.set(false);
+    ui.skin_next_picture.set(None);
     let mut c = Canvas::new();
     if ui.apps.has_frame {
         // White leaves the app's own colours as they are.

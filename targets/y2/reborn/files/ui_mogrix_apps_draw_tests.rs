@@ -197,3 +197,15 @@ fn no_slide_into_or_out_of_the_app() {
     assert_eq!(videos(&after), 0, "the app slides out");
     assert_eq!(after.len(), still.len(), "a slide out of the app");
 }
+
+/// A skin's sprite sheet leaves the time of its next picture behind. It is not on an app's screen.
+#[test]
+fn a_skin_s_waiting_picture_asks_for_no_redraws() {
+    let (ui, m) = running();
+    ui.skin_next_picture.set(Some(std::time::Instant::now()));
+    draw(&ui, &m);
+    assert!(
+        !ui.animating(),
+        "redrawn on every pass, for a picture not shown"
+    );
+}

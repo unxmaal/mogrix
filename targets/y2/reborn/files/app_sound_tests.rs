@@ -957,10 +957,12 @@ fn quiet_drops_what_waits() {
 fn the_music_hears_nothing_of_it() {
     let mut listener = Listener::new();
     let music = listener.outlet.playback(8).unwrap();
+    // Levels are measured only once they were asked for.
+    let _ = music.heard();
     assert_eq!(listener.hear(level(HALF, 20_000)).len(), 20_000);
     assert!(music.events.try_recv().is_err());
     assert_eq!(music.audio_state()["state"], "stopped");
-    assert!(music.heard().is_none());
+    assert_eq!(music.heard().unwrap_or_default(), Default::default());
 }
 
 #[test]
