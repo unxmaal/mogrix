@@ -1,0 +1,64 @@
+name: spotify
+version: "0.1.0"
+source: private:y2-spotify-0.1.0-d7b4fe58.tar.gz
+sha256: d6b9710dec463638d91632559f201668c945cb7b70d249e78bb299bb63a5ccaf
+# The app's own, its font's, and those of the crates that are compiled into it.
+licenses:
+  - LICENSE
+  - font/LICENSE-DejaVu
+  - vendor/ab_glyph/LICENSE
+  - vendor/ab_glyph_rasterizer/LICENSE
+  - vendor/itoa/LICENSE-APACHE
+  - vendor/itoa/LICENSE-MIT
+  - vendor/libc/LICENSE-APACHE
+  - vendor/libc/LICENSE-MIT
+  - vendor/memchr/COPYING
+  - vendor/memchr/LICENSE-MIT
+  - vendor/memchr/UNLICENSE
+  - vendor/owned_ttf_parser/LICENSE
+  - vendor/ryu/LICENSE-APACHE
+  - vendor/ryu/LICENSE-BOOST
+  - vendor/serde_core/LICENSE-APACHE
+  - vendor/serde_core/LICENSE-MIT
+  - vendor/serde_json/LICENSE-APACHE
+  - vendor/serde_json/LICENSE-MIT
+  - vendor/ttf-parser/LICENSE-APACHE
+  - vendor/ttf-parser/LICENSE-MIT
+steps:
+  - |
+    # The sound library for Spotify's own player, which the app fetches on the
+    # player: nothing of that player is built, fetched or bundled here.
+    mkdir -p out
+    $CC -std=gnu17 $CFLAGS -O2 -fPIC -shared -Wl,-soname,libpulse.so.0 \
+      -o out/libpulse.so.0 pulse/pulse.c -lm -lpthread
+  - |
+    # Rust asks for libgcc_s.so.1, which the player lacks. This stands before
+    # the compiler's own and links what is needed into the program.
+    if [ "$TARGET" = arm ]; then
+      echo 'GROUP ( libgcc_eh.a libgcc.a )' > out/libgcc_s.so
+    fi
+    case "$TARGET" in
+      host) triple=x86_64-unknown-linux-gnu
+            export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$CC" ;;
+      arm) triple=armv7-unknown-linux-gnueabihf
+           export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="$CC" ;;
+      *) echo "no Rust target for $TARGET" >&2; exit 1 ;;
+    esac
+    # A step has a HOME of its own, so Rust is looked for in the user's.
+    user=$(getent passwd "$(id -u)" | cut -d: -f6)
+    export PATH="$user/.cargo/bin:$PATH" RUSTUP_HOME="$user/.rustup"
+    export RUSTUP_AUTO_INSTALL=0
+    export CARGO_HOME="$PWD/cargo-home" CARGO_TARGET_DIR="$PWD/target"
+    # The bundle gets only the libraries that the program needs. The program
+    # uses nothing of libpulse.so.0: it needs it so that the bundle holds it
+    # for the player that it starts.
+    export RUSTFLAGS="--remap-path-prefix=$PWD=. -C link-arg=-L$PWD/out -C link-arg=-Wl,--no-as-needed -C link-arg=-l:libpulse.so.0 -C link-arg=-Wl,--as-needed"
+    cargo +1.99.0 build --release --locked --offline -j "$JOBS" --target "$triple"
+    mkdir -p "$PREFIX/bin" "$PREFIX/lib"
+    cp "target/$triple/release/y2-spotify" "$PREFIX/bin/"
+    cp out/libpulse.so.0 "$PREFIX/lib/"
+app:
+  id: spotify
+  name: Spotify
+  exec: bin/y2-spotify
+  sound: true
