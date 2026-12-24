@@ -964,6 +964,56 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Green: One recipe per game from `private:y2-rockbox-0.1.0-52411ffa.tar.gz` (another session writes the games; what is wrong in them is reported, not patched). App ids `rockbox-chopper` and `rockbox-invadrox`, names Chopper and Invadrox. Rockblox waits until the owner has said that its controls are fine.
 - Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml; uv run mogrix y2 build rockbox_chopper --target host; uv run mogrix y2 build rockbox_invadrox --target host; uv run pytest -q tests/y2/test_rockbox.py`
 
+### A13 The newer Rockbox archive
+- Kind: code
+- Who: sonnet
+- Needs: A9, R15
+- Files: `targets/y2/rockbox_chopper/recipe.yaml`, `targets/y2/rockbox_invadrox/recipe.yaml`, `tests/y2/test_rockbox.py`, `tests/y2/rbxhelpers.py`
+- Red: `test_back_never_leaves_a_menu` (Chopper's first menu; Invadrox's menu after the last ship), `test_a_run_that_is_left_counts` (Chopper closed in play saves a best score that was beaten), `test_the_shot_is_two_wide`
+- Fails with: the old archive leaves at Back, forgets the run, and draws a thin shot
+- Green: Both recipes take `private:y2-rockbox-0.1.0-80057973.tar.gz`, sha256 `8079014e9d3f17990525fd69229f6660af153119e35923fe599b2e5bc2180a13`. The owner has agreed to this copy and later ones, for private packaging only. Move what any Rockbox game needs into `tests/y2/rbxhelpers.py`. Old tests that relied on the old colours or on Back change with a reason each.
+- Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml && uv run mogrix y2 build rockbox_chopper --target host && uv run mogrix y2 build rockbox_invadrox --target host && uv run pytest -q tests/y2/test_rockbox.py`
+
+### A14 Rockblox, Bubbles and Jewels
+- Kind: code
+- Who: sonnet
+- Needs: A13
+- Files: `targets/y2/rockbox_rockblox/recipe.yaml`, `targets/y2/rockbox_bubbles/recipe.yaml`, `targets/y2/rockbox_jewels/recipe.yaml`, `tests/y2/test_rockbox_more.py`, `tests/y2/rbxhelpers.py`
+- Red: for each game: `test_opens_and_plays`, `test_back_pauses_and_resumes`, `test_a_closed_game_goes_on` (close in play, start again, Resume shows the same board), `test_hidden_pauses_and_draws_nothing`, `test_it_sleeps_in_menus`, `test_the_bundle_installs_and_starts`
+- Fails with: there is no recipe
+- Green: As A13, from the same archive. App ids `rockbox-rockblox`, `rockbox-bubbles`, `rockbox-jewels`, names Rockblox, Bubbles, Jewels. The owner has not yet judged Rockblox's controls. What is wrong in a game is reported, not patched.
+- Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml && for g in rockblox bubbles jewels; do uv run mogrix y2 build rockbox_$g --target host || exit 1; done && uv run pytest -q tests/y2/test_rockbox_more.py`
+
+### A15 Sound in the pretend player
+- Kind: code
+- Who: sonnet
+- Needs: N3, S10
+- Files: `mogrix/y2/hostsim.py`, `tests/y2/test_hostsim.py`
+- Red: `test_an_app_without_sound_gets_no_pipe`, `test_the_pipe_is_as_on_the_player` (descriptor 5, `MOGRIX_SOUND_FD`, 16 KiB, blocks when full), `test_what_the_app_plays_can_be_read`, `test_play_keys_only_with_sound`, `test_sound_after_quiet_is_dropped_until_a_key`, `test_the_pipe_is_closed_at_the_end`
+- Fails with: `HostSim` takes no `sound`
+- Green: `HostSim(..., sound=True)` follows the contract in lane N. It empties the pipe at the speed of real playback, keeps the samples, and gives them with the time each was read. The Rust host in `targets/y2/apphost` is the authority; read it, do not change it.
+- Test: `uv run pytest -q tests/y2/test_hostsim.py`
+
+### A16 Metronome
+- Kind: code
+- Who: sonnet
+- Needs: A14, A15
+- Files: `targets/y2/rockbox_metronome/recipe.yaml`, `tests/y2/test_rockbox_metronome.py`
+- Red: `test_the_clicks_are_evenly_spaced` (measured in samples, at two tempos), `test_select_and_play_start_and_stop`, `test_the_wheel_sets_the_tempo_and_it_is_kept`, `test_it_goes_on_while_hidden_and_draws_nothing`, `test_quiet_stops_the_sound`, `test_it_sleeps_when_stopped`, `test_the_bundle_asks_for_sound_and_starts`
+- Fails with: there is no recipe
+- Green: App id `rockbox-metronome`, name Metronome, `sound: true`, from A13's archive.
+- Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml && uv run mogrix y2 build rockbox_metronome --target host && uv run pytest -q tests/y2/test_rockbox_metronome.py`
+
+### A17 Spotify
+- Kind: code
+- Who: sonnet
+- Needs: A8, A15
+- Files: `targets/y2/spotify/recipe.yaml`, `tests/y2/test_spotify.py`
+- Red: `test_it_opens_and_asks_for_the_key`, `test_it_closes_in_time`, `test_hidden_draws_nothing`, `test_the_bundle_asks_for_sound_and_holds_the_pulse_library`, `test_the_bundle_holds_nothing_of_spotify` (no Soloist program, no key), `test_it_builds_for_the_player`
+- Fails with: there is no recipe
+- Green: From `private:y2-spotify-0.1.0-d7b4fe58.tar.gz`, sha256 `d6b9710dec463638d91632559f201668c945cb7b70d249e78bb299bb63a5ccaf`, whose README gives both build commands. App id `spotify`, name Spotify, `sound: true`. Cargo runs `+1.99.0 --locked --offline`, for ARM with the toolchain of `--target arm`. Every start in a test is without a network (`unshare -rn` or `bwrap --unshare-net`), so that nothing is fetched from Spotify. Never look for a key or a login on this server. A real song is played by the owner only. What is wrong in the app is reported, not patched.
+- Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml && uv run mogrix y2 build spotify --target host && uv run mogrix y2 build spotify --target arm && uv run pytest -q tests/y2/test_spotify.py`
+
 ## Lane R: Reborn
 
 One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic goes in new files under `targets/y2/reborn/files/`. Keep each edit to an upstream file under about ten lines, with `expected_count: 1`. Before any Cargo command here run `export PKG_CONFIG_PATH=/mnt/build/y2/prefix/hostlibs/lib/pkgconfig LD_LIBRARY_PATH=/mnt/build/y2/prefix/hostlibs/lib`: with Ubuntu's FFmpeg 6, 48 of Reborn's sound and film tests fail (O4). Always run Reborn's Cargo commands from inside its folder, or Cargo misses the vendored crates. `files/<name>.rs` is added as module `<name>` in the `src/` folder of the crate it belongs to: names starting `core_` go to `crates/reborn-core`, `ui_` to `crates/reborn-ui`, and `app_` to `app/reborn`. Every task must also leave `cargo +1.99.0 check --workspace --all-targets` passing. Reborn's own style rules apply: run `cargo fmt` and `clippy` on the transformed tree. Unmodified Reborn already has 11 `cargo fmt` hunks in five files; add none. Run the whole `architecture_guard` test, not one test of it: it also reads our test files, and forbids file, process and time calls in `reborn-core` and `reborn-ui` that a test may be tempted to use. Run Cargo with `-j 4`.
@@ -1108,6 +1158,20 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Needs: R12, D3, D6, N6, A6, A7, A10, A12, L10
 - Do: The owner agreed on 2026-12-24 to a fourth image for Friday the 25th: image C (Y2Linux e4408f24, Reborn 493822ce) with our Reborn. Change the `ALLOWED` rule as F5 says if that commit needs it, in this build's copy of the rules only: `pin.yaml` moves after the power comparison. Build in `$W/image` in place of the R12 build, which is ours; never write in `power-images` or `friday-kit`, whose files are shared. Repeat the R11 and R12 checks. The image holds the public half of the app key that signs the bundles. Bundle LBreakoutHD and Puzzles for ARM, and the Rockbox games if A9 is closed; no app with sound. Its preserve-data scatter must write only BOOTIMG and ANDROID. Put the image, the bundles and short steps for the owner, among them how to go back to C, in the new folder `$W/friday-apps`. Before that, prove the way back: the session schema (3) and the library schema (1) must be those of C, our files stay in `/data/apps` and `/data/mogrix*`, and C's Reborn, run headless on a copy of a data folder that D's Reborn has used, still shows its library, settings and queue. The owner flashes it, after L8 and after A, B and C are measured. No battery figure of D is compared with theirs. Record everything in `docs/y2/evidence/R15.md`.
 - Test: `test -s docs/y2/evidence/R15.md && cd /mnt/build/y2/friday-apps && sha256sum --quiet -c SHA256SUMS`
+
+### R16 Follow the owner's merged Reborn
+- Kind: check
+- Who: sonnet
+- Needs: R15, N10
+- Do: The owner merged pull requests 6 to 13 of their fork; its main is 6b8e9371. `$W/src/Y2Reborn` has it as branch `fork-main`; the fork is only read, and nothing goes back to it. Point `targets/y2/reborn/pin.yaml` at the full id. Images A, B and C are built and keep their Reborn, so the power comparison is not touched. Start from `docs/y2/evidence/R15-rules.diff`. A rule that no longer matches must fail the build; never loosen its count. Read by hand every upstream change in a file that a rule touches, and those in playback, sleep, the queue, transport and the main loop, against what our hooks assume. Then the checks of N10, and plain 6b8e9371 for comparison if anything fails. Compare the session and library schema numbers with those of 493822ce. Save to `docs/y2/evidence/R16.md`.
+- Test: `test -s docs/y2/evidence/R16.md && grep -q 6b8e9371 targets/y2/reborn/pin.yaml`
+
+### R17 Image E: all apps, with sound
+- Kind: check
+- Who: sonnet
+- Needs: R16, A13, A14, A16, A17
+- Do: As R15, but from the real rules, so with N8 and N9, on Y2Linux e4408f24 with the local commit 2d5a4979. ARM bundles of all apps: LBreakoutHD, Puzzles, the five Rockbox games, Metronome and Spotify. Run each from its installed bundle in the emulator, without a network. Prove the way back to C, and the update from D with saved scores. Put it in the new folder `$W/friday-apps-e`, built like `friday-apps`, which stays as it is until the owner has the new one. Record everything in `docs/y2/evidence/R17.md`.
+- Test: `test -s docs/y2/evidence/R17.md && cd /mnt/build/y2/friday-apps-e && sha256sum --quiet -c SHA256SUMS`
 
 ## Lane P: On the player
 
