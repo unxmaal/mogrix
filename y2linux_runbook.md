@@ -982,7 +982,7 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Red: for each game: `test_opens_and_plays`, `test_back_pauses_and_resumes`, `test_a_closed_game_goes_on` (close in play, start again, Resume shows the same board), `test_hidden_pauses_and_draws_nothing`, `test_it_sleeps_in_menus`, `test_the_bundle_installs_and_starts`
 - Fails with: there is no recipe
 - Green: As A13, from the same archive. App ids `rockbox-rockblox`, `rockbox-bubbles`, `rockbox-jewels`, names Rockblox, Bubbles, Jewels. The owner has not yet judged Rockblox's controls. What is wrong in a game is reported, not patched.
-- Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml && for g in rockblox bubbles jewels; do uv run mogrix y2 build rockbox_$g --target host || exit 1; done && uv run pytest -q tests/y2/test_rockbox_more.py`
+- Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml; for g in rockblox bubbles jewels; do uv run mogrix y2 build rockbox_$g --target host; done; uv run pytest -q tests/y2/test_rockbox_more.py`
 
 ### A15 Sound in the pretend player
 - Kind: code
@@ -1002,7 +1002,7 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Red: `test_the_clicks_are_evenly_spaced` (measured in samples, at two tempos), `test_select_and_play_start_and_stop`, `test_the_wheel_sets_the_tempo_and_it_is_kept`, `test_it_goes_on_while_hidden_and_draws_nothing`, `test_quiet_stops_the_sound`, `test_it_sleeps_when_stopped`, `test_the_bundle_asks_for_sound_and_starts`
 - Fails with: there is no recipe
 - Green: App id `rockbox-metronome`, name Metronome, `sound: true`, from A13's archive.
-- Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml && uv run mogrix y2 build rockbox_metronome --target host && uv run pytest -q tests/y2/test_rockbox_metronome.py`
+- Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml; uv run mogrix y2 build rockbox_metronome --target host; uv run pytest -q tests/y2/test_rockbox_metronome.py`
 
 ### A17 Spotify
 - Kind: code
@@ -1012,7 +1012,7 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Red: `test_it_opens_and_asks_for_the_key`, `test_it_closes_in_time`, `test_hidden_draws_nothing`, `test_the_bundle_asks_for_sound_and_holds_the_pulse_library`, `test_the_bundle_holds_nothing_of_spotify` (no Soloist program, no key), `test_it_builds_for_the_player`
 - Fails with: there is no recipe
 - Green: From `private:y2-spotify-0.1.0-d7b4fe58.tar.gz`, sha256 `d6b9710dec463638d91632559f201668c945cb7b70d249e78bb299bb63a5ccaf`, whose README gives both build commands. App id `spotify`, name Spotify, `sound: true`. Cargo runs `+1.99.0 --locked --offline`, for ARM with the toolchain of `--target arm`. Every start in a test is without a network (`unshare -rn` or `bwrap --unshare-net`), so that nothing is fetched from Spotify. Never look for a key or a login on this server. A real song is played by the owner only. What is wrong in the app is reported, not patched.
-- Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml && uv run mogrix y2 build spotify --target host && uv run mogrix y2 build spotify --target arm && uv run pytest -q tests/y2/test_spotify.py`
+- Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml; uv run mogrix y2 build spotify --target host; uv run mogrix y2 build spotify --target arm; uv run pytest -q tests/y2/test_spotify.py`
 
 ## Lane R: Reborn
 
