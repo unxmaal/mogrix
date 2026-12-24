@@ -2,6 +2,11 @@
 //!
 //! A thread moves the sound, so that nothing here makes the main loop wait. It
 //! sleeps in poll(2) until there is something to move.
+use crate::eq_files::LoadedDsp;
+use crate::playback::Playback;
+use reborn_audio::SinkSpec;
+use reborn_core::{AudioOutput, BluetoothPcm, Settings};
+use reborn_observability::Observer;
 use reborn_platform::bluetooth_wait as poll;
 use std::{
     io::{self, ErrorKind, PipeReader, PipeWriter, Read, Write},
@@ -294,6 +299,70 @@ impl Drop for AppSound {
     fn drop(&mut self) {
         self.shared.core().stop();
         self.shared.wake();
+    }
+}
+
+/// How long after its last sound an app's `Playback` is kept: a Bluetooth output
+/// plays its last sound out meanwhile. After that its threads would only wake up
+/// for nothing.
+const KEPT: Duration = Duration::from_secs(2);
+
+/// Where sound comes out. Tests have one of their own.
+pub(crate) trait Outlet {
+    fn playback(&self) -> Result<Playback, String>;
+    /// The sink of the jack and the speaker, as `AlsaSink::plan` gives it.
+    fn plan_wired(&self) -> Result<SinkSpec, String>;
+}
+
+/// What `Runtime::load` would play music with now.
+pub(crate) struct Output<'a> {
+    pub(crate) output: &'a AudioOutput,
+    /// `Runtime::speaker_route`.
+    pub(crate) speaker: bool,
+    /// `Runtime::sink_volume`.
+    pub(crate) volume: u8,
+    pub(crate) settings: &'a Settings,
+    /// The Bluetooth output's PCM, or why nothing can be started. `None`: a
+    /// stream that waits is left for the next pass.
+    pub(crate) start: Option<Result<Option<BluetoothPcm>, String>>,
+    /// `Runtime::loaded_dsp`.
+    pub(crate) loaded: &'a mut Option<LoadedDsp>,
+    pub(crate) outlet: &'a dyn Outlet,
+    pub(crate) log: &'a Observer,
+}
+
+/// Plays one app's sound: not yet.
+pub(crate) struct AppPlayer {
+    sound: AppSound,
+    playback: Option<Playback>,
+    stream: Option<()>,
+    ended: Option<Instant>,
+}
+
+impl AppPlayer {
+    pub(crate) fn new(sound: AppSound) -> AppPlayer {
+        AppPlayer {
+            sound,
+            playback: None,
+            stream: None,
+            ended: None,
+        }
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        false
+    }
+
+    pub(crate) fn key(&self) {
+        self.sound.key();
+    }
+
+    pub(crate) fn quiet(&mut self, _now: Instant) {
+        self.sound.quiet();
+    }
+
+    pub(crate) fn tick(&mut self, _now: Instant, _output: Output) -> Result<(), String> {
+        Ok(())
     }
 }
 

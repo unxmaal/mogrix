@@ -4,6 +4,7 @@
 //! on the screen.
 use crate::app_input::{AppInput, Routed};
 use crate::app_installer::{self, Failure, Installer, LastJob, News, Places};
+use crate::app_sound::Output;
 use crate::Runtime;
 use mogrix_apphost::catalog::{self, Installed};
 use mogrix_apphost::fsys;
@@ -527,6 +528,18 @@ impl AppManager {
         }
     }
 
+    /// Whether `play` has a stream to start, for which it needs `Output::start`.
+    #[allow(dead_code)]
+    pub(crate) fn sound_waits(&self) -> bool {
+        false
+    }
+
+    /// Plays the app's sound: not yet.
+    #[allow(dead_code)]
+    pub(crate) fn play(&mut self, _ui: &mut Ui, _output: Output, _now: Instant) -> bool {
+        false
+    }
+
     /// Uploads the newest picture if the renderer lacks it and it can be seen.
     fn paint(
         &mut self,
@@ -790,6 +803,12 @@ fn message(name: &str, reason: Reason) -> Option<String> {
         Reason::NoHello => Some(did_not_start(name)),
         _ => Some(format!("{name} stopped unexpectedly")),
     }
+}
+
+/// For tests elsewhere that write or start a program.
+#[cfg(test)]
+pub(crate) fn starting() -> std::sync::MutexGuard<'static, ()> {
+    tests::starting()
 }
 
 #[cfg(test)]

@@ -1,10 +1,25 @@
 //! The feeder between an app's sound pipe and the decoder's stream (mogrix).
-//! Real pipes, an injected clock, no sound device.
-use super::{AppSound, Clock};
+//! Real pipes, an injected clock, no sound device. Then what plays the streams,
+//! with a pretend sink that keeps all it is given.
+use super::{AppPlayer, AppSound, Clock, Outlet, Output, KEPT};
+use crate::app_manager::{starting, AppManager};
+use crate::eq_files::LoadedDsp;
+use crate::playback::Playback;
+use crate::volume::decode;
 use mogrix_apphost::sys::sized_pipe;
+use reborn_audio::{AudioSink, Parameters, SinkSpec};
+use reborn_core::{eq::EqProfile, volume_gain, AppModel, AudioOutput, BluetoothPcm};
+use reborn_core::{AppsRequest, EqBand, NormalizedInput, PhysicalControl};
+use reborn_core::{PcmFormat, ReplayGainMode, Screen, Settings};
+use reborn_observability::Observer;
+use reborn_ui::Ui;
 use std::{
+    fs,
     io::{ErrorKind, PipeReader, PipeWriter, Read, Write},
+    os::unix::fs::{symlink, PermissionsExt},
+    path::PathBuf,
     sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
         Arc, Mutex,
     },
@@ -367,4 +382,565 @@ fn the_thread_ends_with_the_app() {
     thread::sleep(MOMENT);
     drop(rig.sound);
     wait_for("still running", || shared.upgrade().is_none());
+}
+
+/// A folder for one test, removed when dropped.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Folder {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("reborn-app-sound-{}-{n}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir(&path).unwrap();
+        Folder(path)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A sink that was opened, and every frame it took, as parts of full scale.
+struct Opened {
+    spec: SinkSpec,
+    frames: Vec<[f64; 2]>,
+    closed: bool,
+}
+
+/// An output that makes no sound.
+struct Pretend {
+    log: Observer,
+    folder: Folder,
+    opened: Arc<Mutex<Vec<Opened>>>,
+    /// How often a sink was asked for.
+    asked: Arc<AtomicUsize>,
+    broken: Arc<AtomicBool>,
+    /// The sinks take one frame at a time.
+    slow: Arc<AtomicBool>,
+}
+
+struct PretendSink {
+    opened: Arc<Mutex<Vec<Opened>>>,
+    number: usize,
+    format: PcmFormat,
+    rate: u32,
+    slow: Arc<AtomicBool>,
+}
+
+impl AudioSink for PretendSink {
+    fn parameters(&self) -> Parameters {
+        Parameters {
+            rate: self.rate,
+            format: self.format,
+            channels: 2,
+            ..Parameters::default()
+        }
+    }
+
+    fn write(&mut self, pcm: &[u8]) -> Result<usize, String> {
+        let mut take = usize::MAX;
+        if self.slow.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(1));
+            take = 1;
+        }
+        let full = match self.format {
+            PcmFormat::S16LE => 32_768.0,
+            PcmFormat::S24LE => 8_388_608.0,
+            PcmFormat::S32LE => 2_147_483_648.0,
+        };
+        let sample = |bytes: &[u8]| decode(bytes, self.format) / full;
+        let frames = pcm.chunks_exact(self.format.bytes_per_frame()).take(take);
+        let frames = frames.map(|frame| {
+            let (left, right) = frame.split_at(frame.len() / 2);
+            [sample(left), sample(right)]
+        });
+        let kept = &mut self.opened.lock().unwrap()[self.number].frames;
+        let before = kept.len();
+        kept.extend(frames);
+        Ok(kept.len() - before)
+    }
+
+    fn discard(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn delay(&self) -> u64 {
+        0
+    }
+}
+
+impl Drop for PretendSink {
+    fn drop(&mut self) {
+        self.opened.lock().unwrap()[self.number].closed = true;
+    }
+}
+
+impl Pretend {
+    fn new() -> Pretend {
+        let folder = Folder::new();
+        Pretend {
+            log: Observer::new(&folder.0).unwrap(),
+            folder,
+            opened: Arc::default(),
+            asked: Arc::default(),
+            broken: Arc::default(),
+            slow: Arc::default(),
+        }
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::Relaxed)
+    }
+}
+
+impl Outlet for Pretend {
+    fn playback(&self) -> Result<Playback, String> {
+        let (opened, asked) = (Arc::clone(&self.opened), Arc::clone(&self.asked));
+        let (broken, slow) = (Arc::clone(&self.broken), Arc::clone(&self.slow));
+        Playback::with_sink(
+            self.log.clone(),
+            self.folder.0.clone(),
+            Box::new(move |spec, _, _| {
+                asked.fetch_add(1, Ordering::Relaxed);
+                if broken.load(Ordering::Relaxed) {
+                    return Err("no such device".into());
+                }
+                let mut list = opened.lock().unwrap();
+                list.push(Opened {
+                    spec: spec.clone(),
+                    frames: Vec::new(),
+                    closed: false,
+                });
+                Ok(Box::new(PretendSink {
+                    opened: Arc::clone(&opened),
+                    number: list.len() - 1,
+                    format: spec.format,
+                    rate: spec.rate,
+                    slow: Arc::clone(&slow),
+                }))
+            }),
+        )
+    }
+
+    fn plan_wired(&self) -> Result<SinkSpec, String> {
+        Ok(wired_spec())
+    }
+}
+
+fn wired_spec() -> SinkSpec {
+    SinkSpec {
+        output: AudioOutput::Wired,
+        rate: 44_100,
+        format: PcmFormat::S32LE,
+        physical_bits: 32,
+        valid_bits: 32,
+        channels: 2,
+        layout: "stereo".into(),
+        device: "pretend".into(),
+        codec: None,
+        transport_object: None,
+        transport_device: None,
+        transport: None,
+        mode: None,
+        transport_generation: 0,
+        fallback: false,
+        fallback_reason: String::new(),
+        speaker: false,
+    }
+}
+
+/// An app's player and what `Runtime` would tell it. The volume is `settings`'
+/// own, as without headphones that hold theirs.
+struct Listener {
+    // First, so that a blocked app is let go when a test fails.
+    player: AppPlayer,
+    app: Option<PipeWriter>,
+    outlet: Pretend,
+    settings: Settings,
+    output: AudioOutput,
+    speaker: bool,
+    pcm: Option<BluetoothPcm>,
+    loaded: Option<LoadedDsp>,
+}
+
+impl Listener {
+    /// At full volume, which the owner has agreed to.
+    fn new() -> Listener {
+        let (read, app) = sized_pipe(16 * 1024).unwrap();
+        Listener {
+            player: AppPlayer::new(AppSound::start(read).unwrap()),
+            app: Some(app),
+            outlet: Pretend::new(),
+            settings: Settings {
+                volume: 100,
+                loud_ok: true,
+                ..Settings::default()
+            },
+            output: AudioOutput::Wired,
+            speaker: false,
+            pcm: None,
+            loaded: None,
+        }
+    }
+
+    fn tick(&mut self, now: Instant) {
+        let start = self.player.waiting().then(|| Ok(self.pcm.clone()));
+        let output = Output {
+            output: &self.output,
+            speaker: self.speaker,
+            volume: self.settings.volume,
+            settings: &self.settings,
+            start,
+            loaded: &mut self.loaded,
+            outlet: &self.outlet,
+            log: &self.outlet.log,
+        };
+        self.player.tick(now, output).unwrap();
+    }
+
+    fn until(&mut self, what: &str, mut done: impl FnMut(&Listener) -> bool) {
+        let end = Instant::now() + LIMIT;
+        while !done(self) {
+            assert!(Instant::now() < end, "{what}");
+            self.tick(Instant::now());
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Has the app write, without waiting for it.
+    fn write(&self, bytes: Vec<u8>) -> Receiver<Option<ErrorKind>> {
+        writer(self.app.as_ref().unwrap().try_clone().unwrap(), bytes)
+    }
+
+    /// The app writes this and ends. All that its sink was given.
+    fn hear(&mut self, bytes: Vec<u8>) -> Vec<[f64; 2]> {
+        self.write(bytes);
+        self.app = None;
+        self.until("nothing reaches the sink", |l| {
+            l.frames(0) > 0 && l.player.stream.is_none()
+        });
+        assert_eq!(self.outlet.opened.lock().unwrap().len(), 1);
+        std::mem::take(&mut self.outlet.opened.lock().unwrap()[0].frames)
+    }
+
+    /// How many frames the sink opened as number `sink` has taken.
+    fn frames(&self, sink: usize) -> usize {
+        let opened = self.outlet.opened.lock().unwrap();
+        opened.get(sink).map_or(0, |sink| sink.frames.len())
+    }
+}
+
+/// Frames of a sine, the same on both sides. `peak` is a part of full scale.
+fn sine(hertz: f64, peak: f64, frames: usize) -> Vec<u8> {
+    let value = |n: usize| {
+        let turns = n as f64 * hertz / 44_100.0;
+        (turns * std::f64::consts::TAU).sin() * peak * 32_767.0
+    };
+    (0..frames)
+        .flat_map(|n| level(value(n) as i16, 1))
+        .collect()
+}
+
+/// `frames` frames with a value for each side.
+fn sides(left: i16, right: i16, frames: usize) -> Vec<u8> {
+    [left.to_le_bytes(), right.to_le_bytes()]
+        .concat()
+        .repeat(frames)
+}
+
+fn loudness(frames: &[[f64; 2]]) -> f64 {
+    let sum: f64 = frames.iter().map(|[left, _]| left * left).sum();
+    (sum / frames.len() as f64).sqrt()
+}
+
+fn peak(frames: &[[f64; 2]]) -> f64 {
+    let sides = frames.iter().flatten();
+    sides.fold(0.0, |peak, side| side.abs().max(peak))
+}
+
+#[track_caller]
+fn assert_near(got: [f64; 2], want: [f64; 2]) {
+    let near = |side: usize| (got[side] - want[side]).abs() < 1e-4;
+    assert!(near(0) && near(1), "{got:?}, not {want:?}");
+}
+
+const HALF: i16 = 16_384;
+
+#[test]
+fn a_tone_reaches_the_sink() {
+    let tone = sine(440.0, 0.5, 20_000);
+    let heard = Listener::new().hear(tone.clone());
+    assert_eq!(heard.len(), 20_000);
+    for (got, sent) in heard.iter().zip(tone.as_chunks::<4>().0) {
+        let sent = f64::from(i16::from_le_bytes([sent[0], sent[1]])) / 32_768.0;
+        assert_near(*got, [sent, sent]);
+    }
+}
+
+#[test]
+fn volume_and_balance_apply() {
+    let mut listener = Listener::new();
+    listener.settings.volume = 50;
+    listener.settings.balance = 6;
+    listener.write(level(HALF, 20_000));
+    listener.until("nothing reaches the sink", |l| l.frames(0) > 0);
+    listener.settings.volume = 20;
+    listener.settings.balance = -6;
+    listener.tick(Instant::now());
+    let heard = listener.hear(level(HALF, 20_000));
+    let (lower, loud) = (10f64.powf(-6.0 / 20.0), 0.5 * volume_gain(50));
+    // From the very first sample.
+    assert_near(heard[0], [loud * lower, loud]);
+    let low = 0.5 * volume_gain(20);
+    assert_near(heard[heard.len() - 1], [low, low * lower]);
+
+    // After music with a gain of its own, it fades in as other music would.
+    let mut listener = Listener::new();
+    listener.loaded = Some((ReplayGainMode::Track, None));
+    let heard = listener.hear(level(HALF, 10_000));
+    assert!(heard[0][0] < 0.001, "a jump to {:?}", heard[0]);
+    assert_eq!(listener.loaded, Some((ReplayGainMode::Off, None)));
+}
+
+#[test]
+fn the_volume_limit_is_kept() {
+    let mut listener = Listener::new();
+    listener.settings.loud_ok = false;
+    let limit = 0.5 * volume_gain(listener.settings.wired_volume_limit());
+    assert!(limit < 0.4, "no limit to test");
+    listener.write(level(HALF, 20_000));
+    listener.until("nothing reaches the sink", |l| l.frames(0) > 0);
+    // Headphones that hold their own volume get full sound, but this is still
+    // the jack.
+    listener.output = AudioOutput::Bluetooth("01:02:03:04:05:06".into());
+    listener.tick(Instant::now());
+    let heard = listener.hear(level(HALF, 20_000));
+    assert_near(heard[0], [limit, limit]);
+    assert!(peak(&heard) < limit + 1e-4, "{} is too loud", peak(&heard));
+}
+
+#[test]
+fn the_equaliser_applies() {
+    let band = |gain_db| EqBand {
+        frequency_hz: 1000.0,
+        gain_db,
+        ..EqBand::default()
+    };
+    let heard = |peak, bands: Vec<EqBand>| {
+        let mut listener = Listener::new();
+        listener.settings.eq_enabled = !bands.is_empty();
+        listener.settings.eq_bands = bands;
+        listener.hear(sine(1000.0, peak, 40_000))
+    };
+    // The start, where a filter settles, is left out.
+    let loud = |heard: Vec<[f64; 2]>| loudness(&heard[10_000..30_000]);
+    let (flat, cut) = (
+        loud(heard(0.5, vec![])),
+        loud(heard(0.5, vec![band(-12.0)])),
+    );
+    let db = 20.0 * (cut / flat).log10();
+    assert!((db + 12.0).abs() < 0.5, "{db} dB");
+    // The limiter that music gets with it.
+    let boosted = peak(&heard(0.9, vec![band(12.0)]));
+    assert!((0.9..0.99).contains(&boosted), "a peak of {boosted}");
+
+    let mut listener = Listener::new();
+    listener.settings.eq_profile_on = true;
+    listener.settings.eq_profile = Some(EqProfile {
+        name: "Test".into(),
+        preamp_db: -6.0,
+        bands: vec![band(-12.0)],
+    });
+    // A band at 1000 Hz leaves a steady level alone.
+    let heard = listener.hear(level(HALF, 40_000));
+    let want = 0.5 * 10f64.powf(-6.0 / 20.0);
+    assert_near(heard[20_000], [want, want]);
+}
+
+#[test]
+fn the_speaker_gets_mono() {
+    let mut listener = Listener::new();
+    listener.speaker = true;
+    listener.settings.balance = 6;
+    let heard = listener.hear(sides(HALF, 0, 10_000));
+    assert!(listener.outlet.opened.lock().unwrap()[0].spec.speaker);
+    for got in heard {
+        assert_near(got, [0.25, 0.25]);
+    }
+}
+
+#[test]
+fn bluetooth_uses_its_own_rate() {
+    let mut listener = Listener::new();
+    listener.output = AudioOutput::Bluetooth("01:02:03:04:05:06".into());
+    listener.pcm = Some(BluetoothPcm {
+        object: "/org/bluealsa/hci0/dev_01_02_03_04_05_06/a2dp".into(),
+        device: "/org/bluez/hci0/dev_01_02_03_04_05_06".into(),
+        transport: "A2DP-source".into(),
+        mode: "sink".into(),
+        codec: Some("SBC".into()),
+        format: Some(0x8210),
+        rate: Some(48_000),
+        channels: Some(2),
+        transport_generation: 7,
+        ..BluetoothPcm::default()
+    });
+    let heard = listener.hear(level(HALF, 44_100));
+    let opened = listener.outlet.opened.lock().unwrap();
+    let spec = &opened[0].spec;
+    assert_eq!((spec.rate, spec.format), (48_000, PcmFormat::S16LE));
+    assert_eq!(spec.output, listener.output);
+    // One second is still one second.
+    assert!((47_900..48_100).contains(&heard.len()), "{}", heard.len());
+    assert_near(heard[24_000], [0.5, 0.5]);
+}
+
+#[test]
+fn quiet_drops_what_waits() {
+    let mut listener = Listener::new();
+    listener.outlet.slow.store(true, Ordering::Relaxed);
+    listener.write(level(HALF, 100_000));
+    listener.until("nothing reaches the sink", |l| l.frames(0) > 10);
+    listener.player.quiet(Instant::now());
+    listener.until("the sink is still open", |l| {
+        l.outlet.opened.lock().unwrap()[0].closed
+    });
+    let before = listener.frames(0);
+    assert!(before < 20_000, "{before} frames were played");
+    listener.outlet.slow.store(false, Ordering::Relaxed);
+    // Without a key, nothing more is played.
+    for _ in 0..20 {
+        listener.tick(Instant::now());
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(listener.outlet.asked(), 1);
+
+    // An app that has stopped, as it was told to.
+    let mut listener = Listener::new();
+    listener.outlet.slow.store(true, Ordering::Relaxed);
+    let written = listener.write(level(HALF, 12_000));
+    listener.until("nothing reaches the sink", |l| l.frames(0) > 10);
+    listener.player.quiet(Instant::now());
+    // All of it is read and thrown away before the key.
+    assert_eq!(written.recv_timeout(LIMIT), Ok(None));
+    listener.player.quiet(Instant::now());
+    listener.outlet.slow.store(false, Ordering::Relaxed);
+    listener.player.key();
+    listener.write(level(-HALF, 10_000));
+    listener.app = None;
+    listener.until("no sound after the key", |l| {
+        l.frames(1) > 0 && l.player.stream.is_none()
+    });
+    let opened = listener.outlet.opened.lock().unwrap();
+    let old = opened[1].frames.iter().filter(|frame| frame[0] > 0.0);
+    assert_eq!(old.count(), 0, "old sound came after the key");
+}
+
+#[test]
+fn the_music_hears_nothing_of_it() {
+    let mut listener = Listener::new();
+    let music = listener.outlet.playback().unwrap();
+    assert_eq!(listener.hear(level(HALF, 20_000)).len(), 20_000);
+    assert!(music.events.try_recv().is_err());
+    assert_eq!(music.audio_state()["state"], "stopped");
+    assert!(music.heard().is_none());
+}
+
+#[test]
+fn a_silent_app_keeps_no_output() {
+    let mut listener = Listener::new();
+    listener.tick(Instant::now());
+    assert!(listener.player.playback.is_none());
+    listener.hear(level(HALF, 10_000));
+    let ended = listener.player.ended.unwrap();
+    listener.tick(ended + KEPT - Duration::from_millis(1));
+    assert!(listener.player.playback.is_some());
+    listener.tick(ended + KEPT);
+    assert!(listener.player.playback.is_none());
+    assert!(listener.outlet.opened.lock().unwrap()[0].closed);
+}
+
+/// Has the test app, which plays a tone, installed as Clock in this folder.
+fn install_clock(root: &Folder) {
+    let test = std::env::current_exe().unwrap();
+    let program = test.ancestors().nth(2).unwrap().join("mogrix-testapp");
+    assert!(program.is_file(), "not built: {}", program.display());
+    let release = root.0.join("clock/1.0-00000000");
+    fs::create_dir_all(release.join("bin")).unwrap();
+    let manifest = serde_json::json!({
+        "schema": 1, "id": "clock", "name": "Clock", "version": "1.0",
+        "build": "00000000", "abi": 1, "arch": std::env::consts::ARCH,
+        "exec": "bin/run", "payload_size": 1,
+        "payload_sha256": "0".repeat(64), "sound": true,
+    });
+    fs::write(release.join("app.json"), manifest.to_string()).unwrap();
+    let run = release.join("bin/run");
+    let script = format!("#!/bin/sh\nexec '{}' sound\n", program.display());
+    let _starting = starting();
+    fs::write(&run, script).unwrap();
+    fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("1.0-00000000", root.0.join("clock/current")).unwrap();
+}
+
+#[test]
+fn a_sink_that_cannot_open_sends_quiet_and_says_so() {
+    let (root, outlet) = (Folder::new(), Pretend::new());
+    install_clock(&root);
+    outlet.broken.store(true, Ordering::Relaxed);
+    let mut apps = AppManager::new(root.0.clone(), None);
+    let (mut ui, mut m) = (Ui::default(), AppModel::default());
+    m.screen = Screen::Apps;
+    {
+        let _starting = starting();
+        let launch = AppsRequest::Launch("clock".into());
+        apps.request(&mut ui, &mut m, launch, Instant::now(), &outlet.log);
+    }
+    let mut loaded = None;
+    // How often there was something to say, by the end.
+    let mut said = 0;
+    let mut pass = |apps: &mut AppManager, ui: &mut Ui, m: &mut AppModel| {
+        let now = Instant::now();
+        apps.pass(ui, m, now, None, &outlet.log);
+        let output = Output {
+            output: &m.output,
+            speaker: false,
+            volume: 50,
+            settings: &m.settings,
+            start: apps.sound_waits().then_some(Ok(None)),
+            loaded: &mut loaded,
+            outlet: &outlet,
+            log: &outlet.log,
+        };
+        said += usize::from(apps.play(ui, output, now));
+        thread::sleep(Duration::from_millis(1));
+        said
+    };
+    let messages = || fs::read_to_string(root.0.join("state/clock/messages")).unwrap_or_default();
+    let quiets = || messages().lines().filter(|line| *line == "QUIET").count();
+
+    for round in 1..=2 {
+        let end = Instant::now() + LIMIT;
+        while quiets() < round || !ui.apps.has_frame {
+            pass(&mut apps, &mut ui, &mut m);
+            assert!(Instant::now() < end, "no QUIET: nothing reaches the sink");
+        }
+        assert_eq!(ui.notice, "Clock has no sound: no such device");
+        ui.notice.clear();
+        // The app plays on, and that is the end of it.
+        for _ in 0..50 {
+            assert_eq!(pass(&mut apps, &mut ui, &mut m), round);
+        }
+        assert_eq!((outlet.asked(), quiets()), (round, round));
+        assert_eq!(ui.notice, "");
+        // The next key lets it try again.
+        for input in [NormalizedInput::Press, NormalizedInput::Release] {
+            let input = input(PhysicalControl::Select);
+            let (now, mut active) = (Instant::now(), Instant::now());
+            apps.button(&ui, &m, input, now, &mut active, &mut || ());
+        }
+    }
 }
