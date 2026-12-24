@@ -351,8 +351,15 @@ impl AppManager {
     }
 
     fn start(&self, app: Installed, now: Instant) -> io::Result<(Session, Option<AppPlayer>)> {
+        let mut session = Session::start(self.spec(app)?, now)?;
+        let sound = session.take_sound().map(AppSound::start).transpose()?;
+        Ok((session, sound.map(AppPlayer::new)))
+    }
+
+    /// What the app is started with.
+    fn spec(&self, app: Installed) -> io::Result<SpawnSpec> {
         let state_dir = self.state_dir(&app.manifest.id)?;
-        let spec = SpawnSpec {
+        Ok(SpawnSpec {
             program: app.program,
             args: Vec::new(),
             app_dir: app.folder,
@@ -361,10 +368,7 @@ impl AppManager {
             user: self.user,
             max_processes: self.user.map(|_| PROCESS_LIMIT),
             sound: app.manifest.sound,
-        };
-        let mut session = Session::start(spec, now)?;
-        let sound = session.take_sound().map(AppSound::start).transpose()?;
-        Ok((session, sound.map(AppPlayer::new)))
+        })
     }
 
     /// The app's own folder, made if need be. The modes are set, not left to

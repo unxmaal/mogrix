@@ -4,12 +4,13 @@
 //! Time limits are reached by passing a later `now`; the waits for the app's
 //! process are real and have a deadline.
 use super::{apply, AppManager, Change};
-use mogrix_apphost::spawn::{spawn, SpawnSpec};
+use mogrix_apphost::catalog;
+use mogrix_apphost::spawn::{spawn, SpawnSpec, User};
 use reborn_core::{AppModel, Screen};
 use reborn_ui::Ui;
 use std::{
     fs,
-    os::unix::fs::{symlink, PermissionsExt},
+    os::unix::fs::{symlink, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -401,6 +402,23 @@ fn state_folder_is_reachable_under_umask_077() {
     };
     let log = fs::read_to_string(folder.0.join("log")).unwrap();
     assert!(status.success() && log.contains("1 passed"), "{log}");
+}
+
+#[test]
+fn an_app_may_have_64_processes() {
+    let player = Player::new();
+    player.install("clock", "Clock", "good");
+    let root = player.folder.0.clone();
+    // The limit is only for an app with a user of its own. Ours will do, as the
+    // state folder can be given to it without being root.
+    let ours = fs::metadata(&root).unwrap();
+    let user = User {
+        uid: ours.uid(),
+        gid: ours.gid(),
+    };
+    let apps = AppManager::new(root.clone(), Some(user));
+    let app = catalog::installed(&root).remove(0);
+    assert_eq!(apps.spec(app).unwrap().max_processes, Some(64));
 }
 
 #[test]

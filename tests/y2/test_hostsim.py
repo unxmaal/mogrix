@@ -489,10 +489,15 @@ def test_app_starts_as_the_contract_says(home, monkeypatch):
     assert report["pid"] == report["group"] == [str(pid)]
     assert str(os.getpgrp()) != str(pid)
     limits = sorted(report["limit"])
-    assert "nofile 64 64" in limits and "core 0 0" in limits
+    assert "core 0 0" in limits
     ours = Path("/proc/self/limits").read_text().split("Max processes")[1].split()
     assert f"nproc {ours[0]} {ours[1]}" in limits
     assert report["NoNewPrivs"] == ["1"]
+
+
+def test_an_app_may_open_256_files(home):
+    _, report = report_of(home)
+    assert "nofile 256 256" in report["limit"]
 
 
 def test_the_app_starts_with_no_signal_ignored_or_blocked(home):

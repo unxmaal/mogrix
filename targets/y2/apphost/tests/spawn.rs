@@ -311,7 +311,7 @@ fn own_process_group() {
 }
 
 #[test]
-fn limits_are_set() {
+fn an_app_may_open_256_files() {
     let folder = Folder::new();
     let report = report_of(testapp(&folder.0), &folder);
     let limits: BTreeSet<&str> = values(&report, "limit").into_iter().collect();
@@ -325,7 +325,7 @@ fn limits_are_set() {
     let nproc = format!("nproc {} {}", ours.next().unwrap(), ours.next().unwrap());
     assert_eq!(
         limits,
-        BTreeSet::from(["nofile 64 64", "core 0 0", nproc.as_str()])
+        BTreeSet::from(["nofile 256 256", "core 0 0", nproc.as_str()])
     );
 }
 
@@ -348,7 +348,7 @@ fn the_app_is_ended_before_reborn() {
     let ours = fs::read_to_string(ADJ).unwrap();
     assert_ne!(ours.trim(), "800", "this test proves nothing");
     // More open files than an app may have, as Reborn can have.
-    let _many: Vec<_> = (0..80).map(|_| fs::File::open(ADJ).unwrap()).collect();
+    let _many: Vec<_> = (0..300).map(|_| fs::File::open(ADJ).unwrap()).collect();
     let mut app = spawn(shell(&folder.0, &format!("exec cat {ADJ}"))).unwrap();
     finish_with_0(&mut app, &folder);
     assert_eq!(folder.read("app.log").trim(), "800");
