@@ -1028,3 +1028,40 @@ text_replacements:
                   self.playback.stop_and_wait(self.model.generation)?;
                   self.apps.release_sound(Instant::now())?;
     expected_count: 1
+
+  # Media buttons for an app that has sound (task N7), where they come past `app_input`: from
+  # Bluetooth headphones and from the control socket.
+  - file: app/reborn/src/main_loop.rs
+    match: |2
+                      if let Some(action) = request.semantic(&rt.model) {
+    replace: |2
+                      // Whatever Reborn's own music is doing (mogrix).
+                      if rt.app_remote(request) {
+                          continue;
+                      }
+                      if let Some(action) = request.semantic(&rt.model) {
+    expected_count: 1
+  - file: app/reborn/src/main_loop.rs
+    match: |2
+                          let effect = rt.ui.model_action(&mut rt.model, action);
+                          rt.dirty.mark_render();
+    replace: |2
+                          let effect = if rt.app_action(action) {
+                              Effect::None
+                          } else {
+                              rt.ui.model_action(&mut rt.model, action)
+                          };
+                          rt.dirty.mark_render();
+    expected_count: 1
+  - file: app/reborn/src/runtime/idle.rs
+    match: |2
+                  PlaybackAction::Next => self.effect(Effect::NextTrack),
+                  PlaybackAction::Previous => self.effect(Effect::PreviousTrack),
+    replace: |2
+                  PlaybackAction::Next if self.app_action(reborn_core::Action::NextTrack) => Ok(()),
+                  PlaybackAction::Previous if self.app_action(reborn_core::Action::PreviousTrack) => {
+                      Ok(())
+                  }
+                  PlaybackAction::Next => self.effect(Effect::NextTrack),
+                  PlaybackAction::Previous => self.effect(Effect::PreviousTrack),
+    expected_count: 1

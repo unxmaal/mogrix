@@ -6,17 +6,30 @@ use NormalizedInput::{Cancel, LongPress, Press, Release, Repeat};
 use NormalizedInput::{WheelClockwise, WheelCounterClockwise};
 use PhysicalControl::{Back, Next, PlayPause, Power, Previous, Select, VolumeDown, VolumeUp};
 
-/// The player as an app has it: no dialog, screen on.
+/// The player as an app without sound has it: no dialog, screen on.
 fn app(input: &mut AppInput, event: NormalizedInput) -> Vec<Routed> {
-    input.route(event, false, false)
+    input.route(event, false, false, false)
 }
 
 fn dialog(input: &mut AppInput, event: NormalizedInput) -> Vec<Routed> {
-    input.route(event, true, false)
+    input.route(event, false, true, false)
 }
 
 fn dark(input: &mut AppInput, event: NormalizedInput) -> Vec<Routed> {
-    input.route(event, false, true)
+    input.route(event, false, false, true)
+}
+
+/// The same three for an app that has sound.
+fn sound_app(input: &mut AppInput, event: NormalizedInput) -> Vec<Routed> {
+    input.route(event, true, false, false)
+}
+
+fn sound_dialog(input: &mut AppInput, event: NormalizedInput) -> Vec<Routed> {
+    input.route(event, true, true, false)
+}
+
+fn sound_dark(input: &mut AppInput, event: NormalizedInput) -> Vec<Routed> {
+    input.route(event, true, false, true)
 }
 
 fn key(key: Key, down: bool) -> Routed {
@@ -300,4 +313,54 @@ fn a_fast_turn_is_not_accelerated() {
         app(&mut input, WheelCounterClockwise(3)),
         [Routed::Wheel(-1)]
     );
+}
+
+#[test]
+fn media_buttons_are_keys_of_a_sound_app() {
+    let mut input = AppInput::default();
+    for (control, media) in [
+        (PlayPause, Key::PlayPause),
+        (Next, Key::Next),
+        (Previous, Key::Previous),
+    ] {
+        for route in [sound_app, sound_dialog, sound_dark] {
+            assert_eq!(route(&mut input, Press(control)), [key(media, true)]);
+            // Held, it is the app's to make something of: no seek, and hiding
+            // the app does not release it.
+            for held in [Repeat(control), LongPress(control), Repeat(control)] {
+                assert_eq!(route(&mut input, held), NOTHING, "{held:?}");
+                assert_eq!(input.blocked(), NOTHING, "{held:?}");
+            }
+            assert!(input.owns(Release(control)));
+            assert_eq!(route(&mut input, Release(control)), [key(media, false)]);
+            assert!(!input.owns(Release(control)));
+        }
+        // It cannot be taken back, so it comes up.
+        assert_eq!(sound_app(&mut input, Press(control)), [key(media, true)]);
+        assert_eq!(sound_app(&mut input, Cancel(control)), [key(media, false)]);
+    }
+}
+
+#[test]
+fn a_media_button_stays_with_whoever_saw_it_go_down() {
+    // Down in an app with sound, up when another one or none is there.
+    let mut input = AppInput::default();
+    assert_eq!(sound_app(&mut input, Press(Next)), [key(Key::Next, true)]);
+    assert_eq!(app(&mut input, LongPress(Next)), NOTHING);
+    assert_eq!(app(&mut input, Release(Next)), [key(Key::Next, false)]);
+    // Down for the music, up in an app with sound.
+    assert_eq!(app(&mut input, Press(Next)), NOTHING);
+    assert_eq!(
+        sound_app(&mut input, Release(Next)),
+        music(Effect::NextTrack)
+    );
+
+    // Forgotten buttons come up first, once.
+    for control in [Next, PlayPause] {
+        sound_app(&mut input, Press(control));
+    }
+    let released = [key(Key::PlayPause, false), key(Key::Next, false)];
+    assert_eq!(input.reset(), released);
+    assert_eq!(input.reset(), NOTHING);
+    assert_eq!(sound_app(&mut input, Release(Next)), reborn());
 }
