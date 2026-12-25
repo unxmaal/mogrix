@@ -402,7 +402,6 @@ fn hooks_are_applied() {
     assert_eq!(run.matches(party).count(), 1);
     let body = source.split("fn observations(").nth(1).unwrap();
     let body = body.split(" fn ").next().unwrap();
-    let hook = "workload::playback_class( matches!( rt.model.playback, \
-                PlaybackState::Playing | PlaybackState::Buffering ) || rt.apps.sounding(),";
+    let hook = "workload::playback_class( rt.audible(),";
     assert_eq!(body.matches(hook).count(), 1);
 }

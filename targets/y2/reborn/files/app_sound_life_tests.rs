@@ -549,6 +549,7 @@ fn runtime(
         bt_idle_off: false,
         awake_published: None,
         parties: Default::default(),
+        sound: Default::default(),
         log,
         root,
     }

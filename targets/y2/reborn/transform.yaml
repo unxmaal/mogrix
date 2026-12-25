@@ -1087,7 +1087,7 @@ text_replacements:
     expected_count: 1
 
   # An app that can be heard (task N8), where Reborn's parties (task R22, below) are not enough:
-  # Power on the app's own screen only darkens, and it counts for loud listening and the clock.
+  # Power on the app's own screen only darkens, and it counts for loud listening.
   - file: app/reborn/src/runtime/effects/platform.rs
     match: |2
           pub(crate) fn on_platform(&mut self, task: reborn_core::PlatformTask) -> Result<(), String> {
@@ -1104,28 +1104,21 @@ text_replacements:
     expected_count: 1
   - file: app/reborn/src/runtime/audio.rs
     match: |2
-                  && self.model.playback == PlaybackState::Playing
+                      || self.sound.sounding(Instant::now()))
                   && s.volume > s.hp_level.safe_volume();
     replace: |2
-                  && (self.model.playback == PlaybackState::Playing || self.apps.sounding())
+                      || self.sound.sounding(Instant::now())
+                      || self.apps.sounding())
                   && s.volume > s.hp_level.safe_volume();
-    expected_count: 1
-  - file: app/reborn/src/main_loop.rs
-    match: |2
-                          ),
-                          rt.crossfade_heavy() || xrun_heavy,
-    replace: |2
-                          ) || rt.apps.sounding(),
-                          rt.crossfade_heavy() || xrun_heavy,
     expected_count: 1
   # The owner's sleep timer ends an app's sound too.
   - file: app/reborn/src/sleep_timer.rs
     match: |2
-                          self.pause();
+                      if self.sound.quiet(Quiet::SleepTimer) || playing {
                           self.ui.flash("Sleep timer paused playback");
                       }
     replace: |2
-                          self.pause();
+                      if self.sound.quiet(Quiet::SleepTimer) || playing {
                           self.ui.flash("Sleep timer paused playback");
                       }
                       self.sleep_timer_quiets_app();
@@ -1154,9 +1147,9 @@ text_replacements:
   # A Play that waited for these headphones was the app's.
   - file: app/reborn/src/runtime/transport.rs
     match: |2
-                  .is_some_and(|lost| lost.play.is_some() && lost.is(&out));
+                  && !self.sound.taken();
     replace: |2
-                  .is_some_and(|lost| lost.play.is_some() && lost.is(&out))
+                  && !self.sound.taken()
                   && !self.apps.has_sound();
               self.apps.output_chosen();
     expected_count: 1
@@ -1188,11 +1181,11 @@ text_replacements:
     expected_count: 1
   - file: app/reborn/src/main_loop.rs
     match: |2
-              parties: Default::default(),
+              sound: Default::default(),
           };
           rt.model.library.shelf = books::load_shelf(&root.join("state/books.json"));
     replace: |2
-              parties: Default::default(),
+              sound: Default::default(),
           };
           // Our apps are asked with the other parties (mogrix).
           rt.parties.add(Box::new(rt.apps.party()));

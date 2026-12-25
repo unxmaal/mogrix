@@ -1081,7 +1081,7 @@ impl Runtime {
     /// Once no app is open, also after one that did not start: the music that
     /// was paused for it goes on, unless the app made a sound, someone has
     /// paused it since, or it would now play out loud.
-    fn music_goes_on(&mut self) {
+    fn app_gives_music_back(&mut self) {
         if self.apps.app_open() || self.sleep_prepared {
             return;
         }
@@ -1149,7 +1149,7 @@ impl Runtime {
                 lost.play = None;
             }
         }
-        self.music_goes_on();
+        self.app_gives_music_back();
     }
 
     /// Hands the app's sound what `load` would play music with.
