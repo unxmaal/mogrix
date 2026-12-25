@@ -25,6 +25,7 @@ fn file(id: &str, name: &str, version: &str) -> WaitingRow {
         id: id.into(),
         name: name.into(),
         version: version.into(),
+        unchecked: false,
         size: 3_400_000,
     }
 }
@@ -709,4 +710,34 @@ fn the_marked_row_stays_marked_when_a_file_appears() {
         let launch = Effect::Apps(AppsRequest::Launch(id.into()));
         assert_eq!(press(&mut ui, &mut m), launch, "at once, on what is marked");
     }
+}
+
+#[test]
+fn an_unchecked_file_says_so() {
+    const SAID: &str = "Could not check this file. Go to Home and open Apps again.";
+    let new = file("chess", "Chess", "0.9");
+    let unchecked = WaitingRow {
+        path: new.path.clone(),
+        name: "chess-0.9.run".into(),
+        unchecked: true,
+        size: new.size,
+        ..WaitingRow::default()
+    };
+    let (mut ui, mut m) = on_apps(&[], std::slice::from_ref(&unchecked));
+    assert_eq!(rows(&ui, &m), ["chess-0.9.run | Not checked yet"]);
+    assert_eq!(press(&mut ui, &mut m), Effect::None);
+    assert_eq!(m.navigation.modal, None, "there is nothing to confirm");
+    assert_eq!(ui.notice, SAID);
+    hold(&mut ui, &mut m);
+    assert_eq!(m.navigation.modal, None);
+
+    // A question that is open when the check fails goes, and installs nothing.
+    let (mut ui, mut m) = on_apps(&[], std::slice::from_ref(&new));
+    press(&mut ui, &mut m);
+    turn(&mut ui, &mut m);
+    assert_eq!(choices(&ui, &m), ["Cancel", "Install"]);
+    ui.set_waiting(&mut m, vec![unchecked]);
+    assert_eq!(m.navigation.modal, None);
+    assert_eq!(press(&mut ui, &mut m), Effect::None);
+    assert_eq!(ui.apps.installing, None);
 }

@@ -25,6 +25,8 @@ pub enum Trust {
     Trusted(Manifest),
     /// It cannot be installed. Nothing the file says of itself may be shown.
     Untrusted,
+    /// The check could not be done. As `Untrusted`, until it can be.
+    Unchecked,
 }
 
 /// A `.run` file that waits to be installed.
@@ -41,7 +43,7 @@ impl Waiting {
     pub fn name(&self) -> String {
         match &self.trust {
             Trust::Trusted(manifest) => manifest.name.clone(),
-            Trust::Untrusted => self.file_name(),
+            Trust::Untrusted | Trust::Unchecked => self.file_name(),
         }
     }
 
@@ -57,7 +59,7 @@ impl Waiting {
     fn version(&self) -> &str {
         match &self.trust {
             Trust::Trusted(manifest) => &manifest.version,
-            Trust::Untrusted => "",
+            Trust::Untrusted | Trust::Unchecked => "",
         }
     }
 }
@@ -76,18 +78,27 @@ fn hides_text(c: char) -> bool {
 /// whose names do not start with a dot count. A file that is too short, is not
 /// as long as its signed manifest says, or cannot be read is left out. One that
 /// the key did not sign, or whose manifest cannot be used here, is given as
-/// untrusted; so are all if the key or `openssl` fails.
+/// untrusted. One that could not be checked, as the key or `openssl` failed, is
+/// given as unchecked.
 ///
 /// The files are taken in the order of `roots`, then of their paths: the first
 /// `MAX_WAITING` that are offered, of at most `MAX_CHECKED` that are checked.
 /// Only the first `MAX_ENTRIES` entries of a folder, as the file system lists
 /// them, are looked at.
 pub fn waiting(roots: &[&Path], key: &Path) -> Vec<Waiting> {
+    waiting_with(roots, |path| Bundle::header(path, key))
+}
+
+/// `waiting` with another reading of a file's header, for tests.
+pub fn waiting_with(
+    roots: &[&Path],
+    header: impl Fn(&Path) -> Result<Manifest, BundleError>,
+) -> Vec<Waiting> {
     let mut found: Vec<Waiting> = roots
         .iter()
         .flat_map(|root| runs(root))
         .take(MAX_CHECKED)
-        .filter_map(|path| check(path, key))
+        .filter_map(|path| check(path, &header))
         .take(MAX_WAITING)
         .collect();
     found.sort_by_cached_key(|w| {
@@ -143,8 +154,11 @@ fn is_run_name(name: &OsStr) -> bool {
 }
 
 /// What to say of the file at `path`, or `None` to say nothing of it.
-fn check(path: PathBuf, key: &Path) -> Option<Waiting> {
-    let (size, trust) = match Bundle::header(&path, key) {
+fn check(
+    path: PathBuf,
+    header: impl Fn(&Path) -> Result<Manifest, BundleError>,
+) -> Option<Waiting> {
+    let (size, trust) = match header(&path) {
         Ok(manifest) => (
             HEADER_LEN as u64 + manifest.payload_size,
             Trust::Trusted(manifest),
@@ -156,7 +170,13 @@ fn check(path: PathBuf, key: &Path) -> Option<Waiting> {
             | BundleError::TooShort
             | BundleError::WrongSize { .. },
         ) => return None,
-        Err(_) => (fs::symlink_metadata(&path).ok()?.len(), Trust::Untrusted),
+        Err(error) => {
+            let trust = match error {
+                BundleError::BadSignature | BundleError::Manifest(_) => Trust::Untrusted,
+                _ => Trust::Unchecked,
+            };
+            (fs::symlink_metadata(&path).ok()?.len(), trust)
+        }
     };
     Some(Waiting { path, size, trust })
 }

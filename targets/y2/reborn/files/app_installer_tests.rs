@@ -660,6 +660,7 @@ fn waiting_files_reach_the_ui() {
         id: "clock".into(),
         name: "Clock".into(),
         version: "1".into(),
+        unchecked: false,
         size,
     };
     // Nothing that an unsigned file says of itself is shown.
@@ -1040,4 +1041,103 @@ fn a_file_that_is_gone_leaves_the_list() {
     assert_eq!(shop.install(&newer), OTHER);
     shop.until("the look", |s| s.player.ui.apps.waiting.len() == 1);
     assert_eq!(shop.listed(), ["Clock 1"]);
+}
+
+/// What the Apps screen says of each row: `label | secondary`.
+fn rows(shop: &Shop) -> Vec<String> {
+    let rows = shop.player.ui.rows(&shop.player.model, &[]).into_iter();
+    rows.map(|r| format!("{} | {}", r.label, r.secondary))
+        .collect()
+}
+
+/// One pass at `now`. True if it sent the installer to look at storage.
+fn looks_at(shop: &mut Shop, now: Instant) -> bool {
+    let p = &mut shop.player;
+    assert!(p.apps.installer.idle());
+    p.apps.pass(&mut p.ui, &mut p.model, now, None, &shop.log);
+    !p.apps.installer.idle()
+}
+
+/// Lets the look under way end. Gives the times just before and after its news
+/// was taken.
+fn answer(shop: &mut Shop) -> (Instant, Instant) {
+    let end = Instant::now() + LIMIT;
+    loop {
+        let before = Instant::now();
+        shop.pass();
+        if shop.player.apps.installer.idle() {
+            return (before, Instant::now());
+        }
+        assert!(before < end, "timed out waiting for the look");
+        sleep(2 * MS);
+    }
+}
+
+#[test]
+fn an_unchecked_file_is_looked_at_again() {
+    const AGAIN: Duration = Duration::from_secs(5);
+    let mut shop = Shop::with_clock();
+    let newer = shop.clock("2");
+    // The key that the installer is to read is not there.
+    let key = shop.storage.0.join("player.pub");
+    let at = key.clone();
+    shop.set_places(|places| places.key = at);
+    shop.player.model.screen = Screen::Apps;
+    shop.request(AppsRequest::Refresh);
+    let (before, mut after) = answer(&mut shop);
+    let not_yet = [
+        "clock-1.run | Not checked yet",
+        "clock-2.run | Not checked yet",
+        "Clock | 1",
+    ];
+    assert_eq!(rows(&shop), not_yet);
+    // The installer, given the path, does not take it either.
+    shop.install(&newer);
+    assert_eq!(shop.version("clock"), "1");
+    shop.look();
+    after = after.max(Instant::now());
+
+    // Three looks of its own, each 5 seconds after the last, and no more.
+    let mut from = after;
+    assert!(!looks_at(&mut shop, before + AGAIN - MS), "too soon");
+    for n in 1..=3 {
+        assert!(looks_at(&mut shop, from + AGAIN), "look {n}");
+        let (_, after) = answer(&mut shop);
+        assert!(!looks_at(&mut shop, after + AGAIN - Duration::from_secs(1)));
+        from = after;
+    }
+    assert!(!looks_at(&mut shop, from + AGAIN), "a fourth look");
+    assert!(!looks_at(&mut shop, from + 100 * AGAIN));
+
+    // A visit counts anew. Elsewhere and in the dark none comes by itself.
+    shop.look();
+    let after = Instant::now();
+    for screen in [Screen::Home, Screen::Settings, Screen::NowPlaying] {
+        shop.look();
+        shop.player.model.screen = screen;
+        assert!(!looks_at(&mut shop, Instant::now() + AGAIN), "{screen:?}");
+        shop.player.model.screen = Screen::Apps;
+    }
+    shop.look();
+    shop.player.model.screen_off = true;
+    assert!(!looks_at(&mut shop, after + 100 * AGAIN), "in the dark");
+    shop.player.model.screen_off = false;
+
+    // Nothing is left to look at once the files are gone.
+    let bytes = fs::read(&newer).unwrap();
+    fs::remove_file(&newer).unwrap();
+    fs::remove_file(shop.storage.0.join("Apps/clock-1.run")).unwrap();
+    assert!(looks_at(&mut shop, Instant::now() + AGAIN));
+    let (_, after) = answer(&mut shop);
+    assert!(!looks_at(&mut shop, after + AGAIN), "the files are gone");
+
+    // A good result shows Update.
+    fs::write(&newer, bytes).unwrap();
+    shop.look();
+    assert_eq!(rows(&shop), ["clock-2.run | Not checked yet", "Clock | 1"]);
+    fs::copy(shop.key.public(), &key).unwrap();
+    assert!(looks_at(&mut shop, Instant::now() + AGAIN));
+    let (_, after) = answer(&mut shop);
+    assert_eq!(rows(&shop), ["Clock | Update", "Clock | 1"]);
+    assert!(!looks_at(&mut shop, after + AGAIN), "all is checked");
 }

@@ -27,6 +27,8 @@ pub struct WaitingRow {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// The file could not be checked. It is then not `trusted`.
+    pub unchecked: bool,
     /// The file's length in bytes.
     pub size: u64,
 }
@@ -370,6 +372,9 @@ impl AppsView {
         if self.installing.as_ref() == Some(&file.path) {
             return "Installing…".into();
         }
+        if file.unchecked {
+            return "Not checked yet".into();
+        }
         if !file.trusted {
             return "Not signed".into();
         }
@@ -512,7 +517,9 @@ impl Ui {
         }
         let file = self.apps.offered().find(|w| file_key(w) == key).cloned();
         if let Some(file) = file {
-            if !file.trusted {
+            if file.unchecked {
+                self.flash("Could not check this file. Go to Home and open Apps again.");
+            } else if !file.trusted {
                 self.flash("This app isn't signed for this player");
             } else if self.apps.busy() {
                 self.flash(self.apps.busy_line());

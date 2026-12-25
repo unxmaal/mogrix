@@ -1,7 +1,9 @@
 #![cfg(feature = "testkit")]
 
 use mogrix_apphost::bundle::{Bundle, BundleError};
-use mogrix_apphost::inbox::{waiting, Trust, Waiting, MAX_ENTRIES, MAX_WAITING, STORAGE};
+use mogrix_apphost::inbox::{
+    waiting, waiting_with, Trust, Waiting, MAX_ENTRIES, MAX_WAITING, STORAGE,
+};
 use mogrix_apphost::testkit::{Builder, TestKey};
 use std::ffi::OsStr;
 use std::fs::{self, Permissions};
@@ -55,6 +57,25 @@ impl Test {
         let path = self.dir.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// A stand-in for `openssl`. Written by another process, so no thread here
+    /// holds it open for writing when one forks.
+    fn program(&self, name: &str, body: &str) -> PathBuf {
+        let path = self.dir.join(name);
+        let script = format!("#!/bin/sh\\n{body}\\n");
+        assert!(Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf \"$1\" >\"$2\" && chmod 700 \"$2\"",
+                "sh",
+                &script
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
         path
     }
 
@@ -229,7 +250,7 @@ fn without_the_key_nothing_is_trusted() {
     t.put("internal/Apps/a.run", &t.good("Alpha", "1"));
     let found = waiting(&[&t.internal()], &t.dir.join("no-key"));
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].trust, Trust::Untrusted);
+    assert_eq!(found[0].trust, Trust::Unchecked);
     assert_eq!(found[0].name(), "a.run");
 }
 
@@ -379,21 +400,7 @@ fn header_does_not_read_the_payload() {
 fn a_signature_check_that_hangs_is_given_up() {
     let t = Test::new();
     let path = t.put("a.run", &t.good("Alpha", "1"));
-    // Written by another process, so no thread here holds it open for writing
-    // when one forks.
-    let openssl = t.dir.join("openssl");
-    let script = "#!/bin/sh\\n[ \"$1\" = pkeyutl ] && exec sleep 30\\nexit 1\\n";
-    assert!(Command::new("/bin/sh")
-        .args([
-            "-c",
-            "printf \"$1\" >\"$2\" && chmod 700 \"$2\"",
-            "sh",
-            script
-        ])
-        .arg(&openssl)
-        .status()
-        .unwrap()
-        .success());
+    let openssl = t.program("openssl", "[ \"$1\" = pkeyutl ] && exec sleep 30\\nexit 1");
     let error = Bundle::open_with(&path, t.key.public(), &openssl).unwrap_err();
     assert!(
         matches!(&error, BundleError::Openssl(e) if e.kind() == ErrorKind::TimedOut),
@@ -406,4 +413,40 @@ fn a_signature_check_that_hangs_is_given_up() {
 #[test]
 fn looks_where_usb_copies_go() {
     assert_eq!(STORAGE, ["/media/internal/music", "/media/sd"]);
+}
+
+#[test]
+fn a_check_that_fails_is_unchecked_not_untrusted() {
+    let t = Test::new();
+    let bytes = t.good("Trust Me", "6.6.6");
+    t.put("internal/Apps/a.run", &bytes);
+    let unchecked = |found: &[Waiting], what: &str| {
+        assert_eq!(found.len(), 1, "{what}");
+        assert_eq!(found[0].trust, Trust::Unchecked, "{what}");
+        // Nothing that the file says of itself.
+        assert_eq!(found[0].name(), "a.run", "{what}");
+        assert_eq!(found[0].size, bytes.len() as u64, "{what}");
+    };
+    let with = |openssl: &Path| {
+        waiting_with(&[&t.internal()], |path| {
+            Bundle::open_with(path, t.key.public(), openssl).map(|b| b.manifest().clone())
+        })
+    };
+    // The last takes as long as `openssl` is given.
+    for (what, openssl) in [
+        ("cannot start", t.dir.join("no-openssl")),
+        ("killed", t.program("killed", "kill -9 $$")),
+        ("too slow", t.program("slow", "exec sleep 30")),
+    ] {
+        unchecked(&with(&openssl), what);
+    }
+    unchecked(&waiting(&[&t.internal()], &t.dir.join("no-key")), "no key");
+
+    // `openssl` did its job and said no.
+    let found = with(&t.program("refuses", "exit 1"));
+    assert_eq!(found[0].trust, Trust::Untrusted);
+    let mut changed = bytes.clone();
+    changed[SIGNATURE] ^= 1;
+    t.put("internal/Apps/a.run", &changed);
+    assert_eq!(t.waiting()[0].trust, Trust::Untrusted);
 }
