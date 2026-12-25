@@ -165,6 +165,25 @@ fn an_app_starts_only_once_it_is_admitted() {
 }
 
 #[test]
+fn an_app_admitted_before_a_sleep_starts_after_the_wake() {
+    let mut reborn = Reborn::new();
+    install(&reborn, true, SILENT);
+    let _starting = starting();
+    ask(&mut reborn);
+    reborn.rt.sound_tick();
+    // The sleep is prepared between Reborn's pass and ours.
+    reborn.rt.sleep_prepared = true;
+    reborn.rt.apps_pass();
+    a_while(&mut reborn);
+    assert!(
+        !reborn.rt.apps.has_sound() && !ran(&reborn),
+        "started asleep"
+    );
+    reborn.rt.sleep_prepared = false;
+    until(&mut reborn, "the app", |r| r.rt.apps.has_sound());
+}
+
+#[test]
 fn an_app_that_does_not_start_leaves() {
     let mut reborn = Reborn::playing();
     // It cannot have its folder.
