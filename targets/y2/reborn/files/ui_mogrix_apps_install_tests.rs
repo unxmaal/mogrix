@@ -162,10 +162,10 @@ fn waiting_file_is_listed_as_install_or_update() {
     let newer = file("lbreakouthd", "LBreakoutHD", "1.3");
     let (mut ui, mut m) = on_apps(&[breakout()], &[new.clone(), newer.clone(), untrusted()]);
     let expected = [
-        "LBreakoutHD | 1.2.4",
         "Chess | Install",
         "LBreakoutHD | Update",
         "odd.run | Not signed",
+        "LBreakoutHD | 1.2.4",
     ];
     assert_eq!(rows(&ui, &m), expected);
     for skin in skins() {
@@ -176,9 +176,9 @@ fn waiting_file_is_listed_as_install_or_update() {
     let newest = file("lbreakouthd", "LBreakoutHD", "1.4");
     ui.set_waiting(&mut m, vec![newer, newest]);
     let expected = [
-        "LBreakoutHD | 1.2.4",
         "LBreakoutHD | Update 1.3",
         "LBreakoutHD | Update 1.4",
+        "LBreakoutHD | 1.2.4",
     ];
     assert_eq!(rows(&ui, &m), expected);
 }
@@ -269,6 +269,7 @@ fn untrusted_cannot_be_installed() {
 #[test]
 fn hold_select_offers_remove() {
     let (mut ui, mut m) = on_apps(&[breakout()], &[file("chess", "Chess", "0.9")]);
+    focus(&mut ui, &mut m, "LBreakoutHD");
     hold(&mut ui, &mut m);
     assert_eq!(m.navigation.modal, Some(Modal::ContextMenu));
     assert_eq!(choices(&ui, &m), ["Remove"]);
@@ -382,7 +383,7 @@ fn nothing_more_is_offered_while_installing() {
     let other = file("go", "Go", "2");
     let (mut ui, mut m) = on_apps(&[breakout()], &[new.clone(), other]);
     ui.apps.installing = Some(new.path.clone());
-    let expected = ["LBreakoutHD | 1.2.4", "Chess | Installing…", "Go | Install"];
+    let expected = ["Chess | Installing…", "Go | Install", "LBreakoutHD | 1.2.4"];
     assert_eq!(rows(&ui, &m), expected);
     for row in ["Chess", "Go"] {
         focus(&mut ui, &mut m, row);
@@ -524,7 +525,15 @@ fn the_longest_words_are_whole() {
         );
         inside(&ui, &m);
         back(&mut ui, &mut m);
-        focus(&mut ui, &mut m, LONG_NAME);
+        // The file's row has the same name, so the app's is found by its key.
+        let rows = ui.rows(&m, &[]);
+        let at = rows.iter().position(|r| r.key == "app:long").unwrap();
+        while m.navigation.focus < at {
+            turn(&mut ui, &mut m);
+        }
+        while m.navigation.focus > at {
+            ui.model_action(&mut m, Action::WheelCounterClockwise(1));
+        }
         hold(&mut ui, &mut m);
         if ui.skin.is_none() {
             assert_drawn(&ui, &m, &["Options", LONG_NAME, "Remove"]);
@@ -568,7 +577,7 @@ fn listed(installed: &str, waiting: &str) -> Vec<String> {
 }
 
 fn assert_offered(installed: &str, waiting: &str) {
-    let expected = [format!("Chess | {installed}"), "Chess | Update".into()];
+    let expected = ["Chess | Update".into(), format!("Chess | {installed}")];
     assert_eq!(listed(installed, waiting), expected, "{waiting:?} waits");
 }
 
@@ -595,13 +604,15 @@ fn an_older_file_is_not_offered() {
     // It does not count when rows are told apart by version.
     let (old, new) = (file("chess", "Chess", "1.2"), file("chess", "Chess", "1.4"));
     let (mut ui, mut m) = on_apps(&[app("chess", "Chess", "1.3")], &[old.clone(), new]);
-    assert_eq!(rows(&ui, &m), ["Chess | 1.3", "Chess | Update"]);
+    assert_eq!(rows(&ui, &m), ["Chess | Update", "Chess | 1.3"]);
     // One that is being installed stays.
     ui.apps.installing = Some(old.path.clone());
     let shown = rows(&ui, &m);
-    assert_eq!(shown[1], "Chess | Installing…", "{shown:?}");
+    assert_eq!(shown[0], "Chess | Installing…", "{shown:?}");
     // With only an older file, Home's Apps row still leads to the app.
     ui.apps.installing = None;
+    // Off the file's row, which goes: a press would rest.
+    focus(&mut ui, &mut m, "Chess | 1.3");
     ui.set_waiting(&mut m, vec![old]);
     back(&mut ui, &mut m);
     focus(&mut ui, &mut m, "Apps");
@@ -667,5 +678,35 @@ fn huge_numbers_do_not_overflow() {
         for waiting in odd {
             assert!(!listed(installed, waiting).is_empty());
         }
+    }
+}
+
+/// As many as the owner's player had: a row after them was off the screen.
+#[test]
+fn files_to_install_come_before_the_apps() {
+    let apps: Vec<AppRow> = (1..=9)
+        .map(|n| app(&format!("app{n}"), &format!("App {n}"), "1"))
+        .collect();
+    let update = file("app9", "App 9", "2");
+    let new = file("chess", "Chess", "0.9");
+    let (ui, m) = on_apps(&apps, &[update, new]);
+    let mut expected = vec!["App 9 | Update".to_owned(), "Chess | Install".to_owned()];
+    expected.extend((1..=9).map(|n| format!("App {n} | 1")));
+    assert_eq!(rows(&ui, &m), expected);
+}
+
+#[test]
+fn the_marked_row_stays_marked_when_a_file_appears() {
+    let apps = [app("chess", "Chess", "1"), app("go", "Go", "1")];
+    let new = file("new", "New", "1");
+    // The first row, where the file's comes in, and the last.
+    for (id, row) in [("chess", "Chess | 1"), ("go", "Go | 1")] {
+        let (mut ui, mut m) = on_apps(&apps, &[]);
+        focus(&mut ui, &mut m, row);
+        assert!(ui.set_waiting(&mut m, vec![new.clone()]));
+        assert_eq!(rows(&ui, &m), ["New | Install", "Chess | 1", "Go | 1"]);
+        assert_eq!(focused(&ui, &m), row);
+        let launch = Effect::Apps(AppsRequest::Launch(id.into()));
+        assert_eq!(press(&mut ui, &mut m), launch, "at once, on what is marked");
     }
 }
