@@ -703,6 +703,9 @@ fn the_marked_row_stays_marked_when_a_file_appears() {
     // The first row, where the file's comes in, and the last.
     for (id, row) in [("chess", "Chess | 1"), ("go", "Go | 1")] {
         let (mut ui, mut m) = on_apps(&apps, &[]);
+        // Away and back: with nothing pressed since Apps opened, the new file would be marked.
+        turn(&mut ui, &mut m);
+        ui.model_action(&mut m, Action::WheelCounterClockwise(1));
         focus(&mut ui, &mut m, row);
         assert!(ui.set_waiting(&mut m, vec![new.clone()]));
         assert_eq!(rows(&ui, &m), ["New | Install", "Chess | 1", "Go | 1"]);
@@ -740,4 +743,135 @@ fn an_unchecked_file_says_so() {
     assert_eq!(m.navigation.modal, None);
     assert_eq!(press(&mut ui, &mut m), Effect::None);
     assert_eq!(ui.apps.installing, None);
+}
+
+/// Nine apps, Apps left with the ninth marked: Home.
+fn left_on_the_ninth(waiting: &[WaitingRow]) -> (Ui, AppModel) {
+    let apps: Vec<AppRow> = (1..=9)
+        .map(|n| app(&format!("app{n}"), &format!("App {n}"), "1"))
+        .collect();
+    let (mut ui, mut m) = on_apps(&apps, waiting);
+    focus(&mut ui, &mut m, "App 9");
+    back(&mut ui, &mut m);
+    assert_eq!(m.screen, Screen::Home);
+    (ui, m)
+}
+
+fn open_apps(ui: &mut Ui, m: &mut AppModel) {
+    focus(ui, m, "Apps");
+    press(ui, m);
+    assert_eq!(m.screen, Screen::Apps);
+}
+
+/// The marked row, and the first row on the screen.
+fn mark(ui: &Ui, m: &AppModel) -> (String, usize) {
+    let first = crate::components::list_window(
+        m,
+        m.navigation.focus,
+        crate::screens::visible_rows_for(Screen::Apps),
+    );
+    (focused(ui, m), first)
+}
+
+fn top(row: &str) -> (String, usize) {
+    (row.into(), 0)
+}
+
+#[test]
+fn a_new_file_is_marked_when_apps_opens() {
+    let chess = file("chess", "Chess", "0.9");
+    // One that cannot be installed has arrived too, and says why when selected.
+    for (new, row) in [
+        (chess.clone(), "Chess | Install"),
+        (untrusted(), "odd.run | Not signed"),
+    ] {
+        let (mut ui, mut m) = left_on_the_ninth(&[]);
+        ui.set_waiting(&mut m, vec![new]);
+        open_apps(&mut ui, &mut m);
+        assert_eq!(mark(&ui, &m), top(row));
+    }
+    // The first new one, which need not be the first row. The list was scrolled.
+    let (mut ui, mut m) = left_on_the_ninth(std::slice::from_ref(&chess));
+    for frame in &mut m.navigation.remembered {
+        frame.scroll = 5;
+    }
+    let go = file("go", "Go", "2");
+    ui.set_waiting(&mut m, vec![chess, go]);
+    open_apps(&mut ui, &mut m);
+    assert_eq!(mark(&ui, &m), top("Go | Install"));
+    assert_eq!(m.navigation.scroll, 0);
+}
+
+#[test]
+fn a_file_found_just_after_opening_is_marked() {
+    let (mut ui, mut m) = left_on_the_ninth(&[]);
+    open_apps(&mut ui, &mut m);
+    assert!(focused(&ui, &m).starts_with("App 9"));
+    ui.set_waiting(&mut m, vec![file("chess", "Chess", "0.9")]);
+    assert_eq!(mark(&ui, &m), top("Chess | Install"));
+    assert_eq!(m.navigation.scroll, 0);
+    // A Select on its way was meant for the app.
+    assert_eq!(press(&mut ui, &mut m), Effect::None);
+    assert_eq!(m.navigation.modal, None);
+    // That was a press: what comes later moves nothing.
+    let (chess, go) = (file("chess", "Chess", "0.9"), file("go", "Go", "2"));
+    ui.set_waiting(&mut m, vec![go, chess]);
+    assert_eq!(focused(&ui, &m), "Chess | Install");
+}
+
+#[test]
+fn a_file_found_after_a_press_moves_nothing() {
+    let apps = [app("chess", "Chess", "1"), app("go", "Go", "1")];
+    let new = file("new", "New", "1");
+    let launch = Effect::Apps(AppsRequest::Launch("go".into()));
+    // One turn of the wheel.
+    let (mut ui, mut m) = on_apps(&apps, &[]);
+    turn(&mut ui, &mut m);
+    ui.set_waiting(&mut m, vec![new.clone()]);
+    assert_eq!(focused(&ui, &m), "Go | 1");
+    assert_eq!(press(&mut ui, &mut m), launch);
+    // A menu open on another row stays.
+    let (mut ui, mut m) = on_apps(&apps, &[]);
+    hold(&mut ui, &mut m);
+    ui.set_waiting(&mut m, vec![new.clone()]);
+    assert_eq!(choices(&ui, &m), ["Remove"]);
+    assert_eq!(focused(&ui, &m), "Chess | 1");
+    // Coming back from another screen, or from a game, is not opening.
+    for game in [false, true] {
+        let (mut ui, mut m) = on_apps(&apps, &[]);
+        focus(&mut ui, &mut m, "Go");
+        if game {
+            assert_eq!(press(&mut ui, &mut m), launch);
+            ui.show_app(&mut m, "Go");
+            ui.leave_app(&mut m, None);
+        } else {
+            ui.model_action(&mut m, Action::ShowNowPlaying);
+            back(&mut ui, &mut m);
+        }
+        assert_eq!(m.screen, Screen::Apps);
+        ui.set_waiting(&mut m, vec![new.clone()]);
+        assert_eq!(focused(&ui, &m), "Go | 1", "game: {game}");
+    }
+}
+
+#[test]
+fn a_file_seen_before_is_not_marked_again() {
+    let new = file("chess", "Chess", "0.9");
+    let unchecked = WaitingRow {
+        path: new.path.clone(),
+        name: "chess-0.9.run".into(),
+        unchecked: true,
+        ..WaitingRow::default()
+    };
+    // Also once it has been checked and its row says something else.
+    let (mut ui, mut m) = left_on_the_ninth(std::slice::from_ref(&unchecked));
+    ui.set_waiting(&mut m, vec![new.clone()]);
+    open_apps(&mut ui, &mut m);
+    assert_eq!(focused(&ui, &m), "App 9 | 1");
+    // Gone, and copied there again, it is new.
+    back(&mut ui, &mut m);
+    ui.set_waiting(&mut m, vec![]);
+    ui.set_waiting(&mut m, vec![new]);
+    open_apps(&mut ui, &mut m);
+    assert_eq!(mark(&ui, &m), top("Chess | Install"));
 }
