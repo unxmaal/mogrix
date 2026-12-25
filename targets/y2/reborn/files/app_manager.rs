@@ -13,6 +13,7 @@ use crate::{sleep_timer, Runtime};
 use mogrix_apphost::catalog::{self, Installed};
 use mogrix_apphost::fsys;
 use mogrix_apphost::inbox::{Trust, Waiting, STORAGE};
+use mogrix_apphost::keyfile;
 use mogrix_apphost::session::{Event, Key, Reason, Session};
 use mogrix_apphost::spawn::{SpawnSpec, User};
 use reborn_core::{
@@ -219,6 +220,8 @@ pub(crate) struct AppManager {
     refresh: bool,
     /// Why the last app did not start or did not end well, for the log.
     why: Option<String>,
+    /// Why the app that is being started did not get its key, for the log.
+    key_trouble: Option<String>,
     /// The app that waits to be let in.
     waiting: Option<Asking>,
     /// `rt.sound` is to be told that our guest leaves, and whether the music
@@ -260,6 +263,7 @@ impl AppManager {
             stage: Rc::default(),
             refresh: true,
             why: None,
+            key_trouble: None,
             waiting: None,
             leave: None,
             waits: false,
@@ -378,8 +382,17 @@ impl AppManager {
         }
     }
 
-    fn start(&self, app: Installed, now: Instant) -> io::Result<(Session, Option<AppPlayer>)> {
-        let mut session = Session::start(self.spec(app)?, now)?;
+    fn start(&mut self, app: Installed, now: Instant) -> io::Result<(Session, Option<AppPlayer>)> {
+        let key_file = app.manifest.key_file.clone();
+        let spec = self.spec(app)?;
+        if let Some(name) = key_file {
+            // Before the start, so that the app finds it. It starts without one
+            // too. At most 8 KiB is copied, so the main loop can do it.
+            let storage = self.installer.storage();
+            let handed = keyfile::hand_over(storage, &name, &spec.state_dir, self.user);
+            self.key_trouble = handed.err().map(|error| error.to_string());
+        }
+        let mut session = Session::start(spec, now)?;
         let sound = session.take_sound().map(AppSound::start).transpose()?;
         Ok((session, sound.map(AppPlayer::new)))
     }
@@ -670,6 +683,11 @@ impl AppManager {
         log: &Observer,
     ) {
         apply(ui, m, change);
+        if let Some(why) = self.key_trouble.take() {
+            let fields = json!({"app": id, "why": why});
+            let message = "An app did not get its key";
+            log.emit(Level::Warn, "core", "app_key", message, None, fields);
+        }
         if let Change::Refused(message) = change {
             let fields = json!({"app": id, "why": self.why.take()});
             log.emit(
@@ -1305,6 +1323,10 @@ pub(crate) fn starting() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 #[path = "app_manager_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "app_keyfile_tests.rs"]
+mod keyfile_tests;
 
 #[cfg(test)]
 #[path = "app_loop_tests.rs"]

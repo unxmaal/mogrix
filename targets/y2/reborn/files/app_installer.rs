@@ -266,6 +266,11 @@ impl Installer {
         }
     }
 
+    /// The storage folders that are looked in.
+    pub(crate) fn storage(&self) -> &[PathBuf] {
+        &self.places.storage
+    }
+
     /// Looks for waiting files. They come as news.
     pub(crate) fn look(&mut self) {
         if self.places.storage.is_empty() {
