@@ -25,6 +25,8 @@ pub enum Trust {
     Trusted(Manifest),
     /// It cannot be installed. Nothing the file says of itself may be shown.
     Untrusted,
+    /// The check could not be done. As `Untrusted`, until it can be.
+    Unchecked,
 }
 
 /// A `.run` file that waits to be installed.
@@ -41,7 +43,7 @@ impl Waiting {
     pub fn name(&self) -> String {
         match &self.trust {
             Trust::Trusted(manifest) => manifest.name.clone(),
-            Trust::Untrusted => self.file_name(),
+            Trust::Untrusted | Trust::Unchecked => self.file_name(),
         }
     }
 
@@ -57,7 +59,7 @@ impl Waiting {
     fn version(&self) -> &str {
         match &self.trust {
             Trust::Trusted(manifest) => &manifest.version,
-            Trust::Untrusted => "",
+            Trust::Untrusted | Trust::Unchecked => "",
         }
     }
 }
@@ -83,11 +85,19 @@ fn hides_text(c: char) -> bool {
 /// Only the first `MAX_ENTRIES` entries of a folder, as the file system lists
 /// them, are looked at.
 pub fn waiting(roots: &[&Path], key: &Path) -> Vec<Waiting> {
+    waiting_with(roots, |path| Bundle::header(path, key))
+}
+
+/// `waiting` with another reading of a file's header, for tests.
+pub fn waiting_with(
+    roots: &[&Path],
+    header: impl Fn(&Path) -> Result<Manifest, BundleError>,
+) -> Vec<Waiting> {
     let mut found: Vec<Waiting> = roots
         .iter()
         .flat_map(|root| runs(root))
         .take(MAX_CHECKED)
-        .filter_map(|path| check(path, key))
+        .filter_map(|path| check(path, &header))
         .take(MAX_WAITING)
         .collect();
     found.sort_by_cached_key(|w| {
@@ -143,8 +153,11 @@ fn is_run_name(name: &OsStr) -> bool {
 }
 
 /// What to say of the file at `path`, or `None` to say nothing of it.
-fn check(path: PathBuf, key: &Path) -> Option<Waiting> {
-    let (size, trust) = match Bundle::header(&path, key) {
+fn check(
+    path: PathBuf,
+    header: impl Fn(&Path) -> Result<Manifest, BundleError>,
+) -> Option<Waiting> {
+    let (size, trust) = match header(&path) {
         Ok(manifest) => (
             HEADER_LEN as u64 + manifest.payload_size,
             Trust::Trusted(manifest),

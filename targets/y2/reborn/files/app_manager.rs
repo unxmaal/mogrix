@@ -1281,7 +1281,7 @@ fn waiting_row(file: Waiting) -> WaitingRow {
     let name = file.name();
     let (trusted, id, version) = match file.trust {
         Trust::Trusted(manifest) => (true, manifest.id, manifest.version),
-        Trust::Untrusted => (false, String::new(), String::new()),
+        Trust::Untrusted | Trust::Unchecked => (false, String::new(), String::new()),
     };
     WaitingRow {
         path: file.path,
@@ -1289,6 +1289,7 @@ fn waiting_row(file: Waiting) -> WaitingRow {
         id,
         name,
         version,
+        unchecked: false,
         size: file.size,
     }
 }

@@ -27,6 +27,8 @@ pub struct WaitingRow {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// The file could not be checked. It is then not `trusted`.
+    pub unchecked: bool,
     /// The file's length in bytes.
     pub size: u64,
 }
