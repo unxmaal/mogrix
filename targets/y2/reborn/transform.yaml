@@ -581,9 +581,11 @@ text_replacements:
     expected_count: 1
   - file: app/reborn/src/main_loop.rs
     match: |2
-                  .wait_with(interval, std::iter::once(self.server.wake_fd()))
+                  std::iter::once(self.server.wake_fd()).chain(self.live.fd()),
     replace: |2
-                  .wait_with(interval, std::iter::once(self.server.wake_fd()).chain(app))
+                  std::iter::once(self.server.wake_fd())
+                      .chain(self.live.fd())
+                      .chain(app),
     expected_count: 1
   # Upstream's tests of the main loop build a whole Runtime too (task R16).
   - file: app/reborn/src/main_loop.rs

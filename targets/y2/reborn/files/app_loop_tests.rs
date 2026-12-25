@@ -532,7 +532,7 @@ fn hooks_are_applied() {
         ),
         (
             &main_loop,
-            ".wait_with(interval, std::iter::once(self.server.wake_fd()).chain(app))",
+            "interval, std::iter::once(self.server.wake_fd()) .chain(self.live.fd()) .chain(app),",
         ),
         (
             &effects,
