@@ -152,6 +152,50 @@ def test_sound_must_be_true(lines, why):
     refused("demo", "'app.sound'", why)
 
 
+def test_recipe_key_file_reaches_the_manifest(tmp_path, monkeypatch):
+    keys = bundle.bundle_for_test(tmp_path / "keys")
+    monkeypatch.setenv("MOGRIX_Y2_KEY", str(keys.private_key))
+    steps = [
+        'mkdir -p "$PREFIX/bin"',
+        'echo "int main(void) { return 0; }" > demo.c',
+        '$CC $CFLAGS $LDFLAGS -o "$PREFIX/bin/demo" demo.c',
+    ]
+    app = {"id": "demo", "name": "Demo", "exec": "bin/demo"}
+    longest = "0" + "a_-" * 21
+    assert len(longest) == 64
+    for name in ("k", longest, None):
+        asked = {} if name is None else {"sound": True, "key_file": name}
+        make(tmp_path, "demo", {"COPYING": "licence\n"}, steps, app=app | asked)
+        assert recipe.load("demo").app.key_file == name
+        build.build("demo", "host", say=lambda text: None)
+        made = bundle.bundle_app("demo", say=lambda text: None)
+        manifest = manifest_of(made.path)
+        assert manifest.get("key_file") == name
+        after = ["exec", "sound", "key_file"] if asked else ["exec"]
+        assert list(manifest)[7:] == [*after, "payload_size", "payload_sha256"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "null", "", "1", "true", "[key]", '""', "a.key", "..", "a/key", "/key",
+        "Key", "-key", "_key", "a key", '"key\\n"', "a" * 65,
+    ],
+)
+def test_key_file_must_be_a_plain_name(value):
+    app = f"app:\n  id: demo\n  name: Demo\n  exec: bin/demo\n  key_file: {value}\n"
+    write("demo", yaml.safe_dump(good()) + app)
+    refused("demo", "'app.key_file' must be")
+
+
+@pytest.mark.parametrize("first", ["other", "null"])
+def test_key_file_given_twice_is_refused(first):
+    app = "app:\n  id: demo\n  name: Demo\n  exec: bin/demo\n"
+    app += f"  key_file: {first}\n  key_file: key\n"
+    write("demo", yaml.safe_dump(good()) + app)
+    refused("demo", "'app.key_file'", "twice")
+
+
 @pytest.mark.parametrize("text", ["- a list\n", "name: [\n"])
 def test_unreadable_recipe_is_refused(text):
     write("demo", text)
