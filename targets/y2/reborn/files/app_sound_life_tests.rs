@@ -345,10 +345,17 @@ impl Reborn {
         symlink("1.0-00000000", self.folder.0.join("apps/clock/current")).unwrap();
     }
 
+    /// As the owner launches it, and then the passes until it has started or
+    /// been refused.
     fn launch(&mut self) {
         let _starting = starting();
         let launch = Effect::Apps(AppsRequest::Launch("clock".into()));
         self.rt.effect(launch).unwrap();
+        let end = Instant::now() + LIMIT;
+        while self.rt.apps.waiting.is_some() {
+            assert!(Instant::now() < end, "it is never answered");
+            self.pass();
+        }
     }
 
     /// Clock runs this, and has just been started.
@@ -364,6 +371,8 @@ impl Reborn {
 
     /// The parts of a pass of the main loop that music and apps have.
     pub(super) fn pass(&mut self) {
+        // First, as `workers` in the main loop has it.
+        self.rt.sound_tick();
         self.rt.poll_pending_reconfiguration();
         self.rt.apply_seek();
         for event in self.rt.playback.take_events() {
@@ -391,8 +400,9 @@ impl Reborn {
         }
     }
 
+    /// Until the app is over and Reborn has let its guest go.
     pub(super) fn until_over(&mut self) {
-        self.until("the end", |r| !r.rt.apps.app_open());
+        self.until("the end", |r| !r.rt.apps.app_open() && !r.rt.sound.taken());
     }
 
     pub(super) fn until_app_sounds(&mut self) {

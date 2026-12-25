@@ -2,7 +2,6 @@
 //! one does not. As in `sound_life_tests`, there is one pretend sound device.
 //! There is no platform to ask for sleep either, so that a request ends there.
 use super::sound_life_tests::{Reborn, Who, LIMIT, SILENT, TONE, ZEROS};
-use super::Interrupted;
 use crate::*;
 use reborn_core::platform::ChargingState;
 use reborn_core::{Action, AppsRequest, PlatformTask, SleepChoice, LOUD_LISTENING_LIMIT_S};
@@ -356,7 +355,7 @@ fn music_stays_paused_after_an_idle_close_or_sleep() {
     ];
     for (what, rest) in ways {
         let mut reborn = zeros(Reborn::playing());
-        assert!(reborn.rt.apps.interrupted.is_some(), "{what}");
+        assert!(reborn.rt.paused_at.is_some(), "{what}");
         rest(&mut reborn);
         reborn.until_over();
         reborn.a_while();
@@ -375,8 +374,6 @@ fn music_goes_on_after_the_owners_close() {
     let wheel = vec![super::Routed::Wheel(1)];
     reborn.rt.apps.act(wheel, now + 29 * MINUTE);
     tick_at(&mut reborn, now + 31 * MINUTE);
-    let waits: Option<Interrupted> = reborn.rt.apps.interrupted;
-    assert!(waits.is_some(), "forgotten too soon");
     let close = Effect::Apps(AppsRequest::Close);
     reborn.rt.effect(close).unwrap();
     reborn.until_over();

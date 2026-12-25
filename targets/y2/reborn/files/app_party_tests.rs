@@ -8,6 +8,7 @@ use super::tests::Folder;
 use crate::app_installer::{Installer, Moment, News, Places};
 use crate::*;
 use mogrix_apphost::testkit::{Builder, TestKey};
+use reborn_core::PlatformTask;
 use reborn_platform::party::Need;
 use reborn_platform::power::AwakeReason;
 use std::{
@@ -210,7 +211,11 @@ fn a_heard_app_is_a_party_that_wants_wifi() {
     reborn.rt.apps.set_later(Duration::ZERO);
     assert!(heard_now(&reborn), "not heard again");
     // Stopped for sleep, and after a key it is heard again.
-    reborn.rt.apps.release_sound(Instant::now()).unwrap();
+    // There is no platform to ask, which is found out last.
+    reborn.rt.apps.set_later(SILENCE);
+    let _ = reborn.rt.on_platform(PlatformTask::SleepRequest);
+    reborn.rt.effect(Effect::ScreenWake).unwrap();
+    reborn.rt.apps.set_later(Duration::ZERO);
     assert!(!heard_now(&reborn), "heard when stopped");
     reborn.select();
     reborn.until("the app again", |r| r.rt.apps.sounding());
