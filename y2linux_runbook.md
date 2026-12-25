@@ -1266,10 +1266,20 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Kind: code
 - Who: sonnet
 - Needs: R25
-- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_guest.rs`, `targets/y2/reborn/files/app_guest_tests.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_party.rs`, `targets/y2/reborn/files/app_sound.rs`, `targets/y2/reborn/files/app_sound_life_tests.rs`, `targets/y2/reborn/files/app_sound_output_tests.rs`, `targets/y2/reborn/files/app_sound_awake_tests.rs`, `targets/y2/reborn/files/app_buttons_tests.rs`
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_guest.rs`, `targets/y2/reborn/files/app_guest_tests.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_party.rs`, `targets/y2/reborn/files/app_party_tests.rs`, `targets/y2/reborn/files/app_sound.rs`, `targets/y2/reborn/files/app_sound_life_tests.rs`, `targets/y2/reborn/files/app_sound_output_tests.rs`, `targets/y2/reborn/files/app_sound_awake_tests.rs`, `targets/y2/reborn/files/app_buttons_tests.rs`
 - Red: `an_app_with_sound_is_the_guest`, `an_app_without_sound_is_no_guest`, `an_app_starts_only_once_it_is_admitted`, `an_app_that_does_not_start_leaves`, `an_app_that_ends_leaves_once`, `an_app_closed_before_it_is_admitted_never_starts`, `reborn_alone_guards_the_output`
 - Fails with: no app enters `rt.sound`, and our own hooks still guard the output
 - Green: an app that has sound asks for it with `rt.sound.enter` and starts its process in the pass after `admitted(Ok)`. It calls `leave` exactly once for each `enter`: `leave(false)` after an idle close, else `leave(true)`. The guest shares its state with `rt.apps` and never calls into `rt.sound`. Then drop our rules that Reborn's owner replaces: the refusal in `load`, the wheel click, the jack, the lost peer, the switch, the sleep timer, loud listening, the headset hold, and both releases before sleep; with them our own `Interrupted`, `Route` and `chosen`. Ours stay: the media buttons that `run_effect` drops, Power on the app's screen, the buttons, the equaliser, `offered`, the fade, `keep_wifi` in our party. What an app test asserts stays as it is; only its helpers may wait for the start. What the interface lacks goes to the coordinator, not around it in our rules.
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
+
+### R27 What waits for headphones is kept
+- Kind: code
+- Who: sonnet
+- Needs: R26
+- Files: `targets/y2/reborn/files/app_guest.rs`, `targets/y2/reborn/files/app_sound.rs`, `targets/y2/reborn/files/app_guest_tests.rs`, `targets/y2/reborn/files/app_sound_output_tests.rs`
+- Red: `what_waited_for_lost_headphones_is_heard_from_its_start`
+- Fails with: the start of what the app wrote while it waited is missing
+- Green: `output_changed` leaves alone an app that has nothing open and only something waiting. In the same commit, four tests for what R26 does and no test sees, each shown to fail with its code broken by hand: the owner ends the wait for headphones and nothing begins out loud; no start if a sleep is prepared after the app was admitted; QUIET reaches the app in `prepare_sleep`, without another pass; QUIET comes before the next key.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
 
 ## Lane P: On the player
