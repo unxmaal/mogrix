@@ -1066,7 +1066,7 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 
 ### A22 New versions for Spotify and LBreakoutHD
 - Kind: code
-- Who: opus
+- Who: sonnet
 - Needs: A20, A21
 - Files: `targets/y2/spotify/recipe.yaml`, `targets/y2/lbreakouthd/recipe.yaml`, `tests/y2/test_check_versions.py`
 - Red: `test_changed_apps_are_newer_than_image_f`
