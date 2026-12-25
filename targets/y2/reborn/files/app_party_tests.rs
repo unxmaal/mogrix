@@ -146,6 +146,20 @@ fn an_install_keeps_the_player_awake() {
 }
 
 #[test]
+fn the_sleep_page_names_an_install() {
+    let mut bench = Bench::new();
+    let rt = &mut bench.reborn.rt;
+    rt.model.screen = Screen::Battery;
+    rt.model.navigation.filter = reborn_ui::SLEEP.into();
+    bench.install();
+    bench.reborn.rt.fill_sleep_page(Default::default);
+    assert_eq!(bench.reborn.rt.ui.kept_awake_by, Some("busy"));
+    bench.finish();
+    bench.reborn.rt.fill_sleep_page(Default::default);
+    assert_eq!(bench.reborn.rt.ui.kept_awake_by, None);
+}
+
+#[test]
 fn a_removal_keeps_the_player_awake() {
     let mut bench = Bench::new();
     bench.install();
