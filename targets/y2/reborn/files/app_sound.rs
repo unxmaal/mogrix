@@ -340,6 +340,8 @@ impl Drop for AppSound {
 /// plays its last sound out meanwhile. After that its threads would only wake up
 /// for nothing.
 const KEPT: Duration = Duration::from_secs(2);
+/// The longest `silence` waits for the sink, which takes a few milliseconds.
+const CLOSE_LIMIT: Duration = Duration::from_millis(100);
 /// Longer than any fade-in after a change that plays louder.
 const FADED_MS: u64 = 3000;
 
@@ -503,6 +505,7 @@ impl AppPlayer {
     }
 
     /// Whether one ever was.
+    #[cfg(test)]
     pub(crate) fn ever_sounded(&self) -> bool {
         self.last_sound().is_some()
     }
@@ -512,6 +515,16 @@ impl AppPlayer {
     pub(crate) fn release(&mut self, now: Instant) -> Result<(), String> {
         self.quiet(now);
         self.close()
+    }
+
+    /// `quiet`, with the sink closed on return, as its headphones may be gone.
+    /// A device that does not let go is not waited for.
+    pub(crate) fn silence(&mut self, now: Instant) {
+        self.quiet(now);
+        if let Some(playback) = self.playback.as_mut() {
+            while playback.events.try_recv().is_ok() {}
+            let _ = playback.stop_and_wait_with_timeout(self.generation, CLOSE_LIMIT);
+        }
     }
 
     /// Stops at once: all that waits anywhere is dropped, and so is what the app
