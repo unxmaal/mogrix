@@ -463,6 +463,7 @@ fn runtime(
         chapter_reader: None,
         chapters_asked: HashSet::new(),
         shelf_written: Default::default(),
+        progress: Default::default(),
         paused_at: None,
         scan_asked: false,
         sleep_fading: false,
@@ -680,6 +681,18 @@ fn music_stays_paused_after_an_app_that_sounded() {
     reborn.rt.effect(Effect::TogglePlayback).unwrap();
     reborn.until_music();
     assert!(!reborn.speaker.state.lock().unwrap().clashed);
+}
+
+#[test]
+fn an_app_that_sounds_is_no_music_that_stands_still() {
+    let mut reborn = Reborn::playing();
+    reborn.started(true, TONE);
+    reborn.until_app_sounds();
+    // Two looks, longer apart than Reborn waits before it tells of a standstill.
+    reborn.rt.automatic_sleep_tick();
+    reborn.rt.progress.since = Instant::now().checked_sub(Duration::from_secs(121));
+    reborn.rt.automatic_sleep_tick();
+    assert!(!reborn.rt.progress.told);
 }
 
 #[test]
