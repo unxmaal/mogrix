@@ -104,26 +104,22 @@ pub(crate) fn with_apps(mut rows: Vec<Item>, has_apps: bool) -> Vec<Item> {
     rows
 }
 
-/// The Apps screen: a row for each app and then for each file to install, or a line saying there
-/// is none.
+/// The Apps screen: a row for each file to install, first so that it is seen, and then for each
+/// app, or a line saying there is none.
 pub(crate) fn page(ui: &Ui) -> pages::Page {
     let apps = &ui.apps;
     let mut rows: Vec<Item> = apps
-        .list
-        .iter()
-        .map(|a| {
-            let state = if apps.removing.as_ref() == Some(&a.id) {
-                "Removing…".to_owned()
-            } else {
-                shown_version(ui, a)
-            };
-            pages::row(&a.name, &format!("app:{}", a.id), state)
-        })
+        .offered()
+        .map(|w| pages::row(&w.name, &file_key(w), apps.offer(w)))
         .collect();
-    rows.extend(
-        apps.offered()
-            .map(|w| pages::row(&w.name, &file_key(w), apps.offer(w))),
-    );
+    rows.extend(apps.list.iter().map(|a| {
+        let state = if apps.removing.as_ref() == Some(&a.id) {
+            "Removing…".to_owned()
+        } else {
+            shown_version(ui, a)
+        };
+        pages::row(&a.name, &format!("app:{}", a.id), state)
+    }));
     if rows.is_empty() {
         return pages::Page::hero("No Apps", "Installed apps show up here.");
     }
