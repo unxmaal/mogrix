@@ -265,6 +265,34 @@ def move_paddle(sim: HostSim, clicks: int) -> bytes:
     return wait_paddle_still(sim)
 
 
+#: Seconds that are clearly more than the game's driver remembers a click.
+PAUSE = 0.25
+#: Seconds between the clicks of a fast spin.
+_SPIN = 0.045
+
+
+def turn_paddle_slowly(sim: HostSim, clicks: int) -> bytes:
+    """As `move_paddle`, but no click counts for more than one: at most two at
+    a time, each time after a pause."""
+    frame = None
+    while clicks:
+        step = max(-2, min(clicks, 2))
+        time.sleep(PAUSE)
+        frame = move_paddle(sim, step)
+        clicks -= step
+    return frame
+
+
+def spin_paddle(sim: HostSim, clicks: int) -> bytes:
+    """As `move_paddle`, but a fast spin: a click at a time, about every 45 ms,
+    without waiting for pictures. The picture after it."""
+    start = time.monotonic()
+    for number in range(abs(clicks)):
+        time.sleep(max(0.0, start + number * _SPIN - time.monotonic()))
+        sim.wheel(1 if clicks > 0 else -1)
+    return wait_paddle_still(sim)
+
+
 def find_paddle(sim: HostSim) -> Paddle:
     """Learn a level's background, by moving the paddle to both walls.
 

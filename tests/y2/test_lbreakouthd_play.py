@@ -5,14 +5,18 @@ Build the game first: uv run mogrix y2 build lbreakouthd --target host
 
 from __future__ import annotations
 
+import time
 from contextlib import contextmanager
 
 from mogrix.y2.hostsim import SELECT
 from tests.y2.lbhelpers import (
+    PAUSE,
     find_paddle,
     launch,
     move_paddle,
+    spin_paddle,
     start_level,
+    turn_paddle_slowly,
     wait_for_picture,
     wait_menu,
 )
@@ -32,9 +36,9 @@ def level(tmp_path):
 
 def test_wheel_moves_paddle_both_ways(tmp_path):
     with level(tmp_path) as (sim, paddle):
-        start = paddle.left(move_paddle(sim, -12))
-        turned_back = paddle.left(move_paddle(sim, -3))
-        turned = paddle.left(move_paddle(sim, 3))
+        start = paddle.left(turn_paddle_slowly(sim, -12))
+        turned_back = paddle.left(turn_paddle_slowly(sim, -3))
+        turned = paddle.left(turn_paddle_slowly(sim, 3))
     # Clockwise is to the right. A click is 16 pixels, or a little less or more
     # as the game rounds to its own coordinates.
     assert -52 <= turned_back - start <= -44
@@ -45,6 +49,7 @@ def clicks_to_the_wall(sim, paddle, step: int) -> int:
     """The number of single clicks that move the paddle before it stops."""
     place = paddle.left(move_paddle(sim, 0))
     for count in range(60):
+        time.sleep(PAUSE)  # a single, slow click
         next_place = paddle.left(move_paddle(sim, step))
         if next_place == place:
             return count
@@ -61,11 +66,25 @@ def test_paddle_crosses_in_15_to_40_clicks(tmp_path):
     assert 15 <= to_right <= 40
 
 
+def test_a_fast_spin_crosses_in_8_to_16_clicks(tmp_path):
+    with level(tmp_path) as (sim, paddle):
+        left_wall = paddle.left(move_paddle(sim, -100))
+        right_wall = paddle.left(move_paddle(sim, 100))
+        short = paddle.left(spin_paddle(sim, -7))
+        move_paddle(sim, 100)
+        to_left = paddle.left(spin_paddle(sim, -16))
+        move_paddle(sim, -100)
+        to_right = paddle.left(spin_paddle(sim, 16))
+    assert short > left_wall, "7 clicks were enough"
+    assert to_left == left_wall, "16 clicks did not reach the left wall"
+    assert to_right == right_wall, "16 clicks did not reach the right wall"
+
+
 @contextmanager
 def ball_on_the_paddle(tmp_path):
     """A level whose ball has lain on the paddle without being fired."""
     with level(tmp_path) as (sim, paddle):
-        frame = move_paddle(sim, -12)
+        frame = turn_paddle_slowly(sim, -12)
         ball = paddle.ball(frame)
         assert ball, "no ball on the paddle"
         # It stays there by itself, so that what follows is the button's doing.

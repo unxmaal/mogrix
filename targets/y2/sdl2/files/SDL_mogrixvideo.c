@@ -66,6 +66,10 @@
    MOGRIX_WHEEL_PIXELS, from 1 to the most, or else the default. */
 #define MOGRIX_PIXELS_DEFAULT 16
 #define MOGRIX_PIXELS_MOST    480
+/* A click counts for more the more clicks the same way, itself included, came
+   in the last MOGRIX_SPIN_TIME ms. */
+#define MOGRIX_SPIN_TIME      200
+#define MOGRIX_SPIN_CLICKS    5 /* and more count no further */
 
 /* The host asks for the app's sound to stop. */
 #define MOGRIX_QUIET 107
@@ -76,6 +80,13 @@
 #define MOGRIX_PLAY_PAUSE 3
 #define MOGRIX_NEXT       4
 #define MOGRIX_PREVIOUS   5
+
+/* A message, and when it was read. */
+typedef struct
+{
+    MOGRIX_Message message;
+    Uint64 read;
+} MOGRIX_Queued;
 
 /* The connection to the host. The descriptors are inherited and cannot be had
    again, so it outlives SDL_VideoQuit and ends with the process. All of this
@@ -98,6 +109,11 @@ static struct
     Uint64 quit_again;    /* when a lost host is next SDL_QUIT */
 
     int wheel_pixels;
+    /* The spin of the wheel in relative mode: when its last clicks were read,
+       oldest first, which way it goes, and the quarters of a pixel that are
+       not yet moved. */
+    Uint64 spin[MOGRIX_SPIN_CLICKS];
+    int spins, spin_way, spin_rest;
     /* What the down of Select was delivered as, so that the up is the same
        though the mode may have changed. */
     enum
@@ -108,7 +124,7 @@ static struct
     } select;
 
     /* Messages read and not yet handled by PumpEvents. */
-    MOGRIX_Message *queue;
+    MOGRIX_Queued *queue;
     int queued, handled, capacity;
     int queued_before; /* what was queued when drawing began */
 
@@ -146,7 +162,7 @@ static void MOGRIX_Enqueue(const MOGRIX_Message *message)
 {
     if (mogrix.queued == mogrix.capacity) {
         const int capacity = mogrix.capacity ? mogrix.capacity * 2 : 32;
-        MOGRIX_Message *queue = (MOGRIX_Message *)SDL_realloc(mogrix.queue, capacity * sizeof(*queue));
+        MOGRIX_Queued *queue = (MOGRIX_Queued *)SDL_realloc(mogrix.queue, capacity * sizeof(*queue));
 
         if (!queue) {
             SDL_OutOfMemory();
@@ -156,7 +172,8 @@ static void MOGRIX_Enqueue(const MOGRIX_Message *message)
         mogrix.queue = queue;
         mogrix.capacity = capacity;
     }
-    mogrix.queue[mogrix.queued++] = *message;
+    mogrix.queue[mogrix.queued].message = *message;
+    mogrix.queue[mogrix.queued++].read = SDL_GetTicks64();
 }
 
 /* Take every waiting message, without blocking. RELEASE and WELCOME take
@@ -482,11 +499,52 @@ static void MOGRIX_DestroyWindowFramebuffer(_THIS, SDL_Window *window)
    mouse sideways and Select is its left button. Otherwise they are keys, for
    menus. */
 
+/* The next click starts slow again. */
+static void MOGRIX_EndSpin(void)
+{
+    mogrix.spins = 0;
+    mogrix.spin_rest = 0;
+}
+
+/* The pixels that the clicks of one message move the mouse, which were read at
+   `now`. A turn back, or no click for MOGRIX_SPIN_TIME, ends a spin. */
+static int MOGRIX_Spin(int clicks, Uint64 now)
+{
+    /* In quarters of wheel_pixels, by the number of clicks. */
+    static const int quarters[MOGRIX_SPIN_CLICKS] = { 4, 4, 7, 10, 12 };
+    const int way = clicks > 0 ? 1 : -1;
+    int left, old, total, moved;
+
+    /* The clicks that are now too old, or all of them on a turn back. */
+    for (old = 0; old < mogrix.spins &&
+                  (way != mogrix.spin_way || now - mogrix.spin[old] >= MOGRIX_SPIN_TIME); ++old) {
+    }
+    mogrix.spin_way = way;
+    if (old == mogrix.spins) {
+        MOGRIX_EndSpin();
+    } else {
+        mogrix.spins -= old;
+        SDL_memmove(mogrix.spin, mogrix.spin + old, mogrix.spins * sizeof(*mogrix.spin));
+    }
+    total = mogrix.spin_rest;
+    for (left = SDL_abs(clicks); left > 0; --left) {
+        if (mogrix.spins == MOGRIX_SPIN_CLICKS) {
+            --mogrix.spins;
+            SDL_memmove(mogrix.spin, mogrix.spin + 1, mogrix.spins * sizeof(*mogrix.spin));
+        }
+        mogrix.spin[mogrix.spins++] = now;
+        total += quarters[mogrix.spins - 1] * mogrix.wheel_pixels;
+    }
+    moved = total / 4;
+    mogrix.spin_rest = total % 4;
+    return way * moved;
+}
+
 /* In relative mode, a message is one movement. In a menu, a click is a tap of
    Down, or of Up when turned back: a tap goes down and up in one PumpEvents,
    so SDL_GetKeyboardState never shows it, which does for menus, that read the
    events. */
-static void MOGRIX_HandleWheel(Sint32 clicks)
+static void MOGRIX_HandleWheel(Sint32 clicks, Uint64 read)
 {
     const int limited = SDL_clamp(clicks, -MOGRIX_WHEEL_LIMIT, MOGRIX_WHEEL_LIMIT);
     const SDL_Scancode scancode = limited > 0 ? SDL_SCANCODE_DOWN : SDL_SCANCODE_UP;
@@ -496,7 +554,7 @@ static void MOGRIX_HandleWheel(Sint32 clicks)
         /* SDL may post an event for no movement. */
         if (limited) {
             SDL_SendMouseMotion(SDL_GetMouseFocus(), 0, 1,
-                                limited * mogrix.wheel_pixels, 0);
+                                MOGRIX_Spin(limited, read), 0);
         }
         return;
     }
@@ -579,6 +637,7 @@ static void MOGRIX_HandleVisible(_THIS, SDL_bool visible)
     }
     mogrix.told_hidden = hidden;
     if (hidden) {
+        MOGRIX_EndSpin();
         /* The host may give no up for a button that is held now. */
         MOGRIX_HandleSelect(0);
         MOGRIX_HandleKey(MOGRIX_BACK, 0);
@@ -606,8 +665,10 @@ static void MOGRIX_Quit(void)
     mogrix.quit_again = SDL_GetTicks64() + MOGRIX_QUIT_AGAIN;
 }
 
-static void MOGRIX_HandleMessage(_THIS, const MOGRIX_Message *message)
+static void MOGRIX_HandleMessage(_THIS, const MOGRIX_Queued *queued)
 {
+    const MOGRIX_Message *message = &queued->message;
+
     switch (message->type) {
     case MOGRIX_VISIBLE:
         MOGRIX_HandleVisible(_this, message->b != 0 ? SDL_TRUE : SDL_FALSE);
@@ -616,7 +677,7 @@ static void MOGRIX_HandleMessage(_THIS, const MOGRIX_Message *message)
         MOGRIX_Quit();
         break;
     case MOGRIX_WHEEL:
-        MOGRIX_HandleWheel(message->b);
+        MOGRIX_HandleWheel(message->b, queued->read);
         break;
     case MOGRIX_KEY:
         MOGRIX_HandleKey(message->a, message->b);
@@ -645,14 +706,14 @@ static void MOGRIX_PumpEvents(_THIS)
     MOGRIX_Receive();
     while (mogrix.handled < mogrix.queued) {
         /* A copy: handling it may read more and move the queue. */
-        const MOGRIX_Message message = mogrix.queue[mogrix.handled];
+        const MOGRIX_Queued next = mogrix.queue[mogrix.handled];
         const SDL_bool was_down = mogrix.select == MOGRIX_SELECT_BUTTON;
 
-        if (pressed && MOGRIX_EndsPress(&message)) {
+        if (pressed && MOGRIX_EndsPress(&next.message)) {
             break;
         }
         ++mogrix.handled;
-        MOGRIX_HandleMessage(_this, &message);
+        MOGRIX_HandleMessage(_this, &next);
         if (!was_down && mogrix.select == MOGRIX_SELECT_BUTTON) {
             pressed = SDL_TRUE;
         }
@@ -732,11 +793,13 @@ static void MOGRIX_SendWakeupEvent(_THIS, SDL_Window *window)
 
 /* The device */
 
-/* With this, SDL offers relative mouse mode. There is nothing to do for it: a
-   WarpMouse instead would make SDL take the warp hint, and warp. */
+/* With this, SDL offers relative mouse mode. There is nothing to do for it but
+   to end a spin of the wheel: a WarpMouse instead would make SDL take the warp
+   hint, and warp. */
 static int MOGRIX_SetRelativeMouseMode(SDL_bool enabled)
 {
     (void)enabled;
+    MOGRIX_EndSpin();
     return 0;
 }
 
@@ -770,6 +833,7 @@ static void MOGRIX_VideoQuit(_THIS)
 static int MOGRIX_CreateSDLWindow(_THIS, SDL_Window *window)
 {
     (void)_this;
+    MOGRIX_EndSpin();
     SDL_SetMouseFocus(window);
     SDL_SetKeyboardFocus(window);
     return 0;
