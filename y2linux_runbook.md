@@ -689,7 +689,7 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 ### S11 A fast spin moves farther
 - Kind: code
 - Who: sonnet
-- Needs: S10, L6
+- Needs: S10, L7, L10
 - Files: `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `tests/y2/test_sdl_relative.py`, `tests/y2/test_lbreakouthd_play.py`, `tests/y2/lbhelpers.py`
 - Red: `test_a_fast_spin_moves_farther`, `test_slow_clicks_move_the_same_as_before`, `test_turning_back_starts_slow_again`, `test_a_pause_starts_slow_again`, `test_the_wheel_in_a_menu_is_not_changed`, `test_a_fast_spin_crosses_in_8_to_16_clicks`
 - Fails with: each click moves 16 pixels, however fast it comes
