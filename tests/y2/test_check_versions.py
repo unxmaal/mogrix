@@ -96,3 +96,12 @@ def test_a_name_it_cannot_read_is_refused(tmp_path, capsys, name):
 def test_rockbox_is_newer_than_image_d(game):
     version = recipes.load(f"rockbox_{game}").version
     assert tuple(map(int, version.split("."))) > (0, 1, 0), version
+
+
+@pytest.mark.parametrize("name, parts", [
+    ("spotify", (0, 1, 0)),
+    ("lbreakouthd", (1, 2, 4)),
+])
+def test_changed_apps_are_newer_than_image_f(name, parts):
+    version = recipes.load(name).version
+    assert tuple(map(int, version.replace("-", ".").split("."))) > parts, version
