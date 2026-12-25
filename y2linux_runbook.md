@@ -1329,6 +1329,20 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Green: found on the owner's player with image F on 2026-12-25: the menu Apps never came. Over USB "Internal Storage" is `/media/internal/music` (Y2Linux `platform/crates/y2-platform/src/commands/service/usb.rs`, and `INTERNAL_INBOX` in `radiofw.rs` for the Firmware folder). `STORAGE` is `/media/internal/music` and `/media/sd`.
 - Test: `cd targets/y2/apphost && cargo +1.99.0 test --target-dir /mnt/build/y2/target-apphost --locked --offline --features testkit --test inbox`
 
+### R33 Reborn with a sleep page
+- Kind: check
+- Who: sonnet
+- Needs: R31
+- Do: Move `pin.yaml` to Reborn 51cf1992 (its pull requests 39 and 40: Battery > Sleep says what keeps the player awake, and the log tells of playback that is on but does not move). Change our rules only where the lines they match are gone. Look at whether an app that runs, asks to be let in, or holds the sound is named rightly by the new page and starts no false line in the log; add a test of ours for what is not covered. Run the checks of N10. Save to `docs/y2/evidence/R33.md`.
+- Test: `test -s docs/y2/evidence/R33.md && grep -q 51cf1992 targets/y2/reborn/pin.yaml`
+
+### R34 Image G: Spotify finds its key and its server
+- Kind: check
+- Who: sonnet
+- Needs: R33, A21, A22, S11
+- Do: Build image G as in R20 from Reborn 51cf1992 with our rules and Y2Linux main 665624bf plus those of F's own commits that this main still lacks. New since F: name lookup for apps (its pull request 23), the player starts before the radios (14), no upstream updates (18), and more (15 to 17, 19, 20). Leave out its pull request 22. Bundle Spotify 0.1.1 and LBreakoutHD 1.2.4-1 anew; the other apps are F's own files. `tools/y2/check_versions.py` passes between F's folder and G's. In the image: uid 990 can reach the file that `/etc/resolv.conf` names, the apps open, a key in Internal Storage arrives in Spotify's home, and F can be put back. No real key and no network for Spotify. Images A to F and their folders stay as they are. Nothing is flashed. Save to `docs/y2/evidence/R34.md`.
+- Test: `test -s docs/y2/evidence/R34.md`
+
 ### R30 An app names its key file
 - Kind: code
 - Who: sonnet
