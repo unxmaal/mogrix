@@ -1,7 +1,7 @@
 #![cfg(feature = "testkit")]
 
 use mogrix_apphost::bundle::{Bundle, BundleError};
-use mogrix_apphost::inbox::{waiting, Trust, Waiting, MAX_ENTRIES, MAX_WAITING};
+use mogrix_apphost::inbox::{waiting, Trust, Waiting, MAX_ENTRIES, MAX_WAITING, STORAGE};
 use mogrix_apphost::testkit::{Builder, TestKey};
 use std::ffi::OsStr;
 use std::fs::{self, Permissions};
@@ -399,4 +399,11 @@ fn a_signature_check_that_hangs_is_given_up() {
         matches!(&error, BundleError::Openssl(e) if e.kind() == ErrorKind::TimedOut),
         "{error:?}"
     );
+}
+
+/// The player shows `/media/internal/music` as "Internal Storage" over USB, so
+/// that is where a user's `Apps` folder lands; the SD card is shown whole.
+#[test]
+fn looks_where_usb_copies_go() {
+    assert_eq!(STORAGE, ["/media/internal/music", "/media/sd"]);
 }

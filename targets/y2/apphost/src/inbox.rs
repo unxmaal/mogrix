@@ -7,8 +7,9 @@ use std::fs::{self, DirEntry};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-/// The storage folders of the player.
-pub const STORAGE: [&str; 2] = ["/media/internal", "/media/sd"];
+/// The storage folders of the player, as a computer sees them over USB: its
+/// "Internal Storage" is the folder `music`, not the whole volume.
+pub const STORAGE: [&str; 2] = ["/media/internal/music", "/media/sd"];
 /// The most files `waiting` gives.
 pub const MAX_WAITING: usize = 50;
 /// The most files `waiting` opens and checks.
