@@ -737,8 +737,9 @@ fn the_wheel_makes_no_click() {
     // What asks for the click finds that the app has sound.
     assert!(main.player.apps.has_sound());
     let transport = code(include_str!("runtime/transport.rs"));
-    let hook = "fn wheel_click(&mut self) { if self.apps.has_sound() { return; }";
-    assert_eq!(transport.matches(hook).count(), 1);
+    let body = transport.split("fn wheel_click(").nth(1).unwrap();
+    let body = body.split(" fn ").next().unwrap();
+    assert!(body.contains("if self.sound.taken() { return; }"));
 }
 
 #[test]

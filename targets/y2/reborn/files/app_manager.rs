@@ -252,6 +252,9 @@ pub(crate) struct AppManager {
     why: Option<String>,
     /// What goes on after the app, unless that makes a sound.
     interrupted: Option<Interrupted>,
+    /// The app that waits to be let in. None does yet.
+    #[allow(dead_code)] // So far only tests ask.
+    waiting: Option<()>,
     /// What the app plays waits for headphones that dropped out.
     waits: bool,
     /// Where apps' sound comes out in a test.
@@ -289,6 +292,7 @@ impl AppManager {
             refresh: true,
             why: None,
             interrupted: None,
+            waiting: None,
             waits: false,
             #[cfg(test)]
             outlet: None,
@@ -804,6 +808,12 @@ impl AppManager {
         if let Some(running) = self.running.as_mut() {
             running.chosen = true;
         }
+    }
+
+    /// For tests: as after the app's sound has failed.
+    #[cfg(test)]
+    pub(crate) fn set_quieted(&mut self, quieted: bool) {
+        self.running.as_mut().unwrap().quieted = quieted;
     }
 
     /// Whether an app with sound has had a media button since the last time.
@@ -1461,3 +1471,7 @@ mod app_journey_tests;
 #[cfg(test)]
 #[path = "app_party_tests.rs"]
 mod app_party_tests;
+
+#[cfg(test)]
+#[path = "app_guest_tests.rs"]
+mod guest_tests;

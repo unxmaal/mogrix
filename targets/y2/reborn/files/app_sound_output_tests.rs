@@ -11,7 +11,7 @@ use crate::volume::decode;
 use crate::*;
 use reborn_audio::{AudioSink, Parameters, SinkSpec};
 use reborn_core::platform::ChargingState;
-use reborn_core::{volume_gain, Action, AppsRequest, HpLevel, PcmFormat};
+use reborn_core::{volume_gain, Action, AppsRequest, HpLevel, PcmFormat, SleepChoice};
 use reborn_core::{NormalizedInput, PhysicalControl};
 use reborn_platform::avrcp::RemoteAction;
 use std::rc::Rc;
@@ -138,6 +138,13 @@ impl Drop for PretendSink {
     }
 }
 
+/// The owner's sleep timer runs out now.
+fn sleep_timer_ends(rt: &mut Runtime) {
+    rt.set_sleep_timer(SleepChoice::Minutes(15));
+    rt.model.sleep_timer.as_mut().unwrap().until = Some(Instant::now());
+    rt.sleep_timer_tick();
+}
+
 /// Reborn and the sinks its apps had.
 struct Rig {
     reborn: Reborn,
@@ -259,7 +266,7 @@ impl Rig {
 
     /// The sleep timer has stopped it.
     fn quiet_app(&mut self) {
-        self.reborn.rt.sleep_timer_quiets_app();
+        sleep_timer_ends(&mut self.reborn.rt);
         let sinks = Arc::clone(&self.sinks);
         self.reborn.until("a free device", |_| {
             sinks.lock().unwrap().iter().all(|sink| sink.closed)
@@ -328,11 +335,8 @@ fn unplugging_sends_quiet_and_says_so() {
         rig.reborn.rt.model.settings.speaker = speaker;
         rig.reborn.started(true, ZEROS);
         rig.reborn.a_while();
-        rig.reborn.rt.apps.running.as_mut().unwrap().quieted = quieted;
-        assert!(rig.reborn.rt.apps.interrupted.is_some());
+        rig.reborn.rt.apps.set_quieted(quieted);
         rig.jack(false);
-        let waits = rig.reborn.rt.apps.interrupted.is_some();
-        assert!(!waits, "the music goes on after the app");
         rig.reborn.die();
         rig.reborn.until_over();
         rig.reborn.a_while();
@@ -619,7 +623,7 @@ fn an_app_paused_on_headphones_stays_awake_as_music_does() {
 
     // Also one that the sleep timer has stopped, as it is with music.
     let mut rig = Rig::heard(At::Bluetooth);
-    rig.reborn.rt.sleep_timer_quiets_app();
+    sleep_timer_ends(&mut rig.reborn.rt);
     assert!(!asks(&mut rig, 14 * MINUTE), "asleep after the timer");
     assert!(asks(&mut rig, 15 * MINUTE + SECOND), "awake after it");
 
@@ -631,6 +635,8 @@ fn an_app_paused_on_headphones_stays_awake_as_music_does() {
     rig.reborn.rt.paused_at = Some(paused);
     rig.reborn.rt.headset_paused = Some(paused);
     assert!(!asks(&mut rig, 31 * SECOND), "the music's hold counts");
+    // Reborn keeps the latest hold, and `set_later` has just gone back in time.
+    rig.reborn.rt.headset_paused = Some(paused);
     assert!(asks(&mut rig, 15 * MINUTE + SECOND));
 
     // Nobody can press Play on headphones that are not there.

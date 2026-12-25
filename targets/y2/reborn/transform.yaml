@@ -4,6 +4,11 @@
 project: reborn
 
 add_files:
+  # The app with sound as Reborn's guest (task R26).
+  - from: files/app_guest.rs
+    to: app/reborn/src/app_guest.rs
+  - from: files/app_guest_tests.rs
+    to: app/reborn/src/app_guest_tests.rs
   # The host that runs apps (task R2).
   - from: ../apphost
     to: crates/mogrix-apphost
@@ -1167,6 +1172,17 @@ text_replacements:
                           until: Some(since + hold),
                           ..Need::open(AwakeReason::HeadsetPause)
                       }),
+    expected_count: 1
+
+  # The app with sound as Reborn's guest (task R26): the module.
+  - file: app/reborn/src/main.rs
+    match: |
+      mod app_input;
+      mod app_installer;
+    replace: |
+      mod app_guest;
+      mod app_input;
+      mod app_installer;
     expected_count: 1
 
   # Our apps as one of the parties (task R22).
