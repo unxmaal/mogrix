@@ -1064,6 +1064,16 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Green: The recipe takes `private:y2-spotify-0.1.0-eb6386bd.tar.gz`, sha256 `74c02a7b7d07112a92629fcd08b2b3c7d9f7ccc2280c86cf9ca22f46d873d3e0`, with the owner's yes of 2026-12-25, and `app.key_file: spotify_soloist_key`. It then reads the key only from its home, where Reborn puts it (R31). This needs an image with R31: older ones refuse the bundle. The rules of A17 stay: no network in any test, no real key, no Soloist.
 - Test: `cargo +1.99.0 build --manifest-path targets/y2/apphost/Cargo.toml; uv run mogrix y2 build spotify --target host; uv run mogrix y2 build spotify --target arm; uv run pytest -q tests/y2/test_spotify.py`
 
+### A22 New versions for Spotify and LBreakoutHD
+- Kind: code
+- Who: opus
+- Needs: A20, A21
+- Files: `targets/y2/spotify/recipe.yaml`, `targets/y2/lbreakouthd/recipe.yaml`, `tests/y2/test_check_versions.py`
+- Red: `test_changed_apps_are_newer_than_image_f`
+- Fails with: both recipes have the version that image F has
+- Green: As A20, for the two apps that change after image F: `spotify` becomes 0.1.1 (A21) and `lbreakouthd` 1.2.4-1 (S11), which the player takes as newer than 1.2.4. The sources stay.
+- Test: `uv run pytest -q tests/y2/test_check_versions.py`
+
 ## Lane R: Reborn
 
 One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic goes in new files under `targets/y2/reborn/files/`. Keep each edit to an upstream file under about ten lines, with `expected_count: 1`. Before any Cargo command here run `export PKG_CONFIG_PATH=/mnt/build/y2/prefix/hostlibs/lib/pkgconfig LD_LIBRARY_PATH=/mnt/build/y2/prefix/hostlibs/lib`: with Ubuntu's FFmpeg 6, 48 of Reborn's sound and film tests fail (O4). Always run Reborn's Cargo commands from inside its folder, or Cargo misses the vendored crates. `files/<name>.rs` is added as module `<name>` in the `src/` folder of the crate it belongs to: names starting `core_` go to `crates/reborn-core`, `ui_` to `crates/reborn-ui`, and `app_` to `app/reborn`. Every task must also leave `cargo +1.99.0 check --workspace --all-targets` passing. Reborn's own style rules apply: run `cargo fmt` and `clippy` on the transformed tree. Unmodified Reborn (84d58ab9) already has 14 `cargo fmt` hunks in seven files; add none. Run the whole `architecture_guard` test, not one test of it: it also reads our test files, and forbids file, process and time calls in `reborn-core` and `reborn-ui` that a test may be tempted to use. Run Cargo with `-j 4`.
