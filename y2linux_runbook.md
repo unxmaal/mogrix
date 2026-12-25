@@ -1289,6 +1289,16 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Do: Only when the owner has merged Reborn's pull requests 33 to 38. Move `pin.yaml` to that merge. Pull request 38 ends a guest's wait for lost headphones by itself, so drop the rule for `stop_and_wait_with_timeout` and our own `sound.quiet(HeadphonesLost)` with `quieted()`. Add two tests of it: a plug ends the wait and the old wait silences nothing later; Bluetooth switched off by control ends it silently. Run the checks of N10. Not for image F. Save to `docs/y2/evidence/R28.md`.
 - Test: `test -s docs/y2/evidence/R28.md && grep -q acf3b7bb targets/y2/reborn/pin.yaml`
 
+### R29 Apps copied over USB are found
+- Kind: code
+- Who: coordinator
+- Needs: R28
+- Files: `targets/y2/apphost/src/inbox.rs`, `targets/y2/apphost/tests/inbox.rs`
+- Red: `looks_where_usb_copies_go`
+- Fails with: `STORAGE` names `/media/internal`, one folder above what USB shows
+- Green: found on the owner's player with image F on 2026-12-25: the menu Apps never came. Over USB "Internal Storage" is `/media/internal/music` (Y2Linux `platform/crates/y2-platform/src/commands/service/usb.rs`, and `INTERNAL_INBOX` in `radiofw.rs` for the Firmware folder). `STORAGE` is `/media/internal/music` and `/media/sd`.
+- Test: `cd targets/y2/apphost && cargo +1.99.0 test --target-dir /mnt/build/y2/target-apphost --locked --offline --features testkit --test inbox`
+
 ## Lane P: On the player
 
 One person and one agent, one step at a time. The player is `root@10.42.0.1` over USB, the only place where it answers. No player work before December 25.
