@@ -686,6 +686,16 @@ A standalone Rust library in `targets/y2/apphost/`, package `mogrix-apphost`, ed
 - Green: QUIET (107) is `SDL_SCANCODE_AUDIOSTOP` down and up. KEY 3, 4 and 5 are `SDL_SCANCODE_AUDIOPLAY`, `AUDIONEXT` and `AUDIOPREV`, down and up as sent. The pretend player can send all four.
 - Test: `uv run mogrix y2 build sdl2 --target host && uv run pytest -q tests/y2/test_sdl_sound_keys.py tests/y2/test_sdl_wait.py tests/y2/test_sdl_lifecycle.py tests/y2/test_sdl_relative.py`
 
+### S11 A fast spin moves farther
+- Kind: code
+- Who: sonnet
+- Needs: S10, L6
+- Files: `targets/y2/sdl2/files/SDL_mogrixvideo.c`, `tests/y2/test_sdl_relative.py`, `tests/y2/test_lbreakouthd_play.py`, `tests/y2/lbhelpers.py`
+- Red: `test_a_fast_spin_moves_farther`, `test_slow_clicks_move_the_same_as_before`, `test_turning_back_starts_slow_again`, `test_a_pause_starts_slow_again`, `test_the_wheel_in_a_menu_is_not_changed`, `test_a_fast_spin_crosses_in_8_to_16_clicks`
+- Fails with: each click moves 16 pixels, however fast it comes
+- Green: the owner on a real player, 2026-12-25: "it takes a LONG time to get from side to side". In relative mouse mode a click counts for more when others in the same direction came just before it: with n clicks in the last 200 ms, itself included, n of 1 or 2 is 1 time `MOGRIX_WHEEL_PIXELS`, 3 is 1.75, 4 is 2.5, and 5 or more is 3 times. A click the other way, or 200 ms without one, starts at 1 again; so does leaving relative mode, hiding, and a new window. The clicks of one message count one by one. No fraction of a pixel is lost over a spin. The player's fastest spin gives a click every 31 to 55 ms.
+- Test: `uv run mogrix y2 build sdl2 --target host && uv run mogrix y2 build lbreakouthd --target host && uv run pytest -q tests/y2/test_sdl_relative.py tests/y2/test_lbreakouthd_play.py`
+
 ## Lane B: Building and bundling
 
 ### B1 Recipes and the build command
