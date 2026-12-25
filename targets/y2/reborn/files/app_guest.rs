@@ -156,11 +156,12 @@ impl Guest for AppGuest {
     }
 
     /// Lets go of the output, so that what the app writes next goes to the new
-    /// one. What waited for the old one is dropped.
+    /// one. What waited for the old one is dropped, but not what has only
+    /// waited, as for lost headphones: nothing of it was open.
     fn output_changed(&mut self) {
         let mut desk = self.0.borrow_mut();
         let quieted = desk.quieted;
-        if let Some(player) = desk.player.as_mut() {
+        if let Some(player) = desk.player.as_mut().filter(|player| !player.waiting()) {
             // If it is late, the next start says so.
             let _ = player.release(Instant::now());
             if !quieted {
