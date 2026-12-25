@@ -1307,6 +1307,10 @@ pub(crate) fn starting() -> std::sync::MutexGuard<'static, ()> {
 mod tests;
 
 #[cfg(test)]
+#[path = "app_keyfile_tests.rs"]
+mod keyfile_tests;
+
+#[cfg(test)]
 #[path = "app_loop_tests.rs"]
 mod loop_tests;
 
