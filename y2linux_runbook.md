@@ -1343,6 +1343,16 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Do: Build image G as in R20 from Reborn 51cf1992 with our rules and Y2Linux main 72a01ca0 plus those of F's own commits that this main still lacks. New since F: name lookup for apps (its pull request 23), the player starts before the radios (14), no upstream updates (18), and more (15 to 17, 19, 20). Leave out its pull request 22. Bundle Spotify 0.1.1 and LBreakoutHD 1.2.4-1 anew; the other apps are F's own files. `tools/y2/check_versions.py` passes between F's folder and G's. In the image: uid 990 can reach the file that `/etc/resolv.conf` names, the apps open, a key in Internal Storage arrives in Spotify's home, and F can be put back. No real key and no network for Spotify. Images A to F and their folders stay as they are. The flashing tool rewrites its own `option.ini`: `y2apps check` must not call the kit bad for that. Its steps say that apps go to the folder `Apps` in Internal Storage. Nothing is flashed. Save to `docs/y2/evidence/R34.md`.
 - Test: `test -s docs/y2/evidence/R34.md`
 
+### R35 Files to install come first
+- Kind: code
+- Who: sonnet
+- Needs: R33, D6
+- Files: `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/ui_mogrix_apps_install_tests.rs`, `targets/y2/reborn/files/ui_mogrix_apps_draw_tests.rs`, `targets/y2/reborn/files/app_journey_tests.rs`
+- Red: `files_to_install_come_before_the_apps` (nine apps, one update and one new file: both files are the first two rows, then the apps in their old order) and `the_marked_row_stays_marked_when_a_file_appears` (an app is marked, a file is found: the same app is still marked, and Select starts that app). Old tests that hold the old order change here too
+- Fails with: the rows of the files are last
+- Green: `page` puts the rows of `offered()` before those of the installed apps. Nothing else moves: the texts, the keys, the questions and the rest after a press stay. On 2026-12-25 the owner looked for an update on a player with nine apps and took it for missing, as its row was the tenth. For the image after G.
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn-ui mogrix_apps && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_journey`
+
 ### R30 An app names its key file
 - Kind: code
 - Who: sonnet
