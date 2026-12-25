@@ -56,6 +56,10 @@ const CLOSING_POLL: Duration = Duration::from_millis(5);
 const STARTING_POLL: Duration = Duration::from_millis(50);
 /// How long an app with sound may go without a button, as its session has it.
 const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// How long after a file could not be checked storage is looked at again.
+const RECHECK_AFTER: Duration = Duration::from_secs(5);
+/// The most such looks in a row. A visit to Home or Apps counts anew.
+const RECHECKS: u32 = 3;
 /// The size of an app's picture.
 const PICTURE: (u32, u32) = (480, 360);
 
@@ -218,6 +222,10 @@ pub(crate) struct AppManager {
     stage: Rc<Stage>,
     /// The installed apps are to be read again.
     refresh: bool,
+    /// When to look again for a file that could not be checked, and how often
+    /// that has been done.
+    recheck: Option<Instant>,
+    rechecks: u32,
     /// Why the last app did not start or did not end well, for the log.
     why: Option<String>,
     /// Why the app that is being started did not get its key, for the log.
@@ -262,6 +270,8 @@ impl AppManager {
             input: AppInput::default(),
             stage: Rc::default(),
             refresh: true,
+            recheck: None,
+            rechecks: 0,
             why: None,
             key_trouble: None,
             waiting: None,
@@ -702,11 +712,20 @@ impl AppManager {
     }
 
     /// Puts on the screen what the installer has done.
-    fn installer_news(&mut self, ui: &mut Ui, m: &mut AppModel, log: &Observer) -> bool {
+    fn installer_news(
+        &mut self,
+        ui: &mut Ui,
+        m: &mut AppModel,
+        now: Instant,
+        log: &Observer,
+    ) -> bool {
         let mut redraw = false;
         for news in self.installer.news() {
             match news {
                 News::Waiting(files) => {
+                    let unchecked = files.iter().any(|file| file.trust == Trust::Unchecked);
+                    let again = unchecked && self.rechecks < RECHECKS;
+                    self.recheck = again.then(|| now + RECHECK_AFTER);
                     let files = files.into_iter().map(waiting_row).collect();
                     redraw |= ui.set_waiting(m, files);
                 }
@@ -775,7 +794,7 @@ impl AppManager {
         redraw |= self.paint(m, now, paint.as_mut(), log);
         // In the dark nobody would see what is said: it waits for the light.
         if !m.screen_off {
-            redraw |= self.installer_news(ui, m, log);
+            redraw |= self.installer_news(ui, m, now, log);
         }
         if ui.apps.installing.as_ref() != self.installer.installing() {
             ui.apps.installing = self.installer.installing().cloned();
@@ -789,8 +808,24 @@ impl AppManager {
         if std::mem::take(&mut ui.apps.refresh_wanted) | std::mem::take(&mut self.refresh) {
             redraw |= ui.set_apps(m, self.rows());
             self.installer.look();
+            (self.recheck, self.rechecks) = (None, 0);
         }
+        self.look_again_if_due(m, now);
         redraw
+    }
+
+    /// Looks by itself for a file that could not be checked, only while the
+    /// Apps screen is there to show it. In the dark it waits for the light. No
+    /// pass is asked for: the lit loop makes them anyway.
+    fn look_again_if_due(&mut self, m: &AppModel, now: Instant) {
+        if m.screen != Screen::Apps {
+            // The next visit looks.
+            self.recheck = None;
+        } else if !m.screen_off && self.recheck.is_some_and(|due| now >= due) {
+            self.recheck = None;
+            self.rechecks += 1;
+            self.installer.look();
+        }
     }
 
     fn ended(&mut self, ui: &Ui, paint: Option<&mut Paint>, log: &Observer) {
@@ -1279,6 +1314,7 @@ fn not_removed(ui: &mut Ui, id: &str, why: &Failure, log: &Observer) {
 
 fn waiting_row(file: Waiting) -> WaitingRow {
     let name = file.name();
+    let unchecked = file.trust == Trust::Unchecked;
     let (trusted, id, version) = match file.trust {
         Trust::Trusted(manifest) => (true, manifest.id, manifest.version),
         Trust::Untrusted | Trust::Unchecked => (false, String::new(), String::new()),
@@ -1289,7 +1325,7 @@ fn waiting_row(file: Waiting) -> WaitingRow {
         id,
         name,
         version,
-        unchecked: false,
+        unchecked,
         size: file.size,
     }
 }

@@ -78,7 +78,8 @@ fn hides_text(c: char) -> bool {
 /// whose names do not start with a dot count. A file that is too short, is not
 /// as long as its signed manifest says, or cannot be read is left out. One that
 /// the key did not sign, or whose manifest cannot be used here, is given as
-/// untrusted; so are all if the key or `openssl` fails.
+/// untrusted. One that could not be checked, as the key or `openssl` failed, is
+/// given as unchecked.
 ///
 /// The files are taken in the order of `roots`, then of their paths: the first
 /// `MAX_WAITING` that are offered, of at most `MAX_CHECKED` that are checked.
@@ -169,7 +170,13 @@ fn check(
             | BundleError::TooShort
             | BundleError::WrongSize { .. },
         ) => return None,
-        Err(_) => (fs::symlink_metadata(&path).ok()?.len(), Trust::Untrusted),
+        Err(error) => {
+            let trust = match error {
+                BundleError::BadSignature | BundleError::Manifest(_) => Trust::Untrusted,
+                _ => Trust::Unchecked,
+            };
+            (fs::symlink_metadata(&path).ok()?.len(), trust)
+        }
     };
     Some(Waiting { path, size, trust })
 }
