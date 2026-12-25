@@ -15,6 +15,8 @@ pub struct Manifest {
     pub payload_sha256: String,
     /// The app asked for sound.
     pub sound: bool,
+    /// The file the app wants to be handed from the storage before each start.
+    pub key_file: Option<String>,
 }
 
 /// Why a manifest was refused.
@@ -54,6 +56,8 @@ pub enum ManifestError {
     BuildMismatch,
     /// `payload_sha256` is not exactly 64 lower-case hex digits.
     BadSha256,
+    /// `key_file` does not match `[a-z0-9][a-z0-9_-]{0,63}`.
+    BadKeyFile,
 }
 
 impl std::fmt::Display for ManifestError {
@@ -81,6 +85,7 @@ impl std::fmt::Display for ManifestError {
             WrongAbi(n) => write!(f, "this app needs another version of the app host ({n})"),
             BuildMismatch => f.write_str("the app's build does not match its hash"),
             BadSha256 => f.write_str("the app's hash is not valid"),
+            BadKeyFile => f.write_str("the app's key file name is not valid"),
         }
     }
 }
@@ -208,6 +213,7 @@ impl Manifest {
             payload_size,
             payload_sha256: sha.to_string(),
             sound,
+            key_file: None,
         })
     }
 }

@@ -314,3 +314,91 @@ fn sound_must_be_true() {
     let message = ManifestError::RepeatedField("sound").to_string();
     assert_eq!(message, "the app's manifest has sound twice");
 }
+
+#[test]
+fn key_file_is_optional() {
+    let m = Manifest::parse(&bytes(&good())).expect("no key_file");
+    assert_eq!(m.key_file, None);
+    let m = Manifest::parse(&bytes(&with("key_file", json!("api-key")))).expect("a key_file");
+    assert_eq!(m.key_file.as_deref(), Some("api-key"));
+
+    // Test bundles can name one too.
+    #[cfg(feature = "testkit")]
+    {
+        use mogrix_apphost::bundle::Bundle;
+        use mogrix_apphost::testkit::{Builder, TestKey};
+
+        let key = TestKey::new().unwrap();
+        let path = std::env::temp_dir().join(format!("key-file-{}.run", std::process::id()));
+        Builder::new()
+            .key_file("api_key")
+            .write(&key, &path)
+            .unwrap();
+        let bundle = Bundle::open(&path, key.public());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            bundle.unwrap().manifest().key_file.as_deref(),
+            Some("api_key")
+        );
+    }
+}
+
+#[test]
+fn key_file_must_be_a_plain_name() {
+    for name in ["a", "7", "0_-", &"a".repeat(64)] {
+        let m = Manifest::parse(&bytes(&with("key_file", json!(name)))).expect(name);
+        assert_eq!(m.key_file.as_deref(), Some(name));
+    }
+    for name in [
+        "",
+        &"a".repeat(65),
+        "_key",
+        "-key",
+        ".key",
+        "Key",
+        "aKey",
+        "app.log",
+        "a/b",
+        "..",
+        "a b",
+        "key\n",
+        "a\u{0}",
+        "é",
+    ] {
+        assert_eq!(
+            refused(&with("key_file", json!(name))),
+            ManifestError::BadKeyFile,
+            "key_file {name:?}"
+        );
+    }
+    for value in [json!(null), json!(true), json!(1), json!(["key"])] {
+        assert_eq!(
+            refused(&with("key_file", value.clone())),
+            ManifestError::WrongType("key_file"),
+            "key_file {value}"
+        );
+    }
+    assert_eq!(
+        ManifestError::BadKeyFile.to_string(),
+        "the app's key file name is not valid"
+    );
+}
+
+#[test]
+fn key_file_is_given_once() {
+    // A `Value` cannot hold a key twice, so these are written by hand.
+    let whole = String::from_utf8(bytes(&good())).unwrap();
+    for twice in [
+        r#""key_file":"a","key_file":"a""#,
+        r#""key_file":"a","key_file":"b""#,
+        r#""key_file":null,"key_file":"a""#,
+        r#""key_file":"a","key\u005ffile":"a""#,
+    ] {
+        let text = format!("{{{twice},{}", &whole[1..]);
+        assert_eq!(
+            Manifest::parse(text.as_bytes()).expect_err(twice),
+            ManifestError::RepeatedField("key_file"),
+            "{twice}"
+        );
+    }
+}

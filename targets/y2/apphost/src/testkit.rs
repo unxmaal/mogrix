@@ -147,6 +147,11 @@ impl Builder {
         self
     }
 
+    /// Names the key file the app wants.
+    pub fn key_file(self, _name: &str) -> Builder {
+        self
+    }
+
     /// Replaces the `sh` stub.
     pub fn stub(mut self, stub: &[u8]) -> Builder {
         self.stub = stub.to_vec();

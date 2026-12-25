@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod fsys;
 pub mod inbox;
 pub mod install;
+pub mod keyfile;
 pub mod manifest;
 pub mod proto;
 pub mod session;
