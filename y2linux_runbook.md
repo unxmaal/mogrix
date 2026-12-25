@@ -1054,7 +1054,7 @@ Existing apps only, usable with the wheel, Select and Back. Nothing here holds u
 - Green: The Apps screen does not offer a waiting file of the version that is installed, so whoever has Chopper or Invadrox 0.1.0 from image D would never be offered the build that keeps the scores. All six recipes become version 0.1.1; the source archives stay. `tools/y2/check_versions.py OLD_FOLDER NEW_FOLDER` compares the names of the `.run` files (`<id>-<version>-<build>.run`): the same id and version with another build is an error, one line for each, exit 1. Run it before an image folder is sealed.
 - Test: `uv run pytest -q tests/y2/test_check_versions.py`
 
-### A20 Spotify takes its key from its own folder
+### A21 Spotify takes its key from its own folder
 - Kind: code
 - Who: sonnet
 - Needs: A19, R31, R32
