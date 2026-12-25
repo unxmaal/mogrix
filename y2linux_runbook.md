@@ -1299,6 +1299,36 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Green: found on the owner's player with image F on 2026-12-25: the menu Apps never came. Over USB "Internal Storage" is `/media/internal/music` (Y2Linux `platform/crates/y2-platform/src/commands/service/usb.rs`, and `INTERNAL_INBOX` in `radiofw.rs` for the Firmware folder). `STORAGE` is `/media/internal/music` and `/media/sd`.
 - Test: `cd targets/y2/apphost && cargo +1.99.0 test --target-dir /mnt/build/y2/target-apphost --locked --offline --features testkit --test inbox`
 
+### R30 An app names its key file
+- Kind: code
+- Who: sonnet
+- Needs: R29
+- Files: `targets/y2/apphost/src/manifest.rs`, `targets/y2/apphost/src/keyfile.rs`, `targets/y2/apphost/src/lib.rs`, `targets/y2/apphost/src/testkit.rs`, `targets/y2/apphost/tests/manifest.rs`, `targets/y2/apphost/tests/keyfile.rs`
+- Red: `key_file_is_optional`, `key_file_must_be_a_plain_name`, `key_file_is_given_once`, `the_key_is_handed_over`, `its_time_is_kept`, `the_first_storage_wins`, `without_a_key_nothing_changes`, `an_unchanged_key_is_not_written_again`, `a_new_key_replaces_the_old`, `a_link_or_folder_or_pipe_is_no_key`, `a_key_that_is_too_long_is_refused`, `links_in_the_home_are_not_followed`, `leftovers_are_no_hindrance`, `errors_do_not_show_the_key`
+- Fails with: the manifest refuses `key_file`, and `hand_over` does nothing
+- Green: files copied over USB belong to root with mode 0600, so an app (user 990) cannot read them (owner's player, 2026-12-25). A manifest may have `key_file`, a file name `[a-z0-9][a-z0-9_-]{0,63}`. `keyfile::hand_over(storage, name, home, user) -> io::Result<bool>` copies the file of that name from the first storage folder that has one into the app's home: a regular file of the app's user, mode 0600, with the source's time, written under another name and then renamed. True if it wrote one. The source is opened with `O_NOFOLLOW` and `O_NONBLOCK`, must be a regular file and at most 8 KiB. The home is the app's, so it is opened as a folder without following links and everything in it is done from that descriptor. No error holds any of the contents.
+- Test: `cargo +1.99.0 test --manifest-path targets/y2/apphost/Cargo.toml --features testkit --test manifest --test keyfile`
+
+### R31 Reborn hands over the key file
+- Kind: code
+- Who: sonnet
+- Needs: R30
+- Files: `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_keyfile_tests.rs`, `targets/y2/reborn/files/app_installer.rs`, `targets/y2/reborn/files/app_installer_tests.rs`, `targets/y2/reborn/transform.yaml`, `tests/y2/test_reborn_crate.py`
+- Red: `an_app_gets_its_key_before_it_starts`, `a_changed_key_is_there_at_the_next_start`, `an_app_that_names_no_key_gets_none`, `without_a_key_the_app_starts`, `a_key_that_cannot_be_read_does_not_stop_the_app`, `the_log_does_not_show_the_key`
+- Fails with: the key is not in the app's home
+- Green: before each start of an app whose manifest has `key_file`, Reborn calls `hand_over` with the same storage folders in which it looks for `.run` files. If that fails the app starts all the same, and the log says so without any of the contents. An app that names none gets none.
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --features testkit --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
+
+### R32 Recipes name a key file
+- Kind: code
+- Who: sonnet
+- Needs: R29
+- Files: `mogrix/y2/recipe.py`, `mogrix/y2/bundle.py`, `tests/y2/test_recipe.py`, `tests/y2/test_bundle.py`
+- Red: `test_recipe_key_file_reaches_the_manifest`, `test_key_file_must_be_a_plain_name`, `test_key_file_given_twice_is_refused`, `test_bundle_key_file_must_be_a_plain_name`
+- Fails with: `key_file` is an unknown field
+- Green: `app.key_file` in a recipe is a file name `[a-z0-9][a-z0-9_-]{0,63}` and goes into the manifest as R30 reads it. A recipe without one gives the same bundle as before, byte for byte.
+- Test: `uv run pytest -q tests/y2/test_recipe.py tests/y2/test_bundle.py`
+
 ## Lane P: On the player
 
 One person and one agent, one step at a time. The player is `root@10.42.0.1` over USB, the only place where it answers. No player work before December 25.
