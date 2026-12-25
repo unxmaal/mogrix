@@ -115,6 +115,13 @@ struct SoundOnce {
     _sound: Option<serde::de::IgnoredAny>,
 }
 
+/// The same for `key_file`.
+#[derive(serde::Deserialize)]
+struct KeyFileOnce {
+    #[serde(rename = "key_file")]
+    _key_file: Option<serde::de::IgnoredAny>,
+}
+
 /// The architecture this installer runs on: armv7hf on the player, x86_64 in host tests.
 #[cfg(target_arch = "x86_64")]
 const ARCH: &str = "x86_64";
@@ -136,7 +143,10 @@ impl Manifest {
         if serde_json::from_slice::<SoundOnce>(bytes).is_err() {
             return Err(ManifestError::RepeatedField("sound"));
         }
-        let known = |key: &str| key == "sound" || REQUIRED.contains(&key);
+        if serde_json::from_slice::<KeyFileOnce>(bytes).is_err() {
+            return Err(ManifestError::RepeatedField("key_file"));
+        }
+        let known = |key: &str| matches!(key, "sound" | "key_file") || REQUIRED.contains(&key);
         if let Some(key) = obj.keys().find(|k| !known(k)) {
             return Err(ManifestError::UnknownField(key.clone()));
         }
@@ -201,6 +211,13 @@ impl Manifest {
             Some(_) => return Err(ManifestError::WrongType("sound")),
         };
 
+        let key_file = match obj.get("key_file") {
+            None => None,
+            Some(serde_json::Value::String(name)) if valid_key_file(name) => Some(name.clone()),
+            Some(serde_json::Value::String(_)) => return Err(ManifestError::BadKeyFile),
+            Some(_) => return Err(ManifestError::WrongType("key_file")),
+        };
+
         Ok(Manifest {
             schema: 1,
             id: id.to_string(),
@@ -213,7 +230,7 @@ impl Manifest {
             payload_size,
             payload_sha256: sha.to_string(),
             sound,
-            key_file: None,
+            key_file,
         })
     }
 }
@@ -248,6 +265,14 @@ pub(crate) fn valid_id(s: &str) -> bool {
     first_ok
         && s.len() <= 32
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// `[a-z0-9][a-z0-9_-]{0,63}`
+fn valid_key_file(s: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    s.len() <= 64
+        && s.bytes().next().is_some_and(plain)
+        && s.bytes().all(|b| plain(b) || matches!(b, b'_' | b'-'))
 }
 
 /// `[0-9A-Za-z.+-]{1,32}`

@@ -78,6 +78,7 @@ pub struct Builder {
     version: String,
     arch: String,
     exec: String,
+    key_file: Option<String>,
     files: Vec<(String, Vec<u8>)>,
     stub: Vec<u8>,
     tar: Option<Vec<u8>>,
@@ -100,6 +101,7 @@ impl Default for Builder {
             version: "1.0.0".into(),
             arch: arch.into(),
             exec: "bin/testapp".into(),
+            key_file: None,
             files: Vec::new(),
             stub: STUB.into(),
             tar: None,
@@ -148,7 +150,8 @@ impl Builder {
     }
 
     /// Names the key file the app wants.
-    pub fn key_file(self, _name: &str) -> Builder {
+    pub fn key_file(mut self, name: &str) -> Builder {
+        self.key_file = Some(name.into());
         self
     }
 
@@ -199,7 +202,7 @@ impl Builder {
             Some(hash) => hash.clone(),
             None => sha256(Path::new(OPENSSL), payload.as_slice())?,
         };
-        let manifest = serde_json::json!({
+        let mut manifest = serde_json::json!({
             "schema": 1,
             "id": self.id,
             "name": self.name,
@@ -211,6 +214,9 @@ impl Builder {
             "payload_size": self.payload_size.unwrap_or(payload.len() as u64),
             "payload_sha256": hash,
         });
+        if let Some(name) = &self.key_file {
+            manifest["key_file"] = name.as_str().into();
+        }
         let manifest = padded(&serde_json::to_vec(&manifest)?, MANIFEST_LEN)?;
         let signature = key.sign(&manifest)?;
         if signature.len() != SIGNATURE_LEN {
