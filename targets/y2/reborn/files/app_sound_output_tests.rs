@@ -682,3 +682,82 @@ fn music_still_waits_for_lost_headphones() {
     assert_eq!(switched, Ok(()));
     reborn.until_music();
 }
+
+/// Waits for `go`, then writes a short loud start and goes on softly.
+const LATE: &str = "\"$APP\" good & while [ ! -e \"$HOME/go\" ]; do sleep 0.02; done
+{ head -c 4096 /dev/zero | tr '\\0' '@'; tr '\\0' '\\001' </dev/zero; } >&5";
+
+#[test]
+fn what_waited_for_lost_headphones_is_heard_from_its_start() {
+    let mut rig = Rig::new(Reborn::new(), At::Bluetooth);
+    rig.reborn.started(true, LATE);
+    rig.reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
+    let back = rig.lose_peer();
+    rig.until_quiets(1);
+    rig.play_key();
+    let go = rig.reborn.rt.root.join("apps/state/clock/go");
+    fs::write(go, "").unwrap();
+    rig.reborn.until("the wait", |r| r.rt.ui.notice == WAITING);
+    rig.reborn.a_while();
+    rig.assert_silent("waiting");
+
+    rig.reborn.rt.bt_state = back;
+    let output = peer(&rig.reborn.rt);
+    rig.switch(output);
+    rig.until_heard(1, At::Bluetooth);
+    rig.reborn.a_while();
+    // The start is at half of full scale, what follows 64 times softer.
+    let start = 0.25 * volume_gain(rig.reborn.rt.sink_volume());
+    let peak = rig.sinks()[0].peak;
+    assert!(peak > start, "the start is missing: {peak} of {start}");
+}
+
+#[test]
+fn a_wait_that_the_owner_ends_begins_nothing_out_loud() {
+    let mut rig = Rig::heard(At::Bluetooth);
+    rig.lose_peer();
+    rig.until_quiets(1);
+    rig.play_key();
+    rig.reborn.until("the wait", |r| r.rt.ui.notice == WAITING);
+    rig.assert_silent("waiting");
+    // Bluetooth is switched off. There is no platform here to do it, which is
+    // found out after the wait is over.
+    let _ = rig.reborn.rt.effect(Effect::BluetoothPower);
+    assert!(rig.reborn.rt.lost_peer.is_none(), "still waiting");
+    rig.until_quiets(2);
+    rig.assert_silent("switched off");
+}
+
+#[test]
+fn quiet_reaches_the_app_before_a_sleep() {
+    let mut rig = Rig::heard(At::Bluetooth);
+    rig.reborn
+        .rt
+        .apps
+        .set_later(super::sound_awake_tests::SILENCE);
+    assert_eq!(rig.quiets(), 0);
+    rig.reborn.rt.prepare_sleep().unwrap();
+    // No pass follows: the player may be asleep before one would.
+    let end = Instant::now() + LIMIT;
+    while rig.quiets() == 0 {
+        assert!(Instant::now() < end, "the app was not told");
+        std::thread::sleep(MS);
+    }
+}
+
+#[test]
+fn quiet_comes_before_the_next_key() {
+    let mut rig = Rig::heard(At::Bluetooth);
+    sleep_timer_ends(&mut rig.reborn.rt);
+    // Before a pass of the app's has told it.
+    rig.play_key();
+    rig.reborn.until("the key", |r| r.told("KEY 3 0"));
+    rig.reborn.a_while();
+    let file = rig.reborn.rt.root.join("apps/state/clock/messages");
+    let messages = fs::read_to_string(file).unwrap();
+    let told: Vec<&str> = messages
+        .lines()
+        .filter(|line| *line == "QUIET" || line.starts_with("KEY 3"))
+        .collect();
+    assert_eq!(told, ["QUIET", "KEY 3 1", "KEY 3 0"]);
+}
