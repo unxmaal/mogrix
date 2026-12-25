@@ -1255,6 +1255,23 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Do: Only when the owner has merged Reborn's pull requests 28 (core limit) and 29 (early start) and the branch `shuffle-test-time`. Move `pin.yaml` to that merge. In `files/app_sound_output_tests.rs`, `a_lost_bluetooth_peer_sends_quiet` pretends an old Play; the wait now also counts from when Bluetooth is up, so set `lost.radio = Some(long_ago);` after the line that replaces `lost.play`. Tried on 2026-12-24 on the three branches together: every test passed. Run the checks of N10. An image with Y2Linux's pull request 14 needs this Reborn too. Not for image F. Save to `docs/y2/evidence/R24.md`.
 - Test: `test -s docs/y2/evidence/R24.md && grep -q 'lost.radio' targets/y2/reborn/files/app_sound_output_tests.rs`
 
+### R25 Reborn with one owner of the sound
+- Kind: check
+- Who: coordinator
+- Needs: R24
+- Do: Only when the owner has merged Reborn's pull requests 31 (device layer) and 32 (one owner of the sound output). Move `pin.yaml` to that merge. Our own sound hooks stay beside Reborn's `Guest`, which no app uses yet. Give four rules new lines to match (loud listening, the sleep timer, a switch of output, the parties), drop the one in `observations` (`rt.audible()` asks our party), and rename our `music_goes_on`, a name that Reborn now has. Run the checks of N10. Not for image F. Save to `docs/y2/evidence/R25.md`.
+- Test: `test -s docs/y2/evidence/R25.md && grep -q 6189cc4c targets/y2/reborn/pin.yaml`
+
+### R26 App sound as Reborn's guest
+- Kind: code
+- Who: sonnet
+- Needs: R25
+- Files: `targets/y2/reborn/transform.yaml`, `targets/y2/reborn/files/app_guest.rs`, `targets/y2/reborn/files/app_guest_tests.rs`, `targets/y2/reborn/files/app_manager.rs`, `targets/y2/reborn/files/app_party.rs`, `targets/y2/reborn/files/app_sound.rs`, `targets/y2/reborn/files/app_sound_life_tests.rs`, `targets/y2/reborn/files/app_sound_output_tests.rs`, `targets/y2/reborn/files/app_sound_awake_tests.rs`, `targets/y2/reborn/files/app_buttons_tests.rs`
+- Red: `an_app_with_sound_is_the_guest`, `an_app_without_sound_is_no_guest`, `an_app_starts_only_once_it_is_admitted`, `an_app_that_does_not_start_leaves`, `an_app_that_ends_leaves_once`, `an_app_closed_before_it_is_admitted_never_starts`, `reborn_alone_guards_the_output`
+- Fails with: no app enters `rt.sound`, and our own hooks still guard the output
+- Green: an app that has sound asks for it with `rt.sound.enter` and starts its process in the pass after `admitted(Ok)`. It calls `leave` exactly once for each `enter`: `leave(false)` after an idle close, else `leave(true)`. The guest shares its state with `rt.apps` and never calls into `rt.sound`. Then drop our rules that Reborn's owner replaces: the refusal in `load`, the wheel click, the jack, the lost peer, the switch, the sleep timer, loud listening, the headset hold, and both releases before sleep; with them our own `Interrupted`, `Route` and `chosen`. Ours stay: the media buttons that `run_effect` drops, Power on the app's screen, the buttons, the equaliser, `offered`, the fade, `keep_wifi` in our party. What an app test asserts stays as it is; only its helpers may wait for the start. What the interface lacks goes to the coordinator, not around it in our rules.
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
+
 ## Lane P: On the player
 
 One person and one agent, one step at a time. The player is `root@10.42.0.1` over USB, the only place where it answers. No player work before December 25.
