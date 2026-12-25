@@ -1,8 +1,12 @@
 pub mod bundle;
 pub mod catalog;
 pub mod fsys;
+// A manifest is larger than clippy likes beside an empty variant in `Trust`,
+// of which there are only a few at a time.
+#[allow(clippy::large_enum_variant)]
 pub mod inbox;
 pub mod install;
+pub mod keyfile;
 pub mod manifest;
 pub mod proto;
 pub mod session;
