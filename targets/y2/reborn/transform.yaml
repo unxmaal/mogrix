@@ -1060,14 +1060,6 @@ text_replacements:
                   return self.effect_inner(Effect::ScreenSleep);
               }
     expected_count: 1
-  # The app with sound as Reborn's guest (task R26): a quiet app's sink is closed at once,
-  # without the long wait of a change of track.
-  - file: app/reborn/src/playback.rs
-    match: |2
-          fn stop_and_wait_with_timeout(
-    replace: |2
-          pub(crate) fn stop_and_wait_with_timeout(
-    expected_count: 1
   # And the module.
   - file: app/reborn/src/main.rs
     match: |

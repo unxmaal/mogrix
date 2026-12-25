@@ -761,3 +761,47 @@ fn quiet_comes_before_the_next_key() {
         .collect();
     assert_eq!(told, ["QUIET", "KEY 3 1", "KEY 3 0"]);
 }
+
+#[test]
+fn a_plug_ends_the_wait_for_lost_headphones() {
+    for speaker in [true, false] {
+        let mut rig = Rig::heard(At::Bluetooth);
+        rig.reborn.rt.model.settings.speaker = speaker;
+        rig.reborn.rt.headphones = Some(false);
+        let back = rig.lose_peer();
+        rig.until_quiets(1);
+        rig.play_key();
+        rig.reborn.until("the wait", |r| r.rt.ui.notice == WAITING);
+        rig.assert_silent("waiting");
+        // The key that waited begins in them.
+        rig.jack(true);
+        rig.until_heard(2, At::Headphones);
+        // Long after, the old wait does not end what plays there.
+        let long_ago = Instant::now() - 2 * LOST_PEER_PLAY_WAIT;
+        if let Some(lost) = rig.reborn.rt.lost_peer.as_mut() {
+            lost.play = lost.play.map(|_| long_ago);
+            lost.radio = Some(long_ago);
+        }
+        rig.reborn.rt.lost_peer_tick();
+        rig.reborn.a_while();
+        assert_eq!(rig.quiets(), 1, "silenced in plugged headphones");
+        assert_ne!(rig.notice(), GAVE_UP);
+        drop(back);
+    }
+}
+
+#[test]
+fn bluetooth_off_by_control_ends_the_wait() {
+    let mut rig = Rig::heard(At::Bluetooth);
+    rig.reborn.rt.headphones = Some(false);
+    rig.lose_peer();
+    rig.until_quiets(1);
+    rig.play_key();
+    rig.reborn.until("the wait", |r| r.rt.ui.notice == WAITING);
+    // As the main loop does for it.
+    rig.reborn.rt.bluetooth_off_by_user = true;
+    rig.reborn.rt.end_lost_wait();
+    rig.until_quiets(2);
+    rig.assert_silent("switched off");
+    assert_eq!(rig.sinks().len(), 1, "it began out loud");
+}

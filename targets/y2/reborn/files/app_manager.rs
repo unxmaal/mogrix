@@ -20,7 +20,6 @@ use reborn_core::{
 };
 use reborn_observability::{Level, Observer};
 use reborn_platform::avrcp::RemoteAction;
-use reborn_platform::sound::Quiet;
 use reborn_ui::{AppRow, Ui, WaitingRow};
 use serde_json::json;
 use std::{
@@ -816,12 +815,6 @@ impl AppManager {
         desk.unwrap().borrow_mut().quieted = quieted;
     }
 
-    /// Whether the running app's sound is stopped.
-    fn quieted(&self) -> bool {
-        let desk = self.running.as_ref().and_then(|app| app.desk.as_ref());
-        desk.is_some_and(|desk| desk.borrow().quieted)
-    }
-
     /// Whether an app with sound has had a media button since the last time.
     fn media_pressed(&mut self) -> bool {
         let running = self.running.as_mut();
@@ -1177,12 +1170,7 @@ impl Runtime {
             self.wait_for_lost_peer();
         }
         let waits = pressed(self) && self.awaits_lost_peer();
-        let waited = std::mem::replace(&mut self.apps.waits, waits);
-        // Also a wait that the owner ended, as with Bluetooth switched off:
-        // nothing is to begin out loud. One that was given up is quiet already.
-        if waited && !waits && self.model.output == AudioOutput::Wired && !self.apps.quieted() {
-            self.sound.quiet(Quiet::HeadphonesLost);
-        }
+        self.apps.waits = waits;
         waits
     }
 
