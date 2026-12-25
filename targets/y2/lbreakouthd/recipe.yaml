@@ -1,5 +1,5 @@
 name: lbreakouthd
-version: "1.2.4"
+version: "1.2.4-1"
 source: https://sourceforge.net/projects/lgames/files/lbreakouthd/lbreakouthd-1.2.4.tar.gz/download
 sha256: 4732c3852ba0030fecca65689591ac582c86af46b1a21b274640ffc6cd8fc826
 licenses: [COPYING]
