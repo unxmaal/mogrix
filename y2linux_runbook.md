@@ -1279,7 +1279,7 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Files: `targets/y2/reborn/files/app_guest.rs`, `targets/y2/reborn/files/app_sound.rs`, `targets/y2/reborn/files/app_guest_tests.rs`, `targets/y2/reborn/files/app_sound_output_tests.rs`
 - Red: `what_waited_for_lost_headphones_is_heard_from_its_start`
 - Fails with: the start of what the app wrote while it waited is missing
-- Green: `output_changed` leaves alone an app that has nothing open and only something waiting. In the same commit, four tests for what R26 does and no test sees, each shown to fail with its code broken by hand: the owner ends the wait for headphones and nothing begins out loud; no start if a sleep is prepared after the app was admitted; QUIET reaches the app in `prepare_sleep`, without another pass; QUIET comes before the next key.
+- Green: `output_changed` leaves alone an app that has nothing open and only something waiting. The red commit also has four tests for what R26 does and no test saw. They pass there; each is shown to fail with its code broken by hand: the owner ends the wait for headphones and nothing begins out loud; no start if a sleep is prepared after the app was admitted; QUIET reaches the app in `prepare_sleep`, without another pass; QUIET comes before the next key.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
 
 ## Lane P: On the player
