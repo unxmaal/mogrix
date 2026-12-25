@@ -3,7 +3,10 @@
 The app fetches Spotify's own player, Soloist, when it has none and has a key
 for it. Every start here goes through
 OFFLINE, which has a network of its own with nothing in it and refuses to go on
-in any other, and hides /media, where the app also looks for a key.
+in any other, and hides /media, where the player's storage and SD card are.
+
+The app reads its key only from its HOME. On the player the host copies it there
+before each start; HostSim does not, so the tests write a fake key there.
 
 Where a test needs the app to have a player, a short script of our own stands
 in for it. No Soloist and no key is used: a key file holds "not-a-key".
@@ -34,7 +37,7 @@ INSTALLER = (
     Path(__file__).resolve().parents[2]
     / "targets/y2/apphost/target/debug/mogrix-app"
 )
-SHOTS = recipes.WORK / "shots" / "A19"
+SHOTS = recipes.WORK / "shots" / "A21"
 QEMU = recipes.WORK / "bin" / "qemu-arm-static"
 ROOTFS = recipes.WORK / "rootfs"
 KEY_FILE = "spotify_soloist_key"
@@ -113,6 +116,8 @@ LICENCES = {
     "vendor/ttf-parser/LICENSE-MIT",
 }
 PROGRAMS = {"bin/y2-spotify", "lib/libpulse.so.0"}
+# Where older versions of the app also looked for a key.
+ELSEWHERE = ("/media/internal", "/media/sd")
 
 _ROW = 480 * 4
 
@@ -313,6 +318,47 @@ def test_it_closes_while_soloist_hangs(tmp_path):
         until(f"an empty group after {name}", lambda: not group(sim.pid), 1.0)
 
 
+def test_it_says_where_the_key_goes(tmp_path):
+    with launch(stand_in(tmp_path / "home")) as sim:
+        save_picture(sim, "where-the-key-goes", settled(sim))
+        close(sim, "asking for the key")
+    # A picture cannot be read, so the words are looked for in the program.
+    program = (built() / "bin/y2-spotify").read_bytes()
+    assert b" to Internal Storage." in program
+    assert b"Then open Spotify again." in program
+    assert b"Copy your key to the player" not in program
+
+
+def test_a_key_elsewhere_is_not_looked_for(tmp_path):
+    with launch(stand_in(tmp_path / "none")) as sim:
+        asked = settled(sim)
+
+    # The folder is made in the /media of the app's own, which OFFLINE mounts.
+    put = 'mkdir -p "$0" && echo not-a-key >"$0/spotify_soloist_key" && '
+    copy = 'cp "$0/spotify_soloist_key" "$HOME/" && '
+    for folder in ELSEWHERE:
+        name = Path(folder).name
+        # The control: the same file, copied home as the host does, is taken.
+        home = stand_in(tmp_path / f"copied-{name}")
+        with launch(home, before=["/bin/sh", "-c", put + copy + 'exec "$@"',
+                                  folder]) as sim:
+            child(home)
+            assert (home / "key-given").read_text() == "not-a-key"
+            close(sim, f"with the key of {folder} copied")
+
+        home = stand_in(tmp_path / name)
+        with launch(home, before=["/bin/sh", "-c", put + 'exec "$@"',
+                                  folder]) as sim:
+            found = settled(sim)
+            save_picture(sim, f"key-in-{name}", found)
+            assert not (home / "key-given").exists(), folder
+            assert found == asked, folder
+            sim.tap(SELECT)
+            settled(sim)
+            assert not (home / "key-given").exists(), folder
+            close(sim, f"with a key in {folder}")
+
+
 def test_hidden_draws_nothing(tmp_path):
     home = stand_in(tmp_path / "home", key="not-a-key")
     with launch(home) as sim:
@@ -385,6 +431,24 @@ def test_the_bundle_asks_for_sound_and_holds_the_pulse_library(
         found = {l.split()[-1] for l in maps.splitlines() if "libpulse" in l}
         assert found == {str((app / "lib/libpulse.so.0").resolve())}
         close(sim, "installed")
+
+
+def test_the_bundle_names_its_key_file(tmp_path, monkeypatch):
+    manifest, _, _ = bundled(tmp_path, monkeypatch)
+    assert manifest.get("key_file") == KEY_FILE
+
+
+def test_a_key_in_its_home_is_taken(tmp_path, monkeypatch):
+    """The file that the bundle names, put in its HOME as the host does."""
+    manifest, _, app = bundled(tmp_path, monkeypatch)
+    name = manifest.get("key_file")
+    assert name, "the bundle names no key file"
+    home = stand_in(tmp_path / "home")
+    (home / name).write_text("not-a-key\n")
+    with launch(home, app) as sim:
+        child(home)
+        assert (home / "key-given").read_text() == "not-a-key"
+        close(sim, "with its key")
 
 
 def test_the_bundle_holds_the_licences(tmp_path, monkeypatch):
