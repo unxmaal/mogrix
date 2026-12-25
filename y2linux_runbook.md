@@ -1282,6 +1282,13 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Green: `output_changed` leaves alone an app that has nothing open and only something waiting. The red commit also has four tests for what R26 does and no test saw. They pass there; each is shown to fail with its code broken by hand: the owner ends the wait for headphones and nothing begins out loud; no start if a sleep is prepared after the app was admitted; QUIET reaches the app in `prepare_sleep`, without another pass; QUIET comes before the next key.
 - Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 build --target-dir /mnt/build/y2/target-reborn --locked --offline -p mogrix-apphost --bins && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
 
+### R28 Reborn ends the wait for headphones
+- Kind: check
+- Who: coordinator
+- Needs: R27
+- Do: Only when the owner has merged Reborn's pull requests 33 to 38. Move `pin.yaml` to that merge. Pull request 38 ends a guest's wait for lost headphones by itself, so drop the rule for `stop_and_wait_with_timeout` and our own `sound.quiet(HeadphonesLost)` with `quieted()`. Add two tests of it: a plug ends the wait and the old wait silences nothing later; Bluetooth switched off by control ends it silently. Run the checks of N10. Not for image F. Save to `docs/y2/evidence/R28.md`.
+- Test: `test -s docs/y2/evidence/R28.md && grep -q acf3b7bb targets/y2/reborn/pin.yaml`
+
 ## Lane P: On the player
 
 One person and one agent, one step at a time. The player is `root@10.42.0.1` over USB, the only place where it answers. No player work before December 25.
