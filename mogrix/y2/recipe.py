@@ -21,6 +21,8 @@ _APP_FIELDS = ("id", "name", "exec")
 _PRIVATE = "private:"
 # The names that tar archives have.
 TAR_NAME = r"[\w.+-]+\.(tar(\.\w+)?|tgz|tbz2|txz)"
+# The names that a key file may have. The installer has the same rule.
+KEY_FILE = r"[a-z0-9][a-z0-9_-]{0,63}"
 
 
 class RecipeError(Exception):
@@ -33,6 +35,7 @@ class App:
     name: str
     exec: str  # relative to the prefix, and to MOGRIX_APP_DIR
     sound: bool = False  # it hands its sound to the player
+    key_file: str | None = None  # a key the owner copies over, by file name
 
 
 @dataclass(frozen=True)
@@ -84,10 +87,10 @@ def _is_relative(path: str, parts_refused: tuple[str, ...]) -> bool:
     return bool(path) and not any(p in parts_refused for p in path.split("/"))
 
 
-def _sound_twice(text: bytes) -> bool:
-    """Whether 'sound' is under 'app' twice. The loaded data keeps only one."""
+def _app_twice(text: bytes, field: str) -> bool:
+    """Whether `field` is under 'app' twice. The loaded data keeps only one."""
     return any(
-        [k.value for k, _ in app.value].count("sound") > 1
+        [k.value for k, _ in app.value].count(field) > 1
         for key, app in yaml.compose(text, yaml.SafeLoader).value
         if key.value == "app" and isinstance(app, yaml.MappingNode)
     )
@@ -154,14 +157,22 @@ def load(name: str) -> Recipe:
         fields = data["app"]
         if not isinstance(fields, dict):
             fail("'app' must have the fields id, name and exec")
-        check_fields(fields, (*_APP_FIELDS, "sound"), _APP_FIELDS, "app.")
-        if _sound_twice(source):
-            fail("'app.sound' is given twice")
+        optional = ("sound", "key_file")
+        check_fields(fields, (*_APP_FIELDS, *optional), _APP_FIELDS, "app.")
+        for field in optional:
+            if _app_twice(source, field):
+                fail(f"'app.{field}' is given twice")
         if "sound" in fields and fields["sound"] is not True:
             fail("'app.sound' must be true or left out")
+        key_file = fields.get("key_file")
+        if "key_file" in fields and not (
+            isinstance(key_file, str) and re.fullmatch(KEY_FILE, key_file)
+        ):
+            fail(f"'app.key_file' must be a file name {KEY_FILE}, not {key_file!r}")
         app = App(
             **{f: text(fields[f], f"app.{f}") for f in _APP_FIELDS},
             sound="sound" in fields,
+            key_file=key_file,
         )
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", app.id) or app.id in (
             "state", "y2player",

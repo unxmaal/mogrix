@@ -164,6 +164,19 @@ def test_sound_must_be_true(staged, key, tmp_path, value):
     assert not (tmp_path / "game.run").exists()
 
 
+def test_bundle_key_file_must_be_a_plain_name(staged, key, tmp_path):
+    for value in [
+        None, 1, True, ["key"], "", "a.key", "..", "a/key", "/key", "Key",
+        "-key", "_key", "a key", "key\n", "a" * 65,
+    ]:
+        with pytest.raises(BundleError, match="'key_file' must be"):
+            build(staged, key, tmp_path, key_file=value)
+        assert not (tmp_path / "game.run").exists()
+    for value in ["k", "0" + "a_-" * 21]:
+        data = build(staged, key, tmp_path, key_file=value).path.read_bytes()
+        assert manifest_of(data)["key_file"] == value
+
+
 # The payload
 
 
