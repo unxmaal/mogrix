@@ -5,6 +5,7 @@ use std::ffi::{CStr, CString};
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::ExitStatus;
 use std::ptr::{self, NonNull};
 
@@ -576,8 +577,48 @@ pub fn receive_now(socket: BorrowedFd<'_>, out: &mut [u8]) -> io::Result<Option<
     Ok((length > 0 || !hung_up(socket)?).then_some(length))
 }
 
+/// Listens at `path` with a `SOCK_SEQPACKET` socket of this mode and group. A
+/// socket left there is replaced. Nobody can connect before mode and group are
+/// set. The folder must be writable for this user alone.
+pub fn listen(_path: &Path, _mode: u32, _group: Option<u32>) -> io::Result<OwnedFd> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Connects to a socket that `listen` made.
+pub fn connect(_path: &Path) -> io::Result<OwnedFd> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// The most files taken with one message.
+pub const MAX_FILES: usize = 4;
+
+/// A message that came with files.
+#[derive(Debug)]
+pub struct Packet {
+    /// The real length, even if that is more than there was room for.
+    pub length: usize,
+    /// Every file that was taken, closed on exec.
+    pub files: Vec<OwnedFd>,
+    /// More files were sent, or some could not be opened here.
+    pub files_cut: bool,
+}
+
+/// Sends one message and copies of `files` without waiting.
+pub fn send_with_files(
+    _socket: BorrowedFd<'_>,
+    _message: &[u8],
+    _files: &[BorrowedFd<'_>],
+) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// As `receive_now`, with at most `MAX_FILES` files.
+pub fn receive_with_files(_socket: BorrowedFd<'_>, _out: &mut [u8]) -> io::Result<Option<Packet>> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// Whether the other end of a socket has stopped sending.
-fn hung_up(socket: BorrowedFd<'_>) -> io::Result<bool> {
+pub fn hung_up(socket: BorrowedFd<'_>) -> io::Result<bool> {
     let mut polled = libc::pollfd {
         fd: socket.as_raw_fd(),
         events: libc::POLLRDHUP,

@@ -16,3 +16,4 @@ pub mod sys;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod unpack;
+pub mod wire;

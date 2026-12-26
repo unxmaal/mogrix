@@ -6,6 +6,8 @@ use std::os::fd::BorrowedFd;
 
 const BUFFER_BYTES: usize = 480 * 360 * 4;
 const BUFFERS: u16 = 2;
+/// The size of the whole memfd.
+pub const BYTES: usize = BUFFER_BYTES * BUFFERS as usize;
 
 /// The host's end of the shared frame memory.
 #[derive(Debug)]
@@ -15,7 +17,7 @@ pub struct Surface {
 
 impl Surface {
     pub fn new() -> io::Result<Surface> {
-        let memory = SharedMemory::new(BUFFER_BYTES * usize::from(BUFFERS))?;
+        let memory = SharedMemory::new(BYTES)?;
         Ok(Surface { memory })
     }
 
