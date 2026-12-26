@@ -12,6 +12,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 static ALONE: Mutex<()> = Mutex::new(());
 
@@ -36,7 +37,12 @@ impl NoLeak {
 impl Drop for NoLeak {
     fn drop(&mut self) {
         if !std::thread::panicking() {
-            assert_eq!(open_files(), self.before, "files were left open");
+            // The test harness itself opens a file for a moment.
+            let end = Instant::now() + Duration::from_secs(2);
+            while open_files() > self.before {
+                assert!(Instant::now() < end, "files were left open");
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
     }
 }
