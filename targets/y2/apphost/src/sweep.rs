@@ -4,23 +4,37 @@
 //! time, nor to many processes at once: only to one that was opened first and
 //! then found to be the app user's.
 
+use crate::sys;
+use std::collections::HashSet;
+use std::fs;
 use std::io::{self, ErrorKind};
-use std::time::Duration;
+use std::os::fd::{AsFd, OwnedFd};
+use std::time::{Duration, Instant};
 
 /// Whether every process of the user `uid` may be ended: not root's, not those
 /// of whoever asks, and only when root asks.
-pub fn check_user(_uid: u32) -> io::Result<()> {
-    Err(ErrorKind::Unsupported.into())
+pub fn check_user(uid: u32) -> io::Result<()> {
+    let refuse = |why| Err(io::Error::new(ErrorKind::InvalidInput, why));
+    let own = sys::own_users()?;
+    if uid == 0 {
+        refuse("the app user must not be root")
+    } else if own.contains(&uid) {
+        refuse("the app user must not be the launcher's own")
+    } else if own != [0; 3] {
+        refuse("only root can end the app user's processes")
+    } else {
+        Ok(())
+    }
 }
 
 /// Ends every process of the user `uid`, and returns once none is left. One
 /// that is left after `limit` is an error.
-pub fn end_all(uid: u32, _limit: Duration) -> io::Result<()> {
-    check_user(uid)
+pub fn end_all(uid: u32, limit: Duration) -> io::Result<()> {
+    check_user(uid)?;
+    until_none(&Proc { uid }, limit)
 }
 
 /// All processes, as the ending of one user's needs them.
-#[cfg(test)]
 trait Processes {
     type Handle;
     /// The numbers of all there are now, whoever's they are.
@@ -34,24 +48,115 @@ trait Processes {
     fn ended(&self, process: &Self::Handle, wait: Duration) -> io::Result<bool>;
 }
 
-#[cfg(test)]
-fn until_none(_processes: &impl Processes, _limit: Duration) -> io::Result<()> {
-    Err(ErrorKind::Unsupported.into())
+fn until_none(processes: &impl Processes, limit: Duration) -> io::Result<()> {
+    let end = Instant::now() + limit;
+    let left = || end.saturating_duration_since(Instant::now());
+    // Ended before, and not reaped since.
+    let mut dead = HashSet::new();
+    // A process can fork and end while the list is read, so that neither it nor
+    // its child is seen. One quiet round is therefore not believed.
+    let mut quiet = 0;
+    while quiet < 2 {
+        let mut killed = Vec::new();
+        let mut moving = false;
+        for pid in processes.list()? {
+            if !processes.is_theirs(pid)? {
+                continue;
+            }
+            // One that ends right here may have left a child.
+            let Some(process) = processes.open(pid)? else {
+                moving = true;
+                continue;
+            };
+            if processes.ended(&process, Duration::ZERO)? {
+                moving |= dead.insert(pid);
+                continue;
+            }
+            moving = true;
+            // Asked again, as the number may have passed to another process
+            // before it was opened. If it does so from here on, the signal goes
+            // to nobody.
+            if processes.is_theirs(pid)? {
+                processes.kill(&process)?;
+                killed.push(process);
+            }
+        }
+        for process in killed {
+            if !processes.ended(&process, left())? {
+                return Err(ErrorKind::TimedOut.into());
+            }
+        }
+        quiet = if moving { 0 } else { quiet + 1 };
+        if moving && left().is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+    }
+    Ok(())
+}
+
+struct Proc {
+    uid: u32,
+}
+
+impl Processes for Proc {
+    type Handle = OwnedFd;
+
+    fn list(&self) -> io::Result<Vec<libc::pid_t>> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir("/proc")? {
+            let name = entry?.file_name();
+            if let Some(pid) = name.to_str().and_then(|name| name.parse().ok()) {
+                found.push(pid);
+            }
+        }
+        Ok(found)
+    }
+
+    fn open(&self, pid: libc::pid_t) -> io::Result<Option<OwnedFd>> {
+        match sys::process_fd(pid) {
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+            result => result.map(Some),
+        }
+    }
+
+    fn is_theirs(&self, pid: libc::pid_t) -> io::Result<bool> {
+        // Not the owner of the folder: that is root for a process that must not
+        // be looked into. And not as text: the name in it is the app's to choose.
+        match fs::read(format!("/proc/{pid}/status")) {
+            Ok(status) => Ok(users(&status).any(|uid| uid == self.uid)),
+            Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn kill(&self, process: &OwnedFd) -> io::Result<()> {
+        sys::kill_process(process.as_fd())
+    }
+
+    fn ended(&self, process: &OwnedFd, wait: Duration) -> io::Result<bool> {
+        // Also true of one that only waits to be reaped, but not while another
+        // of its threads runs.
+        let ready = sys::wait_readable(&[Some(process.as_fd())], Some(wait))?;
+        Ok(ready == [true])
+    }
 }
 
 /// The real, effective, saved and file system user in a `status` file.
-#[cfg(test)]
-fn users(_status: &[u8]) -> impl Iterator<Item = u32> + '_ {
-    std::iter::empty()
+fn users(status: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    status
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"Uid:"))
+        .unwrap_or_default()
+        .split(u8::is_ascii_whitespace)
+        .filter_map(|word| std::str::from_utf8(word).ok()?.parse().ok())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys;
     use std::cell::{Cell, RefCell};
-    use std::fs;
-    use std::time::Instant;
 
     const LIMIT: Duration = Duration::from_millis(200);
 

@@ -23,7 +23,7 @@ pub const VERSION: u32 = 1;
 /// The most bytes a message may have.
 pub const MAX_BYTES: usize = 4096;
 /// The most characters kept of the text of a refusal.
-const MAX_WHY: usize = 200;
+pub(crate) const MAX_WHY: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

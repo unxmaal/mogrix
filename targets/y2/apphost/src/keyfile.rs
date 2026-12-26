@@ -7,9 +7,9 @@
 use crate::spawn::User;
 use std::ffi::CStr;
 use std::fs::{File, FileTimes, Metadata, OpenOptions, Permissions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{fchown, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -19,8 +19,8 @@ const MODE: u32 = 0o600;
 /// What the key is written as before it has its name.
 const TEMPORARY: &CStr = c".key-new";
 
-/// A key as it was found in the storage.
-struct Source {
+/// A key as it was found in the storage. It has no `Debug`, which would show it.
+pub struct Key {
     contents: Vec<u8>,
     modified: SystemTime,
     time: (i64, i64),
@@ -37,15 +37,27 @@ pub fn hand_over(
     home: &Path,
     user: Option<User>,
 ) -> io::Result<bool> {
-    let Some(source) = find(storage, name)? else {
-        return Ok(false);
-    };
+    match find(storage, name)? {
+        Some(source) => put(&source, name, home, user),
+        None => Ok(false),
+    }
+}
+
+/// Reads the key from a file that somebody else opened, from its start. No more
+/// is read than the file's size, which is 0 for those the system makes up, some
+/// of which would never end.
+pub fn read(file: &File) -> io::Result<Key> {
+    read_up_to(file, file.metadata()?.len())
+}
+
+/// Writes the key as the file `name` in `home`, as `hand_over` does.
+pub fn put(source: &Key, name: &str, home: &Path, user: Option<User>) -> io::Result<bool> {
     let name = std::ffi::CString::new(name)?;
     let home = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(home)?;
-    if is_there(&home, &name, &source, user)? {
+    if is_there(&home, &name, source, user)? {
         return Ok(false);
     }
 
@@ -58,7 +70,7 @@ pub fn hand_over(
         TEMPORARY,
         libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
     )?;
-    let written = write(file, &source, user).and_then(|()| rename_at(&home, TEMPORARY, &name));
+    let written = write(file, source, user).and_then(|()| rename_at(&home, TEMPORARY, &name));
     if let Err(error) = written {
         // The first error says more than one from here would.
         let _ = unlink_at(&home, TEMPORARY);
@@ -69,7 +81,7 @@ pub fn hand_over(
 }
 
 /// The key in the first folder that has a regular file of that name.
-fn find(storage: &[PathBuf], name: &str) -> io::Result<Option<Source>> {
+fn find(storage: &[PathBuf], name: &str) -> io::Result<Option<Key>> {
     for folder in storage {
         // Not to wait for a writer if it is a pipe.
         let opened = OpenOptions::new()
@@ -93,27 +105,43 @@ fn find(storage: &[PathBuf], name: &str) -> io::Result<Option<Source>> {
         if !found.is_file() {
             continue;
         }
-        // Counted as it is read, as the file can grow meanwhile.
-        let mut contents = Vec::new();
-        file.take(MAX_BYTES as u64 + 1).read_to_end(&mut contents)?;
-        if contents.len() > MAX_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the key file is too long",
-            ));
-        }
-        return Ok(Some(Source {
-            contents,
-            modified: found.modified()?,
-            time: (found.mtime(), found.mtime_nsec()),
-        }));
+        return read_up_to(&file, u64::MAX).map(Some);
     }
     Ok(None)
 }
 
+/// Reads the first `most` bytes of `file`, wherever its reader is.
+fn read_up_to(file: &File, most: u64) -> io::Result<Key> {
+    // Before the reading, so that a later change gives another time.
+    let found = file.metadata()?;
+    // Counted as it is read, as the file can grow meanwhile.
+    let mut contents = vec![0; most.min(MAX_BYTES as u64 + 1) as usize];
+    let mut length = 0;
+    while let Some(room) = contents.get_mut(length..).filter(|room| !room.is_empty()) {
+        match file.read_at(room, length as u64) {
+            Ok(0) => break,
+            Ok(got) => length += got,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if length > MAX_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the key file is too long",
+        ));
+    }
+    contents.truncate(length);
+    Ok(Key {
+        contents,
+        modified: found.modified()?,
+        time: (found.mtime(), found.mtime_nsec()),
+    })
+}
+
 /// Whether `home` already has this key, as far as size and time tell, with the
 /// right owner and mode.
-fn is_there(home: &File, name: &CStr, source: &Source, user: Option<User>) -> io::Result<bool> {
+fn is_there(home: &File, name: &CStr, source: &Key, user: Option<User>) -> io::Result<bool> {
     // `O_PATH` opens a link itself, and asks nothing of a pipe.
     let found: Metadata = match open_at(home, name, libc::O_PATH | libc::O_NOFOLLOW) {
         Ok(file) => file.metadata()?,
@@ -127,7 +155,7 @@ fn is_there(home: &File, name: &CStr, source: &Source, user: Option<User>) -> io
         && user.is_none_or(|user| (found.uid(), found.gid()) == (user.uid, user.gid)))
 }
 
-fn write(mut file: File, source: &Source, user: Option<User>) -> io::Result<()> {
+fn write(mut file: File, source: &Key, user: Option<User>) -> io::Result<()> {
     // The umask may have taken from the mode that was asked for.
     file.set_permissions(Permissions::from_mode(MODE))?;
     if let Some(user) = user {

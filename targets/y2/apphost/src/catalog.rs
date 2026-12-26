@@ -46,6 +46,12 @@ pub fn installed(root: &Path) -> Vec<Installed> {
     found
 }
 
+/// The app `id` below `root`, if it is whole. No other text than an id finds
+/// anything.
+pub fn find(root: &Path, id: &str) -> Option<Installed> {
+    one(root, OsStr::new(id))
+}
+
 /// The app in the folder `name` below `root`, if it is whole.
 fn one(root: &Path, name: &OsStr) -> Option<Installed> {
     if name.as_bytes().first() == Some(&b'.') || name == STATE {

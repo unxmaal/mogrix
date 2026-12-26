@@ -49,21 +49,31 @@ pub struct SpawnSpec {
     pub sound: bool,
 }
 
-/// A started app. Dropping it kills its process group and collects its status.
+/// The app's ends of what its host made for it.
+#[derive(Debug)]
+pub struct Ends<'a> {
+    pub socket: BorrowedFd<'a>,
+    /// The frame memory.
+    pub frame: BorrowedFd<'a>,
+    /// The write end of the sound pipe, exactly if the app has sound.
+    pub sound: Option<BorrowedFd<'a>>,
+}
+
+/// A started app with the host's ends of what it was given. Dropping it kills
+/// its process group and collects its status.
 #[derive(Debug)]
 pub struct App {
-    pid: libc::pid_t,
+    /// First, so that the app is gone before its files are closed.
+    process: Process,
     socket: OwnedFd,
     surface: Surface,
     sound: Option<PipeReader>,
-    status: Option<ExitStatus>,
-    log: Option<LogThread>,
 }
 
 impl App {
     /// The process id, which is also the process group id.
     pub fn pid(&self) -> u32 {
-        self.pid.unsigned_abs()
+        self.process.pid()
     }
 
     /// The host's end of the app's socket.
@@ -84,6 +94,37 @@ impl App {
     /// The frame memory the app was given.
     pub fn surface(&self) -> &Surface {
         &self.surface
+    }
+
+    /// As `Process::try_wait`.
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.process.try_wait()
+    }
+
+    /// As `Process::wait`.
+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.process.wait()
+    }
+
+    /// As `Process::kill`.
+    pub fn kill(&mut self) -> io::Result<()> {
+        self.process.kill()
+    }
+}
+
+/// The process of a started app. Dropping it kills its process group and
+/// collects its status.
+#[derive(Debug)]
+pub struct Process {
+    pid: libc::pid_t,
+    status: Option<ExitStatus>,
+    log: Option<LogThread>,
+}
+
+impl Process {
+    /// The process id, which is also the process group id.
+    pub fn pid(&self) -> u32 {
+        self.pid.unsigned_abs()
     }
 
     /// The exit status if the app has ended, without waiting.
@@ -128,7 +169,7 @@ impl App {
     }
 }
 
-impl Drop for App {
+impl Drop for Process {
     fn drop(&mut self) {
         // Nothing can be done with an error here. Waiting after a failed kill
         // could block for ever.
@@ -241,39 +282,63 @@ fn new_log(path: &PathBuf) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(path)
 }
 
-/// Starts an app.
+/// Starts an app, and makes the socket, the frame memory and the pipe for it.
 ///
 /// The app is sent `SIGKILL` when the *thread* that called this exits, even if
 /// the process lives on, so call it from a thread that lasts as long as the app
 /// should.
 pub fn spawn(spec: SpawnSpec) -> io::Result<App> {
-    let program = c_string(&spec.program)?;
-    let mut args = vec![program.clone()];
-    for arg in &spec.args {
-        args.push(c_string(arg)?);
-    }
-    let env = environment(&spec)?;
-
     let surface = Surface::new()?;
     let (socket, app_socket) = sys::socket_pair()?;
-    let (output, app_output) = io::pipe()?;
-    let input = File::open("/dev/null")?;
-    let log = new_log(&spec.log)?;
     let (sound, app_sound) = if spec.sound {
         let (read, write) = sys::sized_pipe(SOUND_PIPE_BYTES)?;
         (Some(read), Some(write))
     } else {
         (None, None)
     };
+    // The app's ends are closed here on return. Kept open, the pipe would never
+    // end.
+    let process = start(
+        &spec,
+        &Ends {
+            socket: app_socket.as_fd(),
+            frame: surface.fd(),
+            sound: app_sound.as_ref().map(AsFd::as_fd),
+        },
+    )?;
+    Ok(App {
+        process,
+        socket,
+        surface,
+        sound,
+    })
+}
+
+/// Starts an app with ends that somebody else made, and which the caller must
+/// close. For the calling thread, as for `spawn`.
+pub fn start(spec: &SpawnSpec, ends: &Ends<'_>) -> io::Result<Process> {
+    if spec.sound != ends.sound.is_some() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let program = c_string(&spec.program)?;
+    let mut args = vec![program.clone()];
+    for arg in &spec.args {
+        args.push(c_string(arg)?);
+    }
+    let env = environment(spec)?;
+
+    let (output, app_output) = io::pipe()?;
+    let input = File::open("/dev/null")?;
+    let log = new_log(&spec.log)?;
     // Each file's place is its number in the app.
     let mut files = vec![
         input.as_fd(),
         app_output.as_fd(),
         app_output.as_fd(),
-        app_socket.as_fd(),
-        surface.fd(),
+        ends.socket,
+        ends.frame,
     ];
-    files.extend(app_sound.as_ref().map(AsFd::as_fd));
+    files.extend(ends.sound);
     let pid = sys::fork_exec(&sys::Exec {
         program: &program,
         args: &args,
@@ -282,19 +347,13 @@ pub fn spawn(spec: SpawnSpec) -> io::Result<App> {
         user: spec.user.map(|user| (user.uid, user.gid)),
         max_processes: spec.max_processes,
     })?;
-    // Kept open here, the pipe would never end.
-    drop(files);
-    drop(app_sound);
 
-    let mut app = App {
+    let mut process = Process {
         pid,
-        socket,
-        surface,
-        sound,
         status: None,
         log: None,
     };
-    // On failure, dropping `app` kills and reaps it.
-    app.log = Some(LogThread::start(output, log)?);
-    Ok(app)
+    // On failure, dropping `process` kills and reaps the app.
+    process.log = Some(LogThread::start(output, log)?);
+    Ok(process)
 }

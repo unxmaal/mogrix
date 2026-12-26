@@ -10,11 +10,23 @@
 //! system kills the app but not what the app started; that is ended before the
 //! next launcher listens.
 
-use crate::spawn::User;
-use std::io::{self, ErrorKind};
-use std::os::fd::BorrowedFd;
-use std::path::PathBuf;
-use std::time::Duration;
+use crate::catalog;
+use crate::fsys::{self, Lock};
+use crate::keyfile::{self, Key};
+use crate::spawn::{self, Ends, Process, SpawnSpec, User};
+use crate::sweep;
+use crate::sys;
+use crate::wire::{self, Answer, End, Handed, Reason, Refused, Start};
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// What `mogrix-appd` has fixed values for.
 #[derive(Debug, Clone)]
@@ -55,34 +67,382 @@ impl Config {
             end_limit: Duration::from_secs(2),
         }
     }
+
+    fn check(&self) -> io::Result<()> {
+        let refuse = |why| Err(io::Error::new(ErrorKind::InvalidInput, why));
+        match self.app_user {
+            Some(user) if self.players.contains(&user.uid) => {
+                refuse("the app user must not be the player's")
+            }
+            Some(user) => sweep::check_user(user.uid),
+            None if sys::own_users()?.contains(&0) => refuse("root needs an app user"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Serves until SIGTERM or SIGINT, then ends the app. Call it before there is
 /// any other thread.
-pub fn run(_config: Config) -> io::Result<()> {
-    Err(ErrorKind::Unsupported.into())
+pub fn run(config: Config) -> io::Result<()> {
+    let stop = sys::stop_signals()?;
+    serve(config, stop.as_fd())
 }
 
 /// Serves until `stop` can be read, then ends the app.
-pub fn serve(_config: Config, _stop: BorrowedFd<'_>) -> io::Result<()> {
-    Err(ErrorKind::Unsupported.into())
+pub fn serve(config: Config, stop: BorrowedFd<'_>) -> io::Result<()> {
+    config.check()?;
+    let lock = config.socket.with_extension("lock");
+    let Some(_lock) = Lock::take(&lock)? else {
+        return Err(io::Error::other("another launcher is running"));
+    };
+    let mut launcher = Launcher {
+        listener: None,
+        waiting: None,
+        running: None,
+        config,
+    };
+    launcher.sweep()?;
+    launcher.listener = Some(sys::listen(
+        &launcher.config.socket,
+        0o660,
+        launcher.config.group,
+    )?);
+    launcher.serve(stop)?;
+    let _ = fs::remove_file(&launcher.config.socket);
+    launcher.stop()
 }
 
-/// What `work` returns, or an error after `limit`.
-#[cfg(test)]
+/// A peer that has not yet asked for anything.
+struct Waiting {
+    peer: OwnedFd,
+    until: Instant,
+}
+
+struct Running {
+    process: Process,
+    /// Readable once the app has ended.
+    ended: OwnedFd,
+    /// `None` once the app is no longer wanted.
+    player: Option<OwnedFd>,
+}
+
+struct Launcher {
+    config: Config,
+    listener: Option<OwnedFd>,
+    waiting: Option<Waiting>,
+    running: Option<Running>,
+}
+
+impl Launcher {
+    fn serve(&mut self, stop: BorrowedFd<'_>) -> io::Result<()> {
+        loop {
+            let running = self.running.as_ref();
+            let waiting = self.waiting.as_ref();
+            let news = sys::wait_readable(
+                &[
+                    Some(stop),
+                    self.listener.as_ref().map(AsFd::as_fd),
+                    running.map(|running| running.ended.as_fd()),
+                    running.and_then(|running| Some(running.player.as_ref()?.as_fd())),
+                    waiting.map(|waiting| waiting.peer.as_fd()),
+                ],
+                waiting.map(|waiting| waiting.until.saturating_duration_since(Instant::now())),
+            )?;
+            if news.first() == Some(&true) {
+                return Ok(());
+            }
+            // In this order: a player that closed one connection and then asked on
+            // another finds the first app gone.
+            self.look_after_app()?;
+            self.look_after_peer()?;
+            if news.get(1) == Some(&true) {
+                self.accept()?;
+            }
+        }
+    }
+
+    /// Ends the app if its player is gone or breaks the rules, and tells the
+    /// player if the app has ended.
+    fn look_after_app(&mut self) -> io::Result<()> {
+        let Some(running) = &self.running else {
+            return Ok(());
+        };
+        if is_readable(running.ended.as_fd())? {
+            note(self.over(None));
+            return Ok(());
+        }
+        let Some(player) = &running.player else {
+            return Ok(());
+        };
+        if !is_readable(player.as_fd())? {
+            return Ok(());
+        }
+        // The message is not even taken, so its files are never open here.
+        let last = (!sys::hung_up(player.as_fd())?).then(|| {
+            let why = "nothing may follow a request";
+            Answer::Refused(Refused::new(Reason::SecondMessage, why))
+        });
+        note(self.end_app(last)?);
+        Ok(())
+    }
+
+    /// Takes the request of the peer that has connected, or gives it up.
+    fn look_after_peer(&mut self) -> io::Result<()> {
+        let Some(waiting) = &self.waiting else {
+            return Ok(());
+        };
+        let asked = is_readable(waiting.peer.as_fd())?;
+        if !asked && Instant::now() < waiting.until {
+            return Ok(());
+        }
+        let Some(Waiting { peer, .. }) = self.waiting.take() else {
+            return Ok(());
+        };
+        let refused = if asked {
+            match wire::receive(peer.as_fd()) {
+                Ok(None) => return Ok(()),
+                Ok(Some((start, handed))) => match self.start(&start, handed) {
+                    Ok((process, ended, key_error)) => {
+                        return self.started(process, ended, peer, key_error)
+                    }
+                    Err(refused) => refused,
+                },
+                Err(refused) => refused,
+            }
+        } else {
+            Refused::new(Reason::Silent, "no request came")
+        };
+        refuse(&peer, refused);
+        Ok(())
+    }
+
+    fn accept(&mut self) -> io::Result<()> {
+        let Some(listener) = &self.listener else {
+            return Ok(());
+        };
+        let Some(peer) = sys::accept(listener.as_fd())? else {
+            return Ok(());
+        };
+        let user = sys::peer_user(peer.as_fd())?;
+        if !self.config.players.contains(&user) {
+            let why = format!("user {user} is not the player");
+            refuse(&peer, Refused::new(Reason::NotThePlayer, why));
+        } else if self.waiting.is_some() {
+            let why = "another connection has yet to ask for something";
+            refuse(&peer, Refused::new(Reason::Busy, why));
+        } else {
+            let until = Instant::now() + self.config.ask_limit;
+            self.waiting = Some(Waiting { peer, until });
+        }
+        Ok(())
+    }
+
+    /// Starts the app and closes this side's copies of what it is given.
+    fn start(
+        &self,
+        start: &Start,
+        mut handed: Handed,
+    ) -> Result<(Process, OwnedFd, Option<String>), Refused> {
+        let failed = |error: io::Error| Refused::new(Reason::Failed, error);
+        if self.running.is_some() {
+            return Err(Refused::new(Reason::Busy, "an app is running"));
+        }
+        self.sweep()
+            .map_err(|error| Refused::new(Reason::Leftovers, error))?;
+        let app = catalog::find(&self.config.apps, &start.id)
+            .ok_or_else(|| Refused::new(Reason::NoSuchApp, "no such app is installed"))?;
+        if app.manifest.sound != start.sound {
+            let why = "sound is asked for by only one of request and manifest";
+            return Err(Refused::new(Reason::NotInManifest, why));
+        }
+        let key = match (handed.key.take(), &app.manifest.key_file) {
+            (Some(_), None) => {
+                let why = "the app takes no key";
+                return Err(Refused::new(Reason::NotInManifest, why));
+            }
+            (key, name) => key.zip(name.as_ref()),
+        };
+        let user = self.config.app_user;
+        let state_dir = state_folder(&self.config.apps, &start.id, user).map_err(failed)?;
+        // The app starts without a key too, as it does when there is none.
+        let key_error = key.and_then(|(file, name)| {
+            let key = read_key(file, self.config.ask_limit);
+            let handed = key.and_then(|key| keyfile::put(&key, name, &state_dir, user));
+            handed.err().map(|error| error.to_string())
+        });
+        let spec = SpawnSpec {
+            program: app.program,
+            args: Vec::new(),
+            app_dir: app.folder,
+            log: state_dir.join("app.log"),
+            state_dir,
+            user,
+            max_processes: self.config.max_processes,
+            sound: start.sound,
+        };
+        let ends = Ends {
+            socket: handed.socket.as_fd(),
+            frame: handed.frame.as_fd(),
+            sound: handed.sound.as_ref().map(AsFd::as_fd),
+        };
+        let process = spawn::start(&spec, &ends).map_err(failed)?;
+        // On failure, dropping `process` kills and reaps the app.
+        let ended = libc::pid_t::try_from(process.pid())
+            .map_err(io::Error::other)
+            .and_then(sys::process_fd)
+            .map_err(failed)?;
+        Ok((process, ended, key_error))
+    }
+
+    fn started(
+        &mut self,
+        process: Process,
+        ended: OwnedFd,
+        player: OwnedFd,
+        key_error: Option<String>,
+    ) -> io::Result<()> {
+        let key_error = key_error.map(|why| why.chars().take(wire::MAX_WHY).collect());
+        let told = Answer::Started { key_error }.send(player.as_fd());
+        self.running = Some(Running {
+            process,
+            ended,
+            player: Some(player),
+        });
+        if told.is_err() {
+            note(self.end_app(None)?);
+        }
+        Ok(())
+    }
+
+    /// Kills the app and waits for its end, for as long as the limit allows.
+    /// One that takes longer is still looked after, and nothing else starts
+    /// before it is gone. The inner error is of that kind.
+    fn end_app(&mut self, last: Option<Answer>) -> io::Result<io::Result<()>> {
+        let Some(running) = &mut self.running else {
+            return Ok(Ok(()));
+        };
+        let killed = running.process.kill();
+        let ended = [Some(running.ended.as_fd())];
+        if sys::wait_readable(&ended, Some(self.config.end_limit))? == [true] {
+            return Ok(self.over(last));
+        }
+        if let (Some(player), Some(last)) = (&running.player, last) {
+            let _ = last.send(player.as_fd());
+        }
+        running.player = None;
+        Ok(killed.and_then(|()| Err(io::Error::other("the app does not end"))))
+    }
+
+    /// Cleans up after the app, which has ended, and tells its player `last`,
+    /// or else how it ended. An error is for the log: before the next start,
+    /// the cleaning is tried again.
+    fn over(&mut self, last: Option<Answer>) -> io::Result<()> {
+        let Some(mut running) = self.running.take() else {
+            return Ok(());
+        };
+        let status = running.process.wait();
+        let swept = self.sweep();
+        if let Some(player) = running.player {
+            let last = last.unwrap_or_else(|| match status {
+                Ok(status) => Answer::Ended(end_of(status)),
+                Err(error) => Answer::Refused(Refused::new(Reason::Failed, error)),
+            });
+            // One that does not listen is told no more.
+            let _ = last.send(player.as_fd());
+        }
+        swept
+    }
+
+    /// Ends every process of the app user.
+    fn sweep(&self) -> io::Result<()> {
+        match self.config.app_user {
+            Some(user) => sweep::end_all(user.uid, self.config.end_limit).map_err(|error| {
+                let why = format!("cannot end all of the app user's processes: {error}");
+                io::Error::new(error.kind(), why)
+            }),
+            None => Ok(()),
+        }
+    }
+
+    fn stop(mut self) -> io::Result<()> {
+        let ended = self.end_app(None)?;
+        // Dropped, it would be waited for without a limit.
+        std::mem::forget(self.running.take());
+        ended
+    }
+}
+
+fn is_readable(file: BorrowedFd<'_>) -> io::Result<bool> {
+    Ok(sys::wait_readable(&[Some(file)], Some(Duration::ZERO))? == [true])
+}
+
+fn refuse(peer: &OwnedFd, refused: Refused) {
+    // One that does not listen is told no more.
+    let _ = Answer::Refused(refused).send(peer.as_fd());
+}
+
+/// Trouble that no peer is told of goes to standard error, if that is there.
+fn note(result: io::Result<()>) {
+    if let Err(error) = result {
+        let _ = writeln!(io::stderr(), "mogrix-appd: {error}");
+    }
+}
+
+fn end_of(status: ExitStatus) -> End {
+    match (status.code(), status.signal()) {
+        (Some(code), _) => End::Exit(code),
+        (None, signal) => End::Signal(signal.unwrap_or_default()),
+    }
+}
+
+/// The app's own folder, made if need be, and those above it, which the app
+/// must get through.
+fn state_folder(apps: &Path, id: &str, user: Option<User>) -> io::Result<PathBuf> {
+    let states = apps.join("state");
+    let own = states.join(id);
+    for (path, mode) in [(apps, 0o755), (&states, 0o755), (&own, 0o700)] {
+        match fs::create_dir(path) {
+            Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    }
+    if let Some(user) = user {
+        fsys::own_folder(&own, user, 0o700)?;
+    }
+    Ok(own)
+}
+
+/// Reads the key, which may lie on a storage that does not answer.
+fn read_key(file: File, limit: Duration) -> io::Result<Key> {
+    within(limit, move || keyfile::read(&file))?
+}
+
+/// What `work` returns, or an error after `limit`. The thread it runs on is
+/// then left to finish by itself.
 fn within<T: Send + 'static>(
-    _limit: Duration,
-    _work: impl FnOnce() -> T + Send + 'static,
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
 ) -> io::Result<T> {
-    Err(ErrorKind::Unsupported.into())
+    let (done, result) = mpsc::channel();
+    let thread = thread::Builder::new()
+        .name("key-read".to_owned())
+        .spawn(move || {
+            // Nobody is listening if the limit has passed.
+            let _ = done.send(work());
+        })?;
+    let result = result
+        .recv_timeout(limit)
+        .map_err(|_| io::Error::from(ErrorKind::TimedOut))?;
+    // It has nothing left to do but end.
+    let _ = thread.join();
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Read;
-    use std::path::Path;
-    use std::time::Instant;
 
     #[test]
     fn a_read_that_blocks_is_given_up() {
