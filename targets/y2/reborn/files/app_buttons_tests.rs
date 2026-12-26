@@ -739,7 +739,7 @@ fn the_wheel_makes_no_click() {
     let transport = code(include_str!("runtime/transport.rs"));
     let body = transport.split("fn wheel_click(").nth(1).unwrap();
     let body = body.split(" fn ").next().unwrap();
-    assert!(body.contains("if self.sound.taken() { return; }"));
+    assert!(body.contains("if self.listening.sound.taken() { return; }"));
 }
 
 #[test]

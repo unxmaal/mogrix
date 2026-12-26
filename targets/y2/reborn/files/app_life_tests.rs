@@ -341,7 +341,7 @@ fn life_hooks_are_applied() {
 
     // Only once the sleep is certain, and before the answer.
     let steps = [
-        "self.playback.stop_and_wait(self.model.generation)?;",
+        ".stop_and_wait(self.model.generation)?;",
         "return Err(error); } self.apps.hide(Instant::now()); self.sleep_prepared = true;",
         "Ok(json!({\"sleep_ready\":true",
     ];
@@ -355,7 +355,7 @@ fn life_hooks_are_applied() {
     // show, but before the platform hears that it may cut the power.
     let steps = [
         "rt.parties.begin(what); let closing = rt.apps.shut_down(shutdown_intent.is_some(), Instant::now()); let mut farewell",
-        "rt.playback.shutdown(",
+        "rt.listening.playback.shutdown(",
         "rt.checkpoint();",
         "rt.db.shutdown(",
         "\"shutdown_presented\"",

@@ -241,7 +241,7 @@ fn wifi_stays_on() {
 fn loud_listening_counts() {
     let mut reborn = Reborn::new();
     reborn.rt.model.output = AudioOutput::Wired;
-    reborn.rt.headphones = Some(true);
+    reborn.rt.listening.headphones = Some(true);
     let settings = &mut reborn.rt.model.settings;
     settings.loud_ok = true;
     settings.volume = 100;
@@ -355,7 +355,7 @@ fn music_stays_paused_after_an_idle_close_or_sleep() {
     ];
     for (what, rest) in ways {
         let mut reborn = zeros(Reborn::playing());
-        assert!(reborn.rt.paused_at.is_some(), "{what}");
+        assert!(reborn.rt.listening.paused_at.is_some(), "{what}");
         rest(&mut reborn);
         reborn.until_over();
         reborn.a_while();

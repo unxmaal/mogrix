@@ -590,12 +590,12 @@ text_replacements:
   # Upstream's tests of the main loop build a whole Runtime too (task R16).
   - file: app/reborn/src/main_loop.rs
     match: |2
-                      graphics: None,
-                      graphics_recovery: graphics_recovery::Recovery::default(),
+                  graphics: None,
+                  graphics_recovery: graphics_recovery::Recovery::default(),
     replace: |2
-                      graphics: None,
-                      apps: crate::app_manager::AppManager::for_reborn(&root, true),
-                      graphics_recovery: graphics_recovery::Recovery::default(),
+                  graphics: None,
+                  apps: crate::app_manager::AppManager::for_reborn(&root, true),
+                  graphics_recovery: graphics_recovery::Recovery::default(),
     expected_count: 1
   # Straight to effect_inner, or no app could start while audio does.
   - file: app/reborn/src/runtime/effects.rs
@@ -1088,11 +1088,11 @@ text_replacements:
     expected_count: 1
   - file: app/reborn/src/main_loop.rs
     match: |2
-              sound: Default::default(),
+              parties: Default::default(),
           };
           rt.model.library.shelf = books::load_shelf(&root.join("state/books.json"));
     replace: |2
-              sound: Default::default(),
+              parties: Default::default(),
           };
           // Our apps are asked with the other parties (mogrix).
           rt.parties.add(Box::new(rt.apps.party()));

@@ -232,7 +232,7 @@ pub(crate) struct AppManager {
     key_trouble: Option<String>,
     /// The app that waits to be let in.
     waiting: Option<Asking>,
-    /// `rt.sound` is to be told that our guest leaves, and whether the music
+    /// `rt.listening.sound` is to be told that our guest leaves, and whether the music
     /// may go on. It is owed once for each guest that was let in or waited.
     leave: Option<bool>,
     /// What the app plays waits for headphones that dropped out.
@@ -1086,7 +1086,7 @@ impl Runtime {
             Ok(app) => {
                 let name = app.manifest.name.clone();
                 let guest = self.apps.ask(app, self.music_active());
-                match self.sound.enter(Box::new(guest)) {
+                match self.listening.sound.enter(Box::new(guest)) {
                     Ok(()) => return,
                     Err(why) => self.apps.turned_away(&name, why),
                 }
@@ -1120,10 +1120,10 @@ impl Runtime {
         self.dirty.mark_render();
     }
 
-    /// Tells `rt.sound` that our guest is gone, when it is.
+    /// Tells `rt.listening.sound` that our guest is gone, when it is.
     fn settle_guest(&mut self) {
         if let Some(resume) = self.apps.leave.take() {
-            self.sound.leave(resume);
+            self.listening.sound.leave(resume);
         }
     }
 
@@ -1206,7 +1206,7 @@ impl Runtime {
             volume: self.app_volume(),
             settings: &self.model.settings,
             start,
-            loaded: &mut self.loaded_dsp,
+            loaded: &mut self.listening.loaded_dsp,
             outlet,
             log,
         };
@@ -1218,7 +1218,12 @@ impl Runtime {
     /// `wait_for_lost_peer` for an app: after a key its sound waits for the
     /// headphones that dropped out, and is given up when that is.
     fn app_waits_for_headphones(&mut self) -> bool {
-        let pressed = |rt: &Runtime| rt.lost_peer.as_ref().is_some_and(|l| l.play.is_some());
+        let pressed = |rt: &Runtime| {
+            rt.listening
+                .lost_peer
+                .as_ref()
+                .is_some_and(|l| l.play.is_some())
+        };
         if self.apps.sound_waits() && !pressed(self) {
             self.wait_for_lost_peer();
         }
