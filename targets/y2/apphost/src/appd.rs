@@ -259,7 +259,11 @@ impl Launcher {
         else {
             return;
         };
-        let told = player.is_some_and(|player| answer.send(player.as_fd()).is_ok());
+        // One that has stopped sending is ending, and reads no more.
+        let told = player.is_some_and(|player| {
+            let listens = true;
+            listens && answer.send(player.as_fd()).is_ok()
+        });
         if !told {
             let answer = Box::new(answer);
             let outcome = Outcome { removed, answer };
@@ -612,6 +616,43 @@ mod tests {
         assert!(before.elapsed() < Duration::from_secs(5));
         drop(write);
         assert_eq!(within(limit * 50, || 7).unwrap(), 7);
+    }
+
+    /// The work ends in the same moment as the player does.
+    #[test]
+    fn an_outcome_that_comes_as_the_player_ends_is_kept() {
+        for ending in [false, true] {
+            let name = format!("appd-ending-{ending}-{}", std::process::id());
+            let apps = std::env::temp_dir().join(name);
+            fs::create_dir(&apps).unwrap();
+            let config = Arc::new(Config {
+                apps: apps.clone(),
+                ..Config::device()
+            });
+            let (player, ours) = sys::socket_pair().unwrap();
+            let mut launcher = Launcher {
+                listener: None,
+                waiting: None,
+                running: None,
+                job: None,
+                apps: Arc::default(),
+                config,
+            };
+            let (id, state) = ("none".to_owned(), false);
+            let removal = Task::Remove(wire::Remove { id, state });
+            launcher.begin(removal, ours).unwrap();
+            let done = launcher.job.as_ref().unwrap().job.done();
+            sys::wait_readable(&[Some(done)], None).unwrap();
+            if ending {
+                sys::stop_sending(player.as_fd()).unwrap();
+            }
+            launcher.look_after_job().unwrap();
+            let kept = package::take_outcome(&apps).unwrap();
+            assert_eq!(kept.is_some(), ending);
+            let told = sys::receive_now(player.as_fd(), &mut [0; wire::MAX_BYTES]);
+            assert_eq!(told.unwrap().is_some(), !ending);
+            fs::remove_dir_all(&apps).unwrap();
+        }
     }
 
     #[test]
