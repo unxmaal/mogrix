@@ -879,6 +879,16 @@ pub fn kill_process(process: BorrowedFd<'_>) -> io::Result<()> {
     }
 }
 
+/// Lets everything else run before the calling thread and what it starts.
+pub fn lower_thread_priority() {
+    // SAFETY: gettid and setpriority take only integers. It is no harm if this
+    // fails.
+    unsafe {
+        let task = libc::gettid();
+        libc::setpriority(libc::PRIO_PROCESS, task.unsigned_abs(), 10);
+    }
+}
+
 /// This process's real, effective and saved user.
 pub fn own_users() -> io::Result<[u32; 3]> {
     let [mut real, mut effective, mut saved] = [0; 3];

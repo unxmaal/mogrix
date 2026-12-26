@@ -5,6 +5,9 @@
 //! thread also starts the apps, as an app is killed when the thread that
 //! started it ends.
 //!
+//! Installing and removing takes long, so it is done on another thread, one at a
+//! time, while everything else goes on.
+//!
 //! One app runs at a time. It ends with the connection that asked for it, and
 //! then every process of its user does. If the launcher itself is killed, the
 //! system kills the app but not what the app started; that is ended before the
@@ -14,6 +17,7 @@ use crate::catalog;
 use crate::fsys::{self, Lock};
 use crate::install::Step;
 use crate::keyfile::{self, Key};
+use crate::package::{self, InUse, Job, Task};
 use crate::spawn::{self, Ends, Process, SpawnSpec, User};
 use crate::sweep;
 use crate::sys;
@@ -119,9 +123,12 @@ pub fn serve(config: Config, stop: BorrowedFd<'_>) -> io::Result<()> {
         listener: None,
         waiting: None,
         running: None,
-        config,
+        job: None,
+        apps: Arc::default(),
+        config: Arc::new(config),
     };
     launcher.sweep()?;
+    note(package::remove_left_copy(&launcher.config.apps));
     launcher.listener = Some(sys::listen(
         &launcher.config.socket,
         0o660,
@@ -146,11 +153,23 @@ struct Running {
     player: Option<OwnedFd>,
 }
 
+/// An install or a removal.
+struct Underway {
+    job: Job,
+    /// `None` once nobody waits for the outcome.
+    player: Option<OwnedFd>,
+}
+
+/// The app, what tells its end, and why it was not handed its key.
+type Started = (Process, OwnedFd, Option<String>);
+
 struct Launcher {
-    config: Config,
+    config: Arc<Config>,
+    apps: Arc<InUse>,
     listener: Option<OwnedFd>,
     waiting: Option<Waiting>,
     running: Option<Running>,
+    job: Option<Underway>,
 }
 
 impl Launcher {
@@ -158,6 +177,7 @@ impl Launcher {
         loop {
             let running = self.running.as_ref();
             let waiting = self.waiting.as_ref();
+            let job = self.job.as_ref();
             let news = sys::wait_readable(
                 &[
                     Some(stop),
@@ -165,6 +185,8 @@ impl Launcher {
                     running.map(|running| running.ended.as_fd()),
                     running.and_then(|running| Some(running.player.as_ref()?.as_fd())),
                     waiting.map(|waiting| waiting.peer.as_fd()),
+                    job.map(|underway| underway.job.done()),
+                    job.and_then(|underway| Some(underway.player.as_ref()?.as_fd())),
                 ],
                 waiting.map(|waiting| waiting.until.saturating_duration_since(Instant::now())),
             )?;
@@ -174,6 +196,7 @@ impl Launcher {
             // In this order: a player that closed one connection and then asked on
             // another finds the first app gone.
             self.look_after_app()?;
+            self.look_after_job()?;
             self.look_after_peer()?;
             if news.get(1) == Some(&true) {
                 self.accept()?;
@@ -197,12 +220,37 @@ impl Launcher {
         if !is_readable(player.as_fd())? {
             return Ok(());
         }
-        // The message is not even taken, so its files are never open here.
-        let last = (!sys::hung_up(player.as_fd())?).then(|| {
-            let why = "nothing may follow a request";
-            Answer::Refused(Refused::new(Reason::SecondMessage, why))
-        });
+        let last = second_message(player)?;
         note(self.end_app(last)?);
+        Ok(())
+    }
+
+    /// Tells the player how its install or removal went, or stops it if the
+    /// player is gone or breaks the rules.
+    fn look_after_job(&mut self) -> io::Result<()> {
+        let Some(underway) = &mut self.job else {
+            return Ok(());
+        };
+        if is_readable(underway.job.done())? {
+            let answer = underway.job.answer();
+            match &underway.player {
+                // One that does not listen is told no more.
+                Some(player) => drop(answer.send(player.as_fd())),
+                None => note(outcome(answer)),
+            }
+            self.job = None;
+            return Ok(());
+        }
+        let Some(player) = &underway.player else {
+            return Ok(());
+        };
+        if is_readable(player.as_fd())? {
+            if let Some(last) = second_message(player)? {
+                let _ = last.send(player.as_fd());
+            }
+            underway.job.stop();
+            underway.player = None;
+        }
         Ok(())
     }
 
@@ -221,21 +269,39 @@ impl Launcher {
         let refused = if asked {
             match wire::receive(peer.as_fd()) {
                 Ok(None) => return Ok(()),
-                Ok(Some(Asked::Install(_) | Asked::Remove(_))) => {
-                    Refused::new(Reason::Failed, "not written yet")
-                }
                 Ok(Some(Asked::Start(start, handed))) => match self.start(&start, handed) {
                     Ok((process, ended, key_error)) => {
                         return self.started(process, ended, peer, key_error)
                     }
                     Err(refused) => refused,
                 },
+                Ok(Some(Asked::Install(package))) => {
+                    return self.begin(Task::Install(package), peer);
+                }
+                Ok(Some(Asked::Remove(remove))) => return self.begin(Task::Remove(remove), peer),
                 Err(refused) => refused,
             }
         } else {
             Refused::new(Reason::Silent, "no request came")
         };
         refuse(&peer, refused);
+        Ok(())
+    }
+
+    /// Begins an install or a removal, which must be the only one.
+    fn begin(&mut self, task: Task, player: OwnedFd) -> io::Result<()> {
+        if self.job.is_some() {
+            let why = "another install or removal is under way";
+            refuse(&player, Refused::new(Reason::Underway, why));
+            return Ok(());
+        }
+        match Job::start(task, Arc::clone(&self.config), Arc::clone(&self.apps)) {
+            Ok(job) => {
+                let player = Some(player);
+                self.job = Some(Underway { job, player });
+            }
+            Err(error) => refuse(&player, Refused::new(Reason::Failed, error)),
+        }
         Ok(())
     }
 
@@ -260,18 +326,27 @@ impl Launcher {
         Ok(())
     }
 
-    /// Starts the app and closes this side's copies of what it is given.
-    fn start(
-        &self,
-        start: &Start,
-        mut handed: Handed,
-    ) -> Result<(Process, OwnedFd, Option<String>), Refused> {
-        let failed = |error: io::Error| Refused::new(Reason::Failed, error);
+    /// Starts the app, if it is free, and closes this side's copies of what it is
+    /// given.
+    fn start(&self, start: &Start, handed: Handed) -> Result<Started, Refused> {
         if self.running.is_some() {
             return Err(Refused::new(Reason::Busy, "an app is running"));
         }
         self.sweep()
             .map_err(|error| Refused::new(Reason::Leftovers, error))?;
+        if !self.apps.app_starts(&start.id) {
+            let why = "the app is being installed or removed";
+            return Err(Refused::new(Reason::Updating, why));
+        }
+        let started = self.start_free(start, handed);
+        if started.is_err() {
+            self.apps.app_ended();
+        }
+        started
+    }
+
+    fn start_free(&self, start: &Start, mut handed: Handed) -> Result<Started, Refused> {
+        let failed = |error: io::Error| Refused::new(Reason::Failed, error);
         let app = catalog::find(&self.config.apps, &start.id)
             .ok_or_else(|| Refused::new(Reason::NoSuchApp, "no such app is installed"))?;
         if app.manifest.sound != start.sound {
@@ -365,6 +440,7 @@ impl Launcher {
         };
         let status = running.process.wait();
         let swept = self.sweep();
+        self.apps.app_ended();
         if let Some(player) = running.player {
             let last = last.unwrap_or_else(|| match status {
                 Ok(status) => Answer::Ended(end_of(status)),
@@ -388,10 +464,42 @@ impl Launcher {
     }
 
     fn stop(mut self) -> io::Result<()> {
+        if let Some(underway) = &self.job {
+            underway.job.stop();
+        }
         let ended = self.end_app(None)?;
         // Dropped, it would be waited for without a limit.
         std::mem::forget(self.running.take());
+        if let Some(Underway { job, player }) = self.job.take() {
+            let limit = Some(self.config.end_limit);
+            // One that takes longer is cut off as this process ends, which
+            // leaves the old version or the new one.
+            let answer = match sys::wait_readable(&[Some(job.done())], limit)? == [true] {
+                true => job.answer(),
+                false => Answer::Refused(Refused::new(Reason::Stopped, "it was cut off")),
+            };
+            if let Some(player) = player {
+                let _ = answer.send(player.as_fd());
+            }
+        }
         ended
+    }
+}
+
+/// What to tell a player that has sent more than its request. `None` if it has
+/// left. The message is not taken, so its files are never open here.
+fn second_message(player: &OwnedFd) -> io::Result<Option<Answer>> {
+    Ok((!sys::hung_up(player.as_fd())?).then(|| {
+        let why = "nothing may follow a request";
+        Answer::Refused(Refused::new(Reason::SecondMessage, why))
+    }))
+}
+
+/// A refusal that nobody is there to be told of, for the log.
+fn outcome(answer: Answer) -> io::Result<()> {
+    match answer {
+        Answer::Refused(refused) => Err(io::Error::other(refused.why)),
+        _ => Ok(()),
     }
 }
 

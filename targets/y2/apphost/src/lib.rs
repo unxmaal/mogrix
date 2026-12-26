@@ -9,6 +9,7 @@ pub mod inbox;
 pub mod install;
 pub mod keyfile;
 pub mod manifest;
+pub mod package;
 pub mod proto;
 pub mod session;
 pub mod spawn;
