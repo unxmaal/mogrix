@@ -221,7 +221,10 @@ impl Life {
                     Reason::Refused(refused.reason)
                 }
                 // Nothing that was asked for: as good as no answer.
-                Heard::Gone | Heard::Answer(Answer::Installed { .. } | Answer::Removed) => {
+                Heard::Gone
+                | Heard::Answer(
+                    Answer::Installed { .. } | Answer::Removed | Answer::LastOutcome(_),
+                ) => {
                     if *started {
                         Reason::LauncherGone
                     } else {

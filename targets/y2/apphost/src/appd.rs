@@ -156,6 +156,8 @@ struct Running {
 /// An install or a removal.
 struct Underway {
     job: Job,
+    /// The id of the app that is to be removed. `None`: it is an install.
+    removed: Option<String>,
     /// `None` once nobody waits for the outcome.
     player: Option<OwnedFd>,
 }
@@ -233,12 +235,7 @@ impl Launcher {
         };
         if is_readable(underway.job.done())? {
             let answer = underway.job.answer();
-            match &underway.player {
-                // One that does not listen is told no more.
-                Some(player) => drop(answer.send(player.as_fd())),
-                None => note(outcome(answer)),
-            }
-            self.job = None;
+            self.job_over(answer);
             return Ok(());
         }
         let Some(player) = &underway.player else {
@@ -252,6 +249,28 @@ impl Launcher {
             underway.player = None;
         }
         Ok(())
+    }
+
+    /// Tells the player the outcome, or keeps it for the next one.
+    fn job_over(&mut self, answer: Answer) {
+        let Some(Underway {
+            removed, player, ..
+        }) = self.job.take()
+        else {
+            return;
+        };
+        let told = player.is_some_and(|player| answer.send(player.as_fd()).is_ok());
+        // Not written yet: it is lost.
+        let _ = (told, removed);
+    }
+
+    /// Tells a player what became of an install or a removal of another.
+    fn tell_outcome(&self, player: &OwnedFd) {
+        if self.job.is_some() {
+            let why = "an install or a removal is under way";
+            return refuse(player, Refused::new(Reason::Underway, why));
+        }
+        let _ = Answer::LastOutcome(None).send(player.as_fd());
     }
 
     /// Takes the request of the peer that has connected, or gives it up.
@@ -279,6 +298,10 @@ impl Launcher {
                     return self.begin(Task::Install(package), peer);
                 }
                 Ok(Some(Asked::Remove(remove))) => return self.begin(Task::Remove(remove), peer),
+                Ok(Some(Asked::LastOutcome)) => {
+                    self.tell_outcome(&peer);
+                    return Ok(());
+                }
                 Err(refused) => refused,
             }
         } else {
@@ -295,10 +318,18 @@ impl Launcher {
             refuse(&player, Refused::new(Reason::Underway, why));
             return Ok(());
         }
+        let removed = match &task {
+            Task::Install(_) => None,
+            Task::Remove(remove) => Some(remove.id.chars().take(wire::MAX_WHY).collect()),
+        };
         match Job::start(task, Arc::clone(&self.config), Arc::clone(&self.apps)) {
             Ok(job) => {
                 let player = Some(player);
-                self.job = Some(Underway { job, player });
+                self.job = Some(Underway {
+                    job,
+                    removed,
+                    player,
+                });
             }
             Err(error) => refuse(&player, Refused::new(Reason::Failed, error)),
         }
@@ -470,7 +501,7 @@ impl Launcher {
         let ended = self.end_app(None)?;
         // Dropped, it would be waited for without a limit.
         std::mem::forget(self.running.take());
-        if let Some(Underway { job, player }) = self.job.take() {
+        if let Some(Underway { job, .. }) = &self.job {
             let limit = Some(self.config.end_limit);
             // One that takes longer is cut off as this process ends, which
             // leaves the old version or the new one.
@@ -478,9 +509,7 @@ impl Launcher {
                 true => job.answer(),
                 false => Answer::Refused(Refused::new(Reason::Stopped, "it was cut off")),
             };
-            if let Some(player) = player {
-                let _ = answer.send(player.as_fd());
-            }
+            self.job_over(answer);
         }
         ended
     }
@@ -493,14 +522,6 @@ fn second_message(player: &OwnedFd) -> io::Result<Option<Answer>> {
         let why = "nothing may follow a request";
         Answer::Refused(Refused::new(Reason::SecondMessage, why))
     }))
-}
-
-/// A refusal that nobody is there to be told of, for the log.
-fn outcome(answer: Answer) -> io::Result<()> {
-    match answer {
-        Answer::Refused(refused) => Err(io::Error::other(refused.why)),
-        _ => Ok(()),
-    }
 }
 
 fn is_readable(file: BorrowedFd<'_>) -> io::Result<bool> {

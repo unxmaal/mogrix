@@ -9,12 +9,13 @@ use mogrix_apphost::catalog;
 use mogrix_apphost::fsys::Lock;
 use mogrix_apphost::install::{Step, RESERVE};
 use mogrix_apphost::testkit::{Builder, TestKey};
-use mogrix_apphost::wire::{Answer, End, Reason, Refused, Remove, Request};
+use mogrix_apphost::wire::{Answer, End, Outcome, Reason, Refused, Remove, Request};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{symlink, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -426,6 +427,13 @@ fn interrupted(bench: &Bench, place: Place, start: impl Fn() -> OwnedFd, then: i
         let other = refusal(bench.remove("other", false));
         (other.reason == Reason::NoSuchApp).then_some(())
     });
+    // Told here, so that nothing of it is left.
+    let request = Request::last_outcome();
+    let told = answer(ask(&bench.folder.socket(), &request, &[]).as_fd());
+    assert!(
+        matches!(told, Some(Answer::LastOutcome(Some(_)))),
+        "{told:?}"
+    );
     launcher.stop().unwrap();
 }
 
@@ -470,6 +478,111 @@ fn a_player_that_leaves_stops_a_removal_only_before_it_begins() {
     assert_eq!(bench.installed(), pairs(&[("stay", "1")]));
     interrupted(&bench, Place::Passed(Step::Unlisted), start, drop);
     assert!(!bench.apps().join("stay").exists());
+}
+
+/// The bench of a test that has started this as a player.
+const PLAYER_OF: &str = "MOGRIX_TEST_PLAYER_OF";
+
+/// Does nothing by itself. As a process of its own it is a player that installs
+/// the package, or asks what became of the last one, and says what it is told.
+#[test]
+fn player_process() {
+    let Some(folder) = std::env::var_os(PLAYER_OF) else {
+        return;
+    };
+    let folder = Folder::of_parent(folder.into());
+    let package = File::open(folder.0.join("package.run")).unwrap();
+    let connection = match std::env::var_os("ASK") {
+        Some(_) => ask(&folder.socket(), &Request::last_outcome(), &[]),
+        None => ask(&folder.socket(), &Request::install(), &[package.as_fd()]),
+    };
+    println!("answer: {:?}", answer(connection.as_fd()));
+}
+
+fn player(bench: &Bench) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", "player_process", "--nocapture"])
+        .env(PLAYER_OF, &bench.folder.0);
+    command
+}
+
+/// What the next player is told of the last install or removal.
+fn next_player_hears(bench: &Bench) -> String {
+    let output = player(bench).env("ASK", "1").output().unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    let line = said.lines().find_map(|line| line.split_once("answer: "));
+    line.unwrap_or_else(|| panic!("{said}")).1.to_owned()
+}
+
+#[test]
+fn the_next_player_hears_once_what_became_of_a_killed_ones_install() {
+    let bench = Bench::new();
+    bench.package(&seven("seven"));
+    let nothing = "Some(LastOutcome(None))";
+    for (place, outcome) in [
+        (MEASURING, "Stopped"),
+        (Place::Passed(Step::Switched), "Installed"),
+    ] {
+        let gate = Gate::hold(place);
+        let launcher = Launcher::start(bench.held_by(&gate));
+        assert_eq!(next_player_hears(&bench), nothing);
+        let mut killed = player(&bench).stdout(Stdio::null()).spawn().unwrap();
+        gate.wait();
+        killed.kill().unwrap();
+        killed.wait().unwrap();
+        // The work goes on, so there is nothing to tell yet.
+        let early = next_player_hears(&bench);
+        assert!(early.contains("Underway"), "{early}");
+        gate.open();
+        let told = until("the outcome", || {
+            let told = next_player_hears(&bench);
+            (!told.contains("Underway")).then_some(told)
+        });
+        assert!(
+            told.contains("removed: None") && told.contains(outcome),
+            "{told}"
+        );
+        assert_eq!(next_player_hears(&bench), nothing);
+        launcher.stop().unwrap();
+    }
+    assert_eq!(bench.installed(), pairs(&[("seven", "1.0.0")]));
+    assert_eq!(bench.rest(), Vec::<String>::new());
+}
+
+#[test]
+fn an_outcome_is_kept_while_the_launcher_is_restarted() {
+    let bench = Bench::new();
+    bench.folder.install("stay", "", "exit 0");
+    let last = |bench: &Bench| {
+        let request = Request::last_outcome();
+        let connection = ask(&bench.folder.socket(), &request, &[]);
+        answer(connection.as_fd())
+    };
+    let gate = Gate::hold(Place::Passed(Step::Unlisted));
+    let launcher = Launcher::start(bench.held_by(&gate));
+    let removal = bench.send_remove("stay", false);
+    gate.wait();
+    drop(removal);
+    // It has seen the player go.
+    assert_eq!(refusal(last(&bench)).reason, Reason::Underway);
+    gate.open();
+    launcher.stop().unwrap();
+    assert_eq!(bench.rest(), [".outcome"]);
+
+    let _launcher = Launcher::start(bench.folder.config());
+    let outcome = Outcome {
+        removed: Some("stay".to_owned()),
+        answer: Box::new(Answer::Removed),
+    };
+    assert_eq!(last(&bench), Some(Answer::LastOutcome(Some(outcome))));
+    assert_eq!(last(&bench), Some(Answer::LastOutcome(None)));
+    // One that is told is not kept, and one that cannot be read is none.
+    refusal(bench.remove("stay", false));
+    assert_eq!(last(&bench), Some(Answer::LastOutcome(None)));
+    fs::write(bench.apps().join(".outcome"), "{").unwrap();
+    assert_eq!(last(&bench), Some(Answer::LastOutcome(None)));
+    assert_eq!(bench.rest(), Vec::<String>::new());
 }
 
 #[test]

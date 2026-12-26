@@ -8,10 +8,12 @@
 //! {"version":1,"ask":{"start":{"id":"clock","sound":true,"key":false}}}
 //! {"version":1,"ask":"install"}
 //! {"version":1,"ask":{"remove":{"id":"clock","state":false}}}
+//! {"version":1,"ask":"last_outcome"}
 //! {"started":{"key_error":null}}
 //! {"ended":{"exit":0}}      {"ended":{"signal":9}}
 //! {"installed":{"name":"Clock","left_over":null}}
 //! "removed"
+//! {"last_outcome":{"removed":"clock","answer":"removed"}}
 //! {"refused":{"reason":"busy","why":"an app is running"}}
 //! {"refused":{"reason":{"no_space":{"needed":9,"free":1}},"why":"..."}}
 //! ```
@@ -47,6 +49,9 @@ pub enum Ask {
     /// updates its app.
     Install,
     Remove(Remove),
+    /// How the last install or removal ended whose player had gone. Each is
+    /// told once.
+    LastOutcome,
 }
 
 /// Removes an app. No file comes with it.
@@ -85,8 +90,20 @@ pub enum Answer {
     },
     /// The last message.
     Removed,
+    /// `None` if there is none that was not told. The last message.
+    LastOutcome(Option<Outcome>),
     /// Nothing is done for this connection, or no longer. The last message.
     Refused(Refused),
+}
+
+/// How an install or a removal ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Outcome {
+    /// The id of the app that was to be removed. `None`: it was an install.
+    pub removed: Option<String>,
+    /// What the player would have been told.
+    pub answer: Box<Answer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +187,10 @@ impl Request {
 
     pub fn remove(remove: Remove) -> Request {
         Request::new(Ask::Remove(remove))
+    }
+
+    pub fn last_outcome() -> Request {
+        Request::new(Ask::LastOutcome)
     }
 
     fn new(ask: Ask) -> Request {
@@ -297,6 +318,7 @@ pub enum Asked {
     /// The package.
     Install(File),
     Remove(Remove),
+    LastOutcome,
 }
 
 /// Takes the one request of a connection, which must be waiting. `None` if the
@@ -332,6 +354,10 @@ pub fn receive(socket: BorrowedFd<'_>) -> Result<Option<Asked>, Refused> {
         Ask::Remove(remove) => {
             drop(counted(packet.files, 0)?);
             Asked::Remove(remove)
+        }
+        Ask::LastOutcome => {
+            drop(counted(packet.files, 0)?);
+            Asked::LastOutcome
         }
     };
     Ok(Some(asked))

@@ -4,7 +4,7 @@
 use mogrix_apphost::surface::Surface;
 use mogrix_apphost::sys;
 use mogrix_apphost::wire::{
-    receive, Answer, Asked, End, Reason, Refused, Remove, Request, Start, MAX_BYTES,
+    receive, Answer, Asked, End, Outcome, Reason, Refused, Remove, Request, Start, MAX_BYTES,
 };
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -180,6 +180,10 @@ fn the_messages_are_as_written_down() {
         ),
         (Request::install(), r#"{"version":1,"ask":"install"}"#),
         (
+            Request::last_outcome(),
+            r#"{"version":1,"ask":"last_outcome"}"#,
+        ),
+        (
             Request::remove(remove()),
             r#"{"version":1,"ask":{"remove":{"id":"clock","state":true}}}"#,
         ),
@@ -213,6 +217,14 @@ fn the_messages_are_as_written_down() {
             r#"{"installed":{"name":"Clock","left_over":null}}"#,
         ),
         (Answer::Removed, r#""removed""#),
+        (Answer::LastOutcome(None), r#"{"last_outcome":null}"#),
+        (
+            Answer::LastOutcome(Some(Outcome {
+                removed: Some("clock".to_owned()),
+                answer: Box::new(Answer::Removed),
+            })),
+            r#"{"last_outcome":{"removed":"clock","answer":"removed"}}"#,
+        ),
     ] {
         answer.send(launcher.as_fd()).unwrap();
         let length = sys::receive_now(player.as_fd(), &mut bytes).unwrap();
@@ -466,11 +478,16 @@ fn a_package_is_one_file_and_a_removal_has_none() {
             Asked::Install(_) => "install".to_owned(),
             Asked::Remove(got) => format!("remove {got:?}"),
             Asked::Start(..) => "start".to_owned(),
+            Asked::LastOutcome => "last outcome".to_owned(),
         })
     };
     assert_eq!(asked(Request::install(), &[key]).unwrap(), "install");
     let removal = asked(Request::remove(remove()), &[]).unwrap();
     assert_eq!(removal, format!("remove {:?}", remove()));
+    let outcome = asked(Request::last_outcome(), &[]).unwrap();
+    assert_eq!(outcome, "last outcome");
+    let refused = asked(Request::last_outcome(), &[key]).unwrap_err();
+    assert_eq!(refused.reason, Reason::BadFiles);
     let write_only = File::create(kit.folder.join("other")).unwrap();
     let folder = File::open(&kit.folder).unwrap();
     for wrong in [
