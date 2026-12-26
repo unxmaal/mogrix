@@ -5,11 +5,12 @@
 //! Without them the test is skipped, and standard error says why. With
 //! `MOGRIX_NEED_USER_RANGE` set it fails instead.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::OnceLock;
 
 const INSIDE: &str = "MOGRIX_ROOT_FOLDER";
 pub const INSIST: &str = "MOGRIX_NEED_USER_RANGE";
@@ -65,7 +66,28 @@ pub fn as_root(test: &str) -> Option<PathBuf> {
 
 /// Whether there can be such a run, or why not. Finds out once.
 pub fn user_range() -> Result<(), String> {
-    // Not found out yet.
+    static FOUND: OnceLock<Result<(), String>> = OnceLock::new();
+    FOUND.get_or_init(find_out).clone()
+}
+
+fn find_out() -> Result<(), String> {
+    for program in ["newuidmap", "newgidmap"] {
+        if !is_program(program) {
+            return Err(format!("there is no {program}"));
+        }
+    }
+    // Refused this, an `unshare` that is to map a range ends without its helper
+    // process, which waits for it for ever. So this one comes first.
+    let mut plain = limited(5);
+    plain.args(["unshare", "--user", "true"]);
+    let mut whole = limited(5);
+    whole.args(NAMESPACES).arg("true");
+    for command in [plain, whole] {
+        let (status, text) = said(command, "range");
+        if !status.success() {
+            return Err(format!("{status}: {}", text.trim()));
+        }
+    }
     Ok(())
 }
 
@@ -83,8 +105,18 @@ fn limited(seconds: u32) -> Command {
     command
 }
 
-fn said(mut command: Command, _name: &str) -> (ExitStatus, String) {
-    let output = command.stdin(Stdio::null()).output().unwrap();
-    let text = [output.stdout, output.stderr].concat();
-    (output.status, String::from_utf8_lossy(&text).into_owned())
+/// What the command says, in a file: a pipe would be waited for until the last
+/// process that the command leaves has closed it.
+fn said(mut command: Command, name: &str) -> (ExitStatus, String) {
+    let path = std::env::temp_dir().join(format!("said-{}-{name}", std::process::id()));
+    let file = File::create(&path).unwrap();
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(file.try_clone().unwrap())
+        .stderr(file)
+        .status()
+        .unwrap();
+    let text = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    (status, String::from_utf8_lossy(&text).into_owned())
 }
