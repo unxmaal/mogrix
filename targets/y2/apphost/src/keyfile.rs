@@ -38,7 +38,7 @@ pub fn hand_over(
     user: Option<User>,
 ) -> io::Result<bool> {
     match find(storage, name)? {
-        Some(source) => put(&source, name, home, user),
+        Some(file) => put(&read_up_to(&file, u64::MAX)?, name, home, user),
         None => Ok(false),
     }
 }
@@ -80,8 +80,9 @@ pub fn put(source: &Key, name: &str, home: &Path, user: Option<User>) -> io::Res
     Ok(true)
 }
 
-/// The key in the first folder that has a regular file of that name.
-fn find(storage: &[PathBuf], name: &str) -> io::Result<Option<Key>> {
+/// Opens the file `name` in the first folder of `storage` that has a regular
+/// file of that name.
+pub fn find(storage: &[PathBuf], name: &str) -> io::Result<Option<File>> {
     for folder in storage {
         // Not to wait for a writer if it is a pipe.
         let opened = OpenOptions::new()
@@ -101,11 +102,9 @@ fn find(storage: &[PathBuf], name: &str) -> io::Result<Option<Key>> {
             }
             Err(error) => return Err(error),
         };
-        let found = file.metadata()?;
-        if !found.is_file() {
-            continue;
+        if file.metadata()?.is_file() {
+            return Ok(Some(file));
         }
-        return read_up_to(&file, u64::MAX).map(Some);
     }
     Ok(None)
 }

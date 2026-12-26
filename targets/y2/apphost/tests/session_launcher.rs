@@ -1,0 +1,322 @@
+//! A `Session` whose app the launcher starts, as the player will have it.
+
+mod common;
+
+use common::{is_dead, number_in, until, Folder, Launcher};
+use mogrix_apphost::keyfile;
+use mogrix_apphost::session::{Event, Key, Reason, Session};
+use mogrix_apphost::sys;
+use mogrix_apphost::wire::{self, Answer, Refused};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
+use std::os::fd::{AsFd, OwnedFd};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const SECOND: Duration = Duration::from_secs(1);
+const SOUND: &str = r#","sound":true"#;
+const KEYED: &str = r#","key_file":"openai-key""#;
+
+fn ask(folder: &Folder, id: &str, sound: bool, key: Option<&File>) -> Session {
+    Session::ask(&folder.socket(), id, sound, key, Instant::now()).unwrap()
+}
+
+/// Polls until the app is over, `after` now.
+fn end(session: &mut Session, after: Duration) -> Reason {
+    until("the end", || {
+        let events = session.poll(Instant::now() + after);
+        events.into_iter().find_map(|event| match event {
+            Event::Ended(reason) => Some(reason),
+            Event::Frame => None,
+        })
+    })
+}
+
+fn first_frame(session: &mut Session) {
+    until("a frame", || {
+        let events = session.poll(Instant::now());
+        assert!(
+            !matches!(events.last(), Some(Event::Ended(_))),
+            "{events:?}"
+        );
+        events.contains(&Event::Frame).then_some(())
+    });
+}
+
+fn has_news(session: &Session) -> bool {
+    sys::wait_readable(&[Some(session.fd())], Some(Duration::ZERO)).unwrap() == [true]
+}
+
+fn open_files() -> usize {
+    fs::read_dir("/proc/self/fd").unwrap().count()
+}
+
+#[test]
+fn an_app_runs_from_its_first_picture_to_its_end() {
+    let folder = Folder::new();
+    folder.install_testapp("clock", "", "good");
+    let _launcher = Launcher::start(folder.config());
+    let mut session = ask(&folder, "clock", false, None);
+    assert!(session.take_sound().is_none());
+    first_frame(&mut session);
+    assert_eq!(session.frame().len(), 480 * 360 * 4);
+    session.send_key(Key::Select, true, Instant::now());
+    let messages = folder.home("clock").join("messages");
+    until("the key", || {
+        session.poll(Instant::now());
+        fs::read_to_string(&messages)
+            .ok()?
+            .contains("KEY 1 1")
+            .then_some(())
+    });
+    session.close(Instant::now());
+    assert_eq!(end(&mut session, Duration::ZERO), Reason::Exited(0));
+    // It is told once, and then there is nothing to wake the player.
+    assert_eq!(session.poll(Instant::now()), []);
+    assert!(!has_news(&session));
+
+    // The next one starts at once.
+    let mut session = ask(&folder, "clock", false, None);
+    first_frame(&mut session);
+}
+
+#[test]
+fn nothing_wakes_the_player_while_the_app_is_still() {
+    let folder = Folder::new();
+    folder.install("still", "", "exec sleep 60");
+    let _launcher = Launcher::start(folder.config());
+    let mut session = ask(&folder, "still", false, None);
+    until("the start", || {
+        session.poll(Instant::now());
+        (!has_news(&session)).then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    session.poll(Instant::now());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!has_news(&session));
+}
+
+#[test]
+fn sound_comes_and_ends_with_the_app() {
+    let folder = Folder::new();
+    folder.install("sound", SOUND, "printf 1234 >&5; read never <&3; exit 3");
+    let _launcher = Launcher::start(folder.config());
+    let mut session = ask(&folder, "sound", true, None);
+    let mut sound = session.take_sound().unwrap();
+    let mut got = Vec::new();
+    // The pipe ends only if the player has kept no copy of the app's end.
+    until("the end of the sound", || {
+        session.poll(Instant::now());
+        match sound.read_to_end(&mut got) {
+            Ok(_) => Some(()),
+            Err(error) => {
+                assert_eq!(error.kind(), ErrorKind::WouldBlock);
+                None
+            }
+        }
+    });
+    assert_eq!(got, b"1234");
+    drop(session);
+}
+
+#[test]
+fn the_app_has_its_key_and_the_player_hears_of_trouble() {
+    let folder = Folder::new();
+    folder.install("clock", KEYED, "cat \"$HOME/openai-key\"; exit 4");
+    let _launcher = Launcher::start(folder.config());
+    let storage = [folder.0.join("storage")];
+    fs::create_dir(&storage[0]).unwrap();
+    let key = || keyfile::find(&storage, "openai-key").unwrap();
+    let log = || fs::read_to_string(folder.home("clock").join("app.log")).unwrap();
+
+    assert!(key().is_none());
+    let mut session = ask(&folder, "clock", false, None);
+    assert_eq!(end(&mut session, Duration::ZERO), Reason::Exited(4));
+    assert_eq!(session.take_key_error(), None);
+
+    fs::write(storage[0].join("openai-key"), "sk-one").unwrap();
+    let mut session = ask(&folder, "clock", false, key().as_ref());
+    assert_eq!(end(&mut session, Duration::ZERO), Reason::Exited(4));
+    assert_eq!(session.take_key_error(), None);
+    assert_eq!(log(), "sk-one");
+
+    fs::write(storage[0].join("openai-key"), "s".repeat(8193)).unwrap();
+    let mut session = ask(&folder, "clock", false, key().as_ref());
+    assert_eq!(end(&mut session, Duration::ZERO), Reason::Exited(4));
+    let trouble = session.take_key_error().unwrap();
+    assert!(trouble.contains("too long"), "{trouble}");
+    assert_eq!(session.take_key_error(), None, "it is said once");
+    assert_eq!(log(), "sk-one", "the app keeps the one it had");
+}
+
+#[test]
+fn an_app_that_ends_by_a_signal_or_breaks_the_rules_is_told_of() {
+    let folder = Folder::new();
+    folder.install("killed", "", "kill -SEGV $$");
+    folder.install_testapp("bad", "", "badmsg");
+    folder.install("mute", "", "echo $$ >\"$HOME/pid\"; exec sleep 60");
+    let _launcher = Launcher::start(folder.config());
+    let mut session = ask(&folder, "killed", false, None);
+    assert_eq!(
+        end(&mut session, Duration::ZERO),
+        Reason::Killed(libc::SIGSEGV)
+    );
+    let mut session = ask(&folder, "bad", false, None);
+    let reason = end(&mut session, Duration::ZERO);
+    assert!(matches!(reason, Reason::BadMessage(_)), "{reason:?}");
+    let mut session = ask(&folder, "mute", false, None);
+    let pid = number_in(&folder.home("mute").join("pid"));
+    session.poll(Instant::now());
+    assert_eq!(end(&mut session, 6 * SECOND), Reason::NoHello);
+    // It is killed while the player still has the session.
+    until("the app's end", || is_dead(pid).then_some(()));
+    until("no more news", || {
+        session.poll(Instant::now());
+        (!has_news(&session)).then_some(())
+    });
+}
+
+#[test]
+fn dropping_it_ends_the_app_without_waiting() {
+    let folder = Folder::new();
+    folder.install("stay", "", "echo $$ >\"$HOME/pid\"; exec sleep 60");
+    folder.install_testapp("clock", "", "good");
+    let _launcher = Launcher::start(folder.config());
+    let session = ask(&folder, "stay", false, None);
+    let pid = number_in(&folder.home("stay").join("pid"));
+    let before = Instant::now();
+    drop(session);
+    assert!(before.elapsed() < Duration::from_millis(50));
+    // The launcher ends the one before it starts the other.
+    first_frame(&mut ask(&folder, "clock", false, None));
+    assert!(is_dead(pid));
+}
+
+#[test]
+fn a_refusal_comes_with_its_reason() {
+    let folder = Folder::new();
+    folder.install("stay", "", "exec sleep 60");
+    folder.install("clock", "", "exit 0");
+    let mut config = folder.config();
+    let _launcher = Launcher::start(config.clone());
+    let _first = ask(&folder, "stay", false, None);
+    let mut session = ask(&folder, "clock", false, None);
+    let busy = Reason::Refused(wire::Reason::Busy);
+    assert_eq!(end(&mut session, Duration::ZERO), busy);
+    assert_eq!(session.why(), Some("an app is running"));
+    assert!(!has_news(&session));
+
+    // One that refuses before it reads what it is sent.
+    config.players = vec![config.players[0] + 1];
+    config.socket = folder.0.join("run/other.sock");
+    let _other = Launcher::start(config.clone());
+    for _ in 0..50 {
+        let mut session =
+            Session::ask(&config.socket, "clock", false, None, Instant::now()).unwrap();
+        let stranger = Reason::Refused(wire::Reason::NotThePlayer);
+        assert_eq!(end(&mut session, Duration::ZERO), stranger);
+    }
+}
+
+#[test]
+fn without_a_launcher_it_says_so_at_once() {
+    let folder = Folder::new();
+    let ask = |path: &Path| Session::ask(path, "clock", true, None, Instant::now());
+    let error = ask(&folder.socket()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotFound);
+    // One that was killed has left its socket.
+    drop(sys::listen(&folder.socket(), 0o600, None).unwrap());
+    let error = ask(&folder.socket()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
+}
+
+/// A launcher of the test's own, which does only what it is told.
+fn accept(listener: &OwnedFd) -> OwnedFd {
+    until("a connection", || sys::accept(listener.as_fd()).unwrap())
+}
+
+#[test]
+fn a_launcher_that_is_stuck_or_dies_is_no_launcher() {
+    let folder = Folder::new();
+    let listener = sys::listen(&folder.socket(), 0o600, None).unwrap();
+    // It does not answer.
+    let before = Instant::now();
+    let mut session = ask(&folder, "clock", false, None);
+    assert_eq!(session.poll(Instant::now()), []);
+    assert_eq!(end(&mut session, 5 * SECOND), Reason::NoLauncher);
+    let started = Answer::Started { key_error: None };
+    drop(accept(&listener));
+
+    // It dies before it has answered, and after.
+    let mut session = ask(&folder, "clock", false, None);
+    drop(accept(&listener));
+    assert_eq!(end(&mut session, Duration::ZERO), Reason::NoLauncher);
+    let mut session = ask(&folder, "clock", false, None);
+    let launcher = accept(&listener);
+    started.send(launcher.as_fd()).unwrap();
+    drop(launcher);
+    assert_eq!(end(&mut session, Duration::ZERO), Reason::LauncherGone);
+    assert!(!has_news(&session));
+
+    // The app's 5 seconds begin when it has started.
+    let mut session = ask(&folder, "clock", false, None);
+    let launcher = accept(&listener);
+    let now = Instant::now();
+    assert_eq!(session.poll(now + 4 * SECOND), []);
+    started.send(launcher.as_fd()).unwrap();
+    assert_eq!(session.poll(now + 4 * SECOND), []);
+    assert_eq!(session.poll(now + 8 * SECOND), []);
+    assert_eq!(
+        session.poll(now + 9 * SECOND),
+        [Event::Ended(Reason::NoHello)]
+    );
+
+    // It has given up the app, and still says how it ended.
+    let refused = Refused::new(wire::Reason::Failed, "x");
+    Answer::Refused(refused).send(launcher.as_fd()).unwrap();
+    assert_eq!(session.poll(now), []);
+    assert!(!has_news(&session));
+
+    // As many as wait to be accepted are not waited for.
+    let mut waiting = Vec::new();
+    let error = loop {
+        match Session::ask(&folder.socket(), "clock", true, None, now) {
+            Ok(session) => waiting.push(session),
+            Err(error) => break error,
+        }
+        assert!(waiting.len() < 100);
+    };
+    assert_eq!(error.kind(), ErrorKind::WouldBlock);
+    assert!(before.elapsed() < 5 * SECOND, "something waited");
+}
+
+#[test]
+fn a_launcher_that_ends_takes_the_app_with_it() {
+    let folder = Folder::new();
+    folder.install_testapp("clock", "", "good");
+    let launcher = Launcher::start(folder.config());
+    let mut session = ask(&folder, "clock", false, None);
+    first_frame(&mut session);
+    launcher.stop().unwrap();
+    assert_eq!(
+        end(&mut session, Duration::ZERO),
+        Reason::Killed(libc::SIGKILL)
+    );
+    let _launcher = Launcher::start(folder.config());
+    first_frame(&mut ask(&folder, "clock", false, None));
+}
+
+#[test]
+fn nothing_stays_open() {
+    let folder = Folder::new();
+    folder.install("quick", SOUND, "exit 0");
+    let _launcher = Launcher::start(folder.config());
+    let before = open_files();
+    for id in ["quick", "none"].repeat(5) {
+        let mut session = ask(&folder, id, true, None);
+        end(&mut session, Duration::ZERO);
+    }
+    until("all files to be closed", || {
+        (open_files() == before).then_some(())
+    });
+}

@@ -3,9 +3,12 @@
 use crate::proto::{FromApp, ProtoError, ToApp};
 use crate::spawn::{spawn, App, SpawnSpec};
 use crate::sys;
+use crate::wire;
+use std::fs::File;
 use std::io::{self, ErrorKind, PipeReader};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::mpsc;
 use std::thread;
@@ -61,6 +64,13 @@ pub enum Reason {
     /// The host could not talk to the app. `WouldBlock` means that the app
     /// stopped reading.
     Io(io::ErrorKind),
+    /// The launcher did not start the app, or ended it, for this reason.
+    Refused(wire::Reason),
+    /// The launcher ended, or did not answer within 5 seconds, before it had
+    /// started the app.
+    NoLauncher,
+    /// The launcher ended, and the app with it.
+    LauncherGone,
 }
 
 /// A button of the player that goes to the app.
@@ -171,6 +181,24 @@ impl Session {
             ended: false,
             frame: Vec::new(),
         })
+    }
+
+    pub fn ask(
+        _socket: &Path,
+        _id: &str,
+        _sound: bool,
+        _key: Option<&File>,
+        _now: Instant,
+    ) -> io::Result<Session> {
+        Err(io::Error::other("not written yet"))
+    }
+
+    pub fn take_key_error(&mut self) -> Option<String> {
+        None
+    }
+
+    pub fn why(&self) -> Option<&str> {
+        None
     }
 
     /// Does what can be done without waiting.
