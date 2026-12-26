@@ -10,7 +10,7 @@ use crate::fsys;
 use crate::install::{self, install, remove, InstallError, Step, Target, RESERVE};
 use crate::sys;
 use crate::unpack::UnpackError;
-use crate::wire::{Answer, Reason, Refused, Remove, MAX_WHY};
+use crate::wire::{Answer, Outcome, Reason, Refused, Remove, MAX_WHY};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, PipeReader, Write};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -24,6 +24,9 @@ use std::thread;
 /// The copy, below the folder of all apps. No app has such a name, and an
 /// install by another program leaves it alone.
 const COPY: &str = ".package";
+/// The outcome that no player has been told of, in the same folder: the next
+/// player may come after a restart of the whole system.
+const OUTCOME: &str = ".outcome";
 
 /// The apps that must be left as they are, and those that must not start. Its
 /// lock is never kept while anything else is done.
@@ -136,10 +139,40 @@ impl Job {
 
 /// Removes the copy that a launcher left which was killed.
 pub(crate) fn remove_left_copy(apps: &Path) -> io::Result<()> {
-    match fs::remove_file(apps.join(COPY)) {
+    remove_if_there(&apps.join(COPY))
+}
+
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
+}
+
+/// Keeps this for the next player that asks, in place of an older one.
+pub(crate) fn keep_outcome(apps: &Path, outcome: &Outcome) -> io::Result<()> {
+    let path = apps.join(OUTCOME);
+    remove_if_there(&path)?;
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    serde_json::to_writer(&file, outcome)?;
+    file.sync_all()
+}
+
+/// The outcome that was kept, which is then no more. One that cannot be read
+/// is none.
+pub(crate) fn take_outcome(apps: &Path) -> io::Result<Option<Outcome>> {
+    let path = apps.join(OUTCOME);
+    let text = match fs::read(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        text => text?,
+    };
+    // First, so that it is never told twice.
+    fs::remove_file(&path)?;
+    Ok(serde_json::from_slice(&text).ok())
 }
 
 struct Work<'a> {

@@ -22,7 +22,7 @@ use crate::spawn::{self, Ends, Process, SpawnSpec, User};
 use crate::sweep;
 use crate::sys;
 use crate::unpack::Limits;
-use crate::wire::{self, Answer, Asked, End, Handed, Reason, Refused, Start};
+use crate::wire::{self, Answer, Asked, End, Handed, Outcome, Reason, Refused, Start};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -260,8 +260,11 @@ impl Launcher {
             return;
         };
         let told = player.is_some_and(|player| answer.send(player.as_fd()).is_ok());
-        // Not written yet: it is lost.
-        let _ = (told, removed);
+        if !told {
+            let answer = Box::new(answer);
+            let outcome = Outcome { removed, answer };
+            note(package::keep_outcome(&self.config.apps, &outcome));
+        }
     }
 
     /// Tells a player what became of an install or a removal of another.
@@ -270,7 +273,10 @@ impl Launcher {
             let why = "an install or a removal is under way";
             return refuse(player, Refused::new(Reason::Underway, why));
         }
-        let _ = Answer::LastOutcome(None).send(player.as_fd());
+        match package::take_outcome(&self.config.apps) {
+            Ok(outcome) => drop(Answer::LastOutcome(outcome).send(player.as_fd())),
+            Err(error) => refuse(player, Refused::new(Reason::Failed, error)),
+        }
     }
 
     /// Takes the request of the peer that has connected, or gives it up.
