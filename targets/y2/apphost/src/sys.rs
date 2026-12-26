@@ -2,8 +2,11 @@
 //! and the side an app uses on what it inherited.
 
 use std::ffi::{CStr, CString};
+use std::fs;
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{chown, FileTypeExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitStatus;
@@ -577,16 +580,137 @@ pub fn receive_now(socket: BorrowedFd<'_>, out: &mut [u8]) -> io::Result<Option<
     Ok((length > 0 || !hung_up(socket)?).then_some(length))
 }
 
+/// The address of the socket at `path`.
+fn socket_address(path: &Path) -> io::Result<libc::sockaddr_un> {
+    // SAFETY: an all-zero sockaddr_un is a valid value.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let bytes = path.as_os_str().as_bytes();
+    // One byte is left for the NUL. A leading NUL would be no path at all.
+    if bytes.is_empty() || bytes.contains(&0) || bytes.len() >= address.sun_path.len() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    for (to, from) in address.sun_path.iter_mut().zip(bytes) {
+        *to = libc::c_char::from_ne_bytes([*from]);
+    }
+    Ok(address)
+}
+
+/// The length of a whole `sockaddr_un`.
+const ADDRESS_BYTES: libc::socklen_t = size_of::<libc::sockaddr_un>() as libc::socklen_t;
+
+fn new_socket(flags: libc::c_int) -> io::Result<OwnedFd> {
+    let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC | flags;
+    // SAFETY: socket takes integers.
+    let raw = check(unsafe { libc::socket(libc::AF_UNIX, kind, 0) })?;
+    // SAFETY: socket returned a new descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
 /// Listens at `path` with a `SOCK_SEQPACKET` socket of this mode and group. A
 /// socket left there is replaced. Nobody can connect before mode and group are
 /// set. The folder must be writable for this user alone.
-pub fn listen(_path: &Path, _mode: u32, _group: Option<u32>) -> io::Result<OwnedFd> {
-    Err(io::ErrorKind::Unsupported.into())
+pub fn listen(path: &Path, mode: u32, group: Option<u32>) -> io::Result<OwnedFd> {
+    let address = socket_address(path)?;
+    match fs::symlink_metadata(path) {
+        Ok(found) if found.file_type().is_socket() => fs::remove_file(path)?,
+        // Anything else makes `bind` fail.
+        _ => {}
+    }
+    let socket = new_socket(libc::SOCK_NONBLOCK)?;
+    // SAFETY: address is valid for the length given.
+    check(unsafe {
+        libc::bind(
+            socket.as_raw_fd(),
+            (&raw const address).cast(),
+            ADDRESS_BYTES,
+        )
+    })?;
+    chown(path, None, group)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    // Until this, connecting is refused.
+    // SAFETY: listen takes integers.
+    check(unsafe { libc::listen(socket.as_raw_fd(), 4) })?;
+    Ok(socket)
 }
 
 /// Connects to a socket that `listen` made.
-pub fn connect(_path: &Path) -> io::Result<OwnedFd> {
-    Err(io::ErrorKind::Unsupported.into())
+pub fn connect(path: &Path) -> io::Result<OwnedFd> {
+    let address = socket_address(path)?;
+    let socket = new_socket(0)?;
+    // SAFETY: address is valid for the length given.
+    check(unsafe {
+        libc::connect(
+            socket.as_raw_fd(),
+            (&raw const address).cast(),
+            ADDRESS_BYTES,
+        )
+    })?;
+    Ok(socket)
+}
+
+/// An option of a socket that is an integer.
+fn socket_option(socket: BorrowedFd<'_>, option: libc::c_int) -> io::Result<libc::c_int> {
+    let mut value: libc::c_int = 0;
+    let mut length = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: value and length are valid for writing.
+    check(unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            option,
+            (&raw mut value).cast(),
+            &mut length,
+        )
+    })?;
+    Ok(value)
+}
+
+/// Whether this is one end of a `SOCK_SEQPACKET` socket pair, and not, say, a
+/// connection to a socket with a name.
+pub fn is_pair_end(socket: BorrowedFd<'_>) -> io::Result<bool> {
+    if socket_option(socket, libc::SO_DOMAIN)? != libc::AF_UNIX
+        || socket_option(socket, libc::SO_TYPE)? != libc::SOCK_SEQPACKET
+    {
+        return Ok(false);
+    }
+    // SAFETY: an all-zero sockaddr_un is a valid value.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let no_name = size_of::<libc::sa_family_t>() as libc::socklen_t;
+    for name in [libc::getpeername, libc::getsockname] {
+        let mut length = ADDRESS_BYTES;
+        // SAFETY: address and length are valid for writing. The first call
+        // fails for a socket that is not connected.
+        check(unsafe { name(socket.as_raw_fd(), (&raw mut address).cast(), &mut length) })?;
+        if length != no_name {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether this is a memfd of `len` bytes that can be written, and is sealed as
+/// `SharedMemory::new` does it.
+pub fn is_shared_memory(fd: BorrowedFd<'_>, len: usize) -> io::Result<bool> {
+    // SAFETY: F_GET_SEALS takes no pointer. It fails for other files.
+    let seals = check(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GET_SEALS) })?;
+    let needed = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+    let read_only = libc::F_SEAL_WRITE | libc::F_SEAL_FUTURE_WRITE;
+    // SAFETY: an all-zero stat is a valid value for fstat to overwrite.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: stat is valid for writing.
+    check(unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) })?;
+    Ok(seals & (needed | read_only) == needed
+        && usize::try_from(stat.st_size) == Ok(len)
+        && access(fd)? == Some(libc::O_RDWR))
+}
+
+/// What a file was opened for: `O_RDONLY`, `O_WRONLY` or `O_RDWR`. `None` if
+/// only its place was opened.
+pub fn access(fd: BorrowedFd<'_>) -> io::Result<Option<libc::c_int>> {
+    // SAFETY: F_GETFL takes no pointer.
+    let flags = check(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) })?;
+    Ok((flags & libc::O_PATH == 0).then_some(flags & libc::O_ACCMODE))
 }
 
 /// The most files taken with one message.
@@ -603,18 +727,111 @@ pub struct Packet {
     pub files_cut: bool,
 }
 
+/// The bytes that `count` descriptors take in a control message.
+fn descriptor_bytes(count: usize) -> io::Result<libc::c_uint> {
+    count
+        .checked_mul(size_of::<libc::c_int>())
+        .and_then(|bytes| libc::c_uint::try_from(bytes).ok())
+        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
+}
+
 /// Sends one message and copies of `files` without waiting.
 pub fn send_with_files(
-    _socket: BorrowedFd<'_>,
-    _message: &[u8],
-    _files: &[BorrowedFd<'_>],
+    socket: BorrowedFd<'_>,
+    message: &[u8],
+    files: &[BorrowedFd<'_>],
 ) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
+    let bytes = descriptor_bytes(files.len())?;
+    // SAFETY: CMSG_SPACE only computes.
+    let space = unsafe { libc::CMSG_SPACE(bytes) } as usize;
+    // Of u64, so that a header in it is aligned.
+    let mut control = vec![0u64; space.div_ceil(8)];
+    let mut part = libc::iovec {
+        iov_base: message.as_ptr().cast_mut().cast(),
+        iov_len: message.len(),
+    };
+    // SAFETY: an all-zero msghdr is a valid value.
+    let mut header: libc::msghdr = unsafe { std::mem::zeroed() };
+    header.msg_iov = &mut part;
+    header.msg_iovlen = 1;
+    if !files.is_empty() {
+        header.msg_control = control.as_mut_ptr().cast();
+        header.msg_controllen = space as _;
+        // SAFETY: the buffer has room for one header and all descriptors.
+        unsafe {
+            let first = libc::CMSG_FIRSTHDR(&header);
+            (*first).cmsg_level = libc::SOL_SOCKET;
+            (*first).cmsg_type = libc::SCM_RIGHTS;
+            (*first).cmsg_len = libc::CMSG_LEN(bytes) as _;
+            let mut data = libc::CMSG_DATA(first).cast::<libc::c_int>();
+            for file in files {
+                data.write_unaligned(file.as_raw_fd());
+                data = data.add(1);
+            }
+        }
+    }
+    // SAFETY: the header and all it points to outlive the call, which writes
+    // to none of it.
+    retry(|| unsafe {
+        libc::sendmsg(
+            socket.as_raw_fd(),
+            &header,
+            libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+        )
+    })?;
+    Ok(())
 }
 
 /// As `receive_now`, with at most `MAX_FILES` files.
-pub fn receive_with_files(_socket: BorrowedFd<'_>, _out: &mut [u8]) -> io::Result<Option<Packet>> {
-    Err(io::ErrorKind::Unsupported.into())
+pub fn receive_with_files(socket: BorrowedFd<'_>, out: &mut [u8]) -> io::Result<Option<Packet>> {
+    let mut control = [0u64; 8];
+    // SAFETY: CMSG_LEN only computes. Its result is less than the buffer.
+    let room = unsafe { libc::CMSG_LEN(descriptor_bytes(MAX_FILES)?) };
+    let mut part = libc::iovec {
+        iov_base: out.as_mut_ptr().cast(),
+        iov_len: out.len(),
+    };
+    // SAFETY: an all-zero msghdr is a valid value.
+    let mut header: libc::msghdr = unsafe { std::mem::zeroed() };
+    header.msg_iov = &mut part;
+    header.msg_iovlen = 1;
+    header.msg_control = control.as_mut_ptr().cast();
+    header.msg_controllen = room as _;
+    // SAFETY: the header and all it points to are valid for writing.
+    let length = retry(|| unsafe {
+        libc::recvmsg(
+            socket.as_raw_fd(),
+            &mut header,
+            libc::MSG_DONTWAIT | libc::MSG_TRUNC | libc::MSG_CMSG_CLOEXEC,
+        )
+    })?;
+
+    // Owned before anything can go wrong, so that none stays open.
+    let mut files = Vec::with_capacity(MAX_FILES);
+    // SAFETY: the kernel wrote whole headers with their data, up to the length
+    // it left in `header`. The descriptors are new and nothing else owns them.
+    unsafe {
+        let mut next = libc::CMSG_FIRSTHDR(&header);
+        while let Some(found) = next.as_ref() {
+            if (found.cmsg_level, found.cmsg_type) == (libc::SOL_SOCKET, libc::SCM_RIGHTS) {
+                let bytes = found.cmsg_len.saturating_sub(libc::CMSG_LEN(0) as usize);
+                let data = libc::CMSG_DATA(next).cast::<libc::c_int>();
+                for n in 0..bytes / size_of::<libc::c_int>() {
+                    files.push(OwnedFd::from_raw_fd(data.add(n).read_unaligned()));
+                }
+            }
+            next = libc::CMSG_NXTHDR(&header, next);
+        }
+    }
+    // An empty message and the end both have length 0.
+    if length == 0 && files.is_empty() && hung_up(socket)? {
+        return Ok(None);
+    }
+    Ok(Some(Packet {
+        length,
+        files,
+        files_cut: header.msg_flags & libc::MSG_CTRUNC != 0,
+    }))
 }
 
 /// Whether the other end of a socket has stopped sending.
