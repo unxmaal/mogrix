@@ -16,5 +16,13 @@ tar = "=0.4.44"
 testkit = []
 
 [[test]]
+name = "appd_packages"
+required-features = ["testkit"]
+
+[[test]]
+name = "appd_root"
+required-features = ["testkit"]
+
+[[test]]
 name = "bundle"
 required-features = ["testkit"]

@@ -6,9 +6,14 @@
 //!
 //! ```text
 //! {"version":1,"ask":{"start":{"id":"clock","sound":true,"key":false}}}
+//! {"version":1,"ask":"install"}
+//! {"version":1,"ask":{"remove":{"id":"clock","state":false}}}
 //! {"started":{"key_error":null}}
 //! {"ended":{"exit":0}}      {"ended":{"signal":9}}
+//! {"installed":{"name":"Clock","left_over":null}}
+//! "removed"
 //! {"refused":{"reason":"busy","why":"an app is running"}}
+//! {"refused":{"reason":{"no_space":{"needed":9,"free":1}},"why":"..."}}
 //! ```
 
 use crate::surface;
@@ -36,6 +41,19 @@ pub struct Request {
 #[serde(rename_all = "snake_case")]
 pub enum Ask {
     Start(Start),
+    /// Installs the package that comes with it, a file open for reading, or
+    /// updates its app.
+    Install,
+    Remove(Remove),
+}
+
+/// Removes an app. No file comes with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Remove {
+    pub id: String,
+    /// What the app saved goes too.
+    pub state: bool,
 }
 
 /// Starts an app. With it come, in this order: the app's end of a
@@ -56,7 +74,16 @@ pub enum Answer {
     Started { key_error: Option<String> },
     /// The app and every process of its user are gone. The last message.
     Ended(End),
-    /// Nothing runs for this connection, or no longer. The last message.
+    /// The last message.
+    Installed {
+        /// The app's name.
+        name: String,
+        /// Why old files are still there.
+        left_over: Option<String>,
+    },
+    /// The last message.
+    Removed,
+    /// Nothing is done for this connection, or no longer. The last message.
     Refused(Refused),
 }
 
@@ -92,14 +119,34 @@ pub enum Reason {
     SecondMessage,
     /// Another app is running or being asked for.
     Busy,
-    /// No such app is installed whole.
+    /// No such app is installed whole, or there is nothing to remove.
     NoSuchApp,
     /// Sound or a key that the app's manifest does not have, or no sound for
     /// one that has it.
     NotInManifest,
     /// Processes of an earlier app cannot be ended.
     Leftovers,
-    /// The system did not let the app start.
+    /// The app to start is being installed or removed.
+    Updating,
+    /// The app to install or remove is running.
+    AppRunning,
+    /// Another install or removal is under way.
+    Underway,
+    /// This player has no key to check packages with.
+    NoKey,
+    /// The key did not sign the package.
+    NotSigned,
+    /// The package is not whole, or was changed.
+    Damaged,
+    /// The package is signed and whole, but cannot be installed here.
+    BadPackage,
+    /// So many bytes must be free, and so many are.
+    NoSpace { needed: u64, free: u64 },
+    /// The disk became full.
+    DiskFull,
+    /// The player left, or the launcher ends, before anything was changed.
+    Stopped,
+    /// The system did not let it be done.
     Failed,
 }
 
@@ -112,10 +159,20 @@ impl Refused {
 
 impl Request {
     pub fn start(start: Start) -> Request {
-        Request {
-            version: VERSION,
-            ask: Ask::Start(start),
-        }
+        Request::new(Ask::Start(start))
+    }
+
+    pub fn install() -> Request {
+        Request::new(Ask::Install)
+    }
+
+    pub fn remove(remove: Remove) -> Request {
+        Request::new(Ask::Remove(remove))
+    }
+
+    fn new(ask: Ask) -> Request {
+        let version = VERSION;
+        Request { version, ask }
     }
 
     /// Sends the request with its files.
@@ -162,29 +219,14 @@ pub struct Handed {
 
 impl Handed {
     fn check(start: &Start, files: Vec<OwnedFd>) -> Result<Handed, Refused> {
-        let (got, wanted) = (
-            files.len(),
-            2 + usize::from(start.sound) + usize::from(start.key),
-        );
-        let count = || {
-            let why = format!("{got} files came, and {wanted} were to come");
-            Refused::new(Reason::BadFiles, why)
-        };
-        if got != wanted {
-            return Err(count());
-        }
-        let mut files = files.into_iter();
-        let socket = files.next().ok_or_else(count)?;
-        let frame = files.next().ok_or_else(count)?;
-        let mut optional = |wanted: bool| wanted.then(|| files.next().ok_or_else(count));
-        let sound = optional(start.sound).transpose()?;
-        let key = optional(start.key).transpose()?.map(File::from);
+        let wanted = 2 + usize::from(start.sound) + usize::from(start.key);
+        let mut files = counted(files, wanted)?;
+        let mut next = || files.next().ok_or_else(|| miscounted(0, wanted));
+        let socket = next()?;
+        let frame = next()?;
+        let sound = start.sound.then(&mut next).transpose()?;
+        let key = start.key.then(&mut next).transpose()?.map(File::from);
 
-        // An error is that of a question which does not suit the file.
-        let must = |good: io::Result<bool>, why| match good {
-            Ok(true) => Ok(()),
-            _ => Err(Refused::new(Reason::BadFiles, why)),
-        };
         must(
             sys::is_pair_end(socket.as_fd()),
             "the socket is not an end of a packet socket pair",
@@ -214,6 +256,28 @@ impl Handed {
     }
 }
 
+/// These files, if there are as many as there must be.
+fn counted(files: Vec<OwnedFd>, wanted: usize) -> Result<impl Iterator<Item = OwnedFd>, Refused> {
+    if files.len() == wanted {
+        Ok(files.into_iter())
+    } else {
+        Err(miscounted(files.len(), wanted))
+    }
+}
+
+fn miscounted(got: usize, wanted: usize) -> Refused {
+    let why = format!("{got} files came, and {wanted} were to come");
+    Refused::new(Reason::BadFiles, why)
+}
+
+/// An error is that of a question which does not suit the file.
+fn must(good: io::Result<bool>, why: &str) -> Result<(), Refused> {
+    match good {
+        Ok(true) => Ok(()),
+        _ => Err(Refused::new(Reason::BadFiles, why)),
+    }
+}
+
 fn is_pipe_writer(file: &OwnedFd) -> io::Result<bool> {
     let kind = File::from(file.try_clone()?).metadata()?.file_type();
     Ok(kind.is_fifo() && sys::access(file.as_fd())? == Some(libc::O_WRONLY))
@@ -224,9 +288,18 @@ fn is_readable_file(file: &File) -> io::Result<bool> {
     Ok(file.metadata()?.is_file() && matches!(access, Some(libc::O_RDONLY | libc::O_RDWR)))
 }
 
+/// A request with its files, which are what they should be.
+#[derive(Debug)]
+pub enum Asked {
+    Start(Start, Handed),
+    /// The package.
+    Install(File),
+    Remove(Remove),
+}
+
 /// Takes the one request of a connection, which must be waiting. `None` if the
 /// peer has closed. No file that came with a refused one stays open.
-pub fn receive(socket: BorrowedFd<'_>) -> Result<Option<(Start, Handed)>, Refused> {
+pub fn receive(socket: BorrowedFd<'_>) -> Result<Option<Asked>, Refused> {
     let mut bytes = [0; MAX_BYTES];
     let packet = sys::receive_with_files(socket, &mut bytes)
         .map_err(|error| Refused::new(Reason::Failed, error))?;
@@ -240,7 +313,24 @@ pub fn receive(socket: BorrowedFd<'_>) -> Result<Option<(Start, Handed)>, Refuse
         let why = format!("more than {} files came", sys::MAX_FILES);
         return Err(Refused::new(Reason::BadFiles, why));
     }
-    let Ask::Start(start) = Request::decode(message)?;
-    let handed = Handed::check(&start, packet.files)?;
-    Ok(Some((start, handed)))
+    let asked = match Request::decode(message)? {
+        Ask::Start(start) => {
+            let handed = Handed::check(&start, packet.files)?;
+            Asked::Start(start, handed)
+        }
+        Ask::Install => {
+            let mut files = counted(packet.files, 1)?;
+            let package = files.next().ok_or_else(|| miscounted(0, 1))?.into();
+            must(
+                is_readable_file(&package),
+                "the package is not a regular file open for reading",
+            )?;
+            Asked::Install(package)
+        }
+        Ask::Remove(remove) => {
+            drop(counted(packet.files, 0)?);
+            Asked::Remove(remove)
+        }
+    };
+    Ok(Some(asked))
 }

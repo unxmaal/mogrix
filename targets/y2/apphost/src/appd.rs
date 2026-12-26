@@ -12,11 +12,13 @@
 
 use crate::catalog;
 use crate::fsys::{self, Lock};
+use crate::install::Step;
 use crate::keyfile::{self, Key};
 use crate::spawn::{self, Ends, Process, SpawnSpec, User};
 use crate::sweep;
 use crate::sys;
-use crate::wire::{self, Answer, End, Handed, Reason, Refused, Start};
+use crate::unpack::Limits;
+use crate::wire::{self, Answer, Asked, End, Handed, Reason, Refused, Start};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -24,12 +26,17 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Says how many bytes are free where a folder is.
+pub type FreeSpace = Arc<dyn Fn(&Path) -> io::Result<u64> + Send + Sync>;
+/// Told each step of an install or a removal, which it may hold up.
+pub type Watch = Arc<dyn Fn(Step) + Send + Sync>;
+
 /// What `mogrix-appd` has fixed values for.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     /// The socket to listen at. Its folder must exist and be root's alone to
     /// write. A lock beside it keeps a second launcher away.
@@ -45,10 +52,18 @@ pub struct Config {
     /// their process group is ended.
     pub app_user: Option<User>,
     pub max_processes: Option<u32>,
+    /// The public key that packages are signed with.
+    pub key: PathBuf,
+    /// The most bytes a package may have.
+    pub package_limit: u64,
+    pub free_space: FreeSpace,
+    /// For tests.
+    pub watch: Option<Watch>,
     /// How long a peer has to ask for something, and the reading of a key to
     /// come to an end.
     pub ask_limit: Duration,
-    /// How long killed processes have to be gone.
+    /// How long killed processes have to be gone, and an install or a removal to
+    /// stop when the launcher ends.
     pub end_limit: Duration,
 }
 
@@ -63,6 +78,11 @@ impl Config {
             apps: "/data/apps".into(),
             app_user: Some(User { uid: 990, gid: 990 }),
             max_processes: Some(64),
+            key: "/usr/share/mogrix/app-key.pub".into(),
+            // Somewhat more than may be unpacked, as not all files get smaller.
+            package_limit: Limits::default().bytes + (32 << 20),
+            free_space: Arc::new(fsys::free_space),
+            watch: None,
             ask_limit: Duration::from_secs(2),
             end_limit: Duration::from_secs(2),
         }
@@ -201,7 +221,10 @@ impl Launcher {
         let refused = if asked {
             match wire::receive(peer.as_fd()) {
                 Ok(None) => return Ok(()),
-                Ok(Some((start, handed))) => match self.start(&start, handed) {
+                Ok(Some(Asked::Install(_) | Asked::Remove(_))) => {
+                    Refused::new(Reason::Failed, "not written yet")
+                }
+                Ok(Some(Asked::Start(start, handed))) => match self.start(&start, handed) {
                     Ok((process, ended, key_error)) => {
                         return self.started(process, ended, peer, key_error)
                     }
@@ -465,5 +488,8 @@ mod tests {
         assert_eq!(config.apps, Path::new("/data/apps"));
         assert_eq!(config.app_user, Some(User { uid: 990, gid: 990 }));
         assert_eq!(config.max_processes, Some(64));
+        assert_eq!(config.key, Path::new("/usr/share/mogrix/app-key.pub"));
+        assert_eq!(config.package_limit, 288 << 20);
+        assert!(config.watch.is_none());
     }
 }

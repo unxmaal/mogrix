@@ -14,7 +14,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, sleep, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -84,6 +84,10 @@ impl Folder {
     pub fn config(&self) -> Config {
         // SAFETY: getuid takes no arguments.
         let own = unsafe { libc::getuid() };
+        assert_ne!(
+            own, 0,
+            "these tests are not for root: apps would run as root"
+        );
         Config {
             socket: self.0.join("run/appd.sock"),
             group: None,
@@ -91,6 +95,10 @@ impl Folder {
             apps: self.0.join("apps"),
             app_user: None,
             max_processes: None,
+            key: self.0.join("key.pub"),
+            package_limit: 10 << 20,
+            free_space: Arc::new(|_| Ok(1 << 40)),
+            watch: None,
             ask_limit: Duration::from_secs(5),
             end_limit: Duration::from_secs(5),
         }
@@ -276,4 +284,16 @@ impl Player {
     pub fn tell(&self, message: ToApp) {
         sys::send_now(self.host.as_fd(), &message.encode()).unwrap();
     }
+}
+
+/// Asks for something that is over with one answer. The connection stays open
+/// for as long as the caller keeps it.
+pub fn ask(socket: &Path, request: &Request, files: &[BorrowedFd<'_>]) -> OwnedFd {
+    let connection = sys::connect(socket).unwrap();
+    // As in `Player::ask_on`.
+    match request.send(connection.as_fd(), files) {
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
+        result => result.unwrap(),
+    }
+    connection
 }

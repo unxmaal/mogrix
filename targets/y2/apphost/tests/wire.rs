@@ -3,7 +3,9 @@
 
 use mogrix_apphost::surface::Surface;
 use mogrix_apphost::sys;
-use mogrix_apphost::wire::{receive, Answer, End, Reason, Refused, Request, Start, MAX_BYTES};
+use mogrix_apphost::wire::{
+    receive, Answer, Asked, End, Reason, Refused, Remove, Request, Start, MAX_BYTES,
+};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -90,6 +92,11 @@ fn start(sound: bool, key: bool) -> Start {
     Start { id, sound, key }
 }
 
+fn remove() -> Remove {
+    let id = "clock".to_owned();
+    Remove { id, state: true }
+}
+
 /// What the launcher makes of these files, sent with a request for all four.
 fn with_files(files: &[BorrowedFd<'_>]) -> Result<(), Refused> {
     ask(&start(true, true), files)
@@ -100,8 +107,10 @@ fn ask(start: &Start, files: &[BorrowedFd<'_>]) -> Result<(), Refused> {
     Request::start(start.clone())
         .send(player.as_fd(), files)
         .unwrap();
-    let (got, _handed) = receive(launcher.as_fd())?.expect("a request");
-    assert_eq!(&got, start);
+    match receive(launcher.as_fd())?.expect("a request") {
+        Asked::Start(got, _) => assert_eq!(&got, start),
+        other => panic!("{other:?}"),
+    }
     Ok(())
 }
 
@@ -126,7 +135,9 @@ fn files_come_through_in_order_and_close_on_exec() {
     Request::start(asked.clone())
         .send(player.as_fd(), &kit.all())
         .unwrap();
-    let (got, handed) = receive(launcher.as_fd()).unwrap().unwrap();
+    let Asked::Start(got, handed) = receive(launcher.as_fd()).unwrap().unwrap() else {
+        panic!("not a start");
+    };
     assert_eq!(got, asked);
     let sound = handed.sound.unwrap();
     let key = handed.key.unwrap();
@@ -162,14 +173,22 @@ fn the_messages_are_as_written_down() {
     let _files = NoLeak::new();
     let (player, launcher) = sys::socket_pair().unwrap();
     let mut bytes = [0; MAX_BYTES];
-    Request::start(start(true, false))
-        .send(player.as_fd(), &[])
-        .unwrap();
-    let length = sys::receive_now(launcher.as_fd(), &mut bytes).unwrap();
-    assert_eq!(
-        std::str::from_utf8(&bytes[..length.unwrap()]).unwrap(),
-        r#"{"version":1,"ask":{"start":{"id":"clock","sound":true,"key":false}}}"#
-    );
+    for (request, text) in [
+        (
+            Request::start(start(true, false)),
+            r#"{"version":1,"ask":{"start":{"id":"clock","sound":true,"key":false}}}"#,
+        ),
+        (Request::install(), r#"{"version":1,"ask":"install"}"#),
+        (
+            Request::remove(remove()),
+            r#"{"version":1,"ask":{"remove":{"id":"clock","state":true}}}"#,
+        ),
+    ] {
+        request.send(player.as_fd(), &[]).unwrap();
+        let length = sys::receive_now(launcher.as_fd(), &mut bytes).unwrap();
+        let got = &bytes[..length.unwrap()];
+        assert_eq!(std::str::from_utf8(got).unwrap(), text);
+    }
     let why = "an app is running";
     for (answer, text) in [
         (
@@ -182,6 +201,18 @@ fn the_messages_are_as_written_down() {
             Answer::Refused(Refused::new(Reason::Busy, why)),
             r#"{"refused":{"reason":"busy","why":"an app is running"}}"#,
         ),
+        (
+            Answer::Refused(Refused::new(Reason::NoSpace { needed: 9, free: 1 }, why)),
+            r#"{"refused":{"reason":{"no_space":{"needed":9,"free":1}},"why":"an app is running"}}"#,
+        ),
+        (
+            Answer::Installed {
+                name: "Clock".to_owned(),
+                left_over: None,
+            },
+            r#"{"installed":{"name":"Clock","left_over":null}}"#,
+        ),
+        (Answer::Removed, r#""removed""#),
     ] {
         answer.send(launcher.as_fd()).unwrap();
         let length = sys::receive_now(player.as_fd(), &mut bytes).unwrap();
@@ -421,6 +452,44 @@ fn a_wrong_key_file_is_refused() {
             "key",
         );
     }
+}
+
+#[test]
+fn a_package_is_one_file_and_a_removal_has_none() {
+    let _files = NoLeak::new();
+    let kit = Kit::new();
+    let [socket, frame, sound, key] = kit.all();
+    let (player, launcher) = sys::socket_pair().unwrap();
+    let asked = |request: Request, files: &[BorrowedFd<'_>]| {
+        request.send(player.as_fd(), files).unwrap();
+        receive(launcher.as_fd()).map(|asked| match asked.unwrap() {
+            Asked::Install(_) => "install".to_owned(),
+            Asked::Remove(got) => format!("remove {got:?}"),
+            Asked::Start(..) => "start".to_owned(),
+        })
+    };
+    assert_eq!(asked(Request::install(), &[key]).unwrap(), "install");
+    let removal = asked(Request::remove(remove()), &[]).unwrap();
+    assert_eq!(removal, format!("remove {:?}", remove()));
+    let write_only = File::create(kit.folder.join("other")).unwrap();
+    let folder = File::open(&kit.folder).unwrap();
+    for wrong in [
+        &[][..],
+        &[key, key],
+        &[socket],
+        &[sound],
+        &[write_only.as_fd()],
+        &[folder.as_fd()],
+    ] {
+        let refused = asked(Request::install(), wrong).unwrap_err();
+        assert_eq!(refused.reason, Reason::BadFiles, "{refused:?}");
+    }
+    let refused = asked(Request::remove(remove()), &[frame]).unwrap_err();
+    assert_eq!(refused.reason, Reason::BadFiles);
+    let more = br#"{"version":1,"ask":{"install":{"key":"/tmp/key"}}}"#;
+    assert_eq!(raw(more, &[key]).reason, Reason::BadRequest);
+    let more = br#"{"version":1,"ask":{"remove":{"id":"clock","state":true,"root":"/"}}}"#;
+    assert_eq!(raw(more, &[]).reason, Reason::BadRequest);
 }
 
 #[test]

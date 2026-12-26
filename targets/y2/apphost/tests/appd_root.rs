@@ -1,22 +1,25 @@
 //! What the launcher does as root: users, groups, and the end of every process
 //! of the app user. These tests need a container of their own, as they end all
 //! processes of user 990 there, and do nothing without
-//! `MOGRIX_ROOT_TESTS=container`.
+//! `MOGRIX_ROOT_TESTS=container`. The one that installs needs `openssl` at its
+//! place.
 
 mod common;
 
-use common::{answer, is_dead, number_in, until, Folder, Launcher, Player, TESTAPP};
+use common::{answer, ask, is_dead, number_in, until, Folder, Launcher, Player, TESTAPP};
 use mogrix_apphost::appd::{run, Config};
 use mogrix_apphost::spawn::User;
 use mogrix_apphost::sweep;
 use mogrix_apphost::sys;
-use mogrix_apphost::wire::{Answer, End, Reason};
+use mogrix_apphost::testkit::{Builder, TestKey};
+use mogrix_apphost::wire::{Answer, End, Reason, Remove, Request};
 use std::fs::{self, File};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const APP: u32 = 990;
@@ -49,6 +52,8 @@ fn config(folder: &Folder) -> Config {
         socket: folder.socket(),
         apps: folder.0.join("apps"),
         app_user: Some(User { uid: APP, gid: APP }),
+        key: folder.0.join("key.pub"),
+        free_space: Arc::new(|_| Ok(1 << 40)),
         ..Config::device()
     }
 }
@@ -212,6 +217,9 @@ fn processes_of(user: u32) -> Vec<String> {
 fn launcher_process() {
     if let Some(folder) = std::env::var_os(HELPER) {
         let folder = Folder::of_parent(folder.into());
+        // As under the supervisor of the image.
+        // SAFETY: umask takes an integer.
+        unsafe { libc::umask(0o077) };
         run(config(&folder)).unwrap();
     }
 }
@@ -282,6 +290,90 @@ fn user_991_is_served_and_990_cannot_connect() {
         panic!("root was not answered");
     };
     assert_eq!(refused.reason, Reason::BadRequest);
+}
+
+/// Asks for one install or removal as the user it runs as, and writes what it
+/// is answered.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn package_process() {
+    if let Some(folder) = std::env::var_os(HELPER) {
+        let folder = Folder::of_parent(folder.into());
+        let connection = match std::env::var("REMOVE") {
+            Ok(id) => {
+                let request = Request::remove(Remove { id, state: true });
+                ask(&folder.socket(), &request, &[])
+            }
+            Err(_) => {
+                let package = File::open(folder.0.join("package.run")).unwrap();
+                ask(&folder.socket(), &Request::install(), &[package.as_fd()])
+            }
+        };
+        println!("answer: {:?}", answer(connection.as_fd()));
+    }
+}
+
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn user_991_installs_an_app_that_990_can_run() {
+    let folder = prepare();
+    let key = TestKey::new().unwrap();
+    fs::copy(key.public(), folder.0.join("key.pub")).unwrap();
+    let package = folder.0.join("package.run");
+    let script =
+        b"#!/bin/sh\ncat \"$MOGRIX_APP_DIR/data/word\"\ntouch \"$MOGRIX_APP_DIR/mine\"\nexit 7\n";
+    Builder::new()
+        .id("seven")
+        .exec("bin/run")
+        .file("bin/run", script)
+        .file("data/word", b"word")
+        .write(&key, &package)
+        .unwrap();
+    // The player's own, which the launcher could not open by its name as 991.
+    chown(&package, Some(PLAYER), Some(PLAYER)).unwrap();
+    fs::set_permissions(&package, fs::Permissions::from_mode(0o600)).unwrap();
+    let _launcher = KillOnDrop(helper("launcher_process", &folder, 0).spawn().unwrap());
+    until("the launcher", || sys::connect(&folder.socket()).ok());
+
+    let output = helper("package_process", &folder, PLAYER).output().unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(said.contains("answer: Some(Installed"), "{said}");
+    let player = Player::start(&folder.socket(), "seven");
+    assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(7))));
+    let log = fs::read_to_string(folder.home("seven").join("app.log")).unwrap();
+    assert!(log.starts_with("word"), "{log}");
+
+    let app = folder.0.join("apps/seven");
+    let release = fs::canonicalize(app.join("current")).unwrap();
+    assert!(
+        !release.join("mine").exists(),
+        "the app wrote into its files"
+    );
+    for (path, owner, mode) in [
+        (folder.0.join("apps"), 0, 0o755),
+        (folder.0.join("apps/.lock"), 0, 0o600),
+        (folder.0.join("apps/state"), 0, 0o755),
+        (folder.home("seven"), APP, 0o700),
+        (app, 0, 0o755),
+        (release.clone(), 0, 0o755),
+        (release.join("app.json"), 0, 0o644),
+        (release.join("bin/run"), 0, 0o755),
+        (release.join("data/word"), 0, 0o644),
+    ] {
+        let found = fs::metadata(&path).unwrap();
+        assert_eq!((found.uid(), found.gid()), (owner, owner), "{path:?}");
+        assert_eq!(found.mode() & 0o7777, mode, "{path:?}");
+    }
+    assert!(!folder.0.join("apps/.package").exists());
+
+    let output = helper("package_process", &folder, PLAYER)
+        .env("REMOVE", "seven")
+        .output()
+        .unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(said.contains("answer: Some(Removed)"), "{said}");
+    assert!(!folder.0.join("apps/seven").exists());
+    assert!(!folder.home("seven").exists());
 }
 
 #[test]
