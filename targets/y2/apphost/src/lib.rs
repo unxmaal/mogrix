@@ -1,3 +1,4 @@
+pub mod appd;
 pub mod bundle;
 pub mod catalog;
 pub mod fsys;
@@ -12,6 +13,7 @@ pub mod proto;
 pub mod session;
 pub mod spawn;
 pub mod surface;
+pub mod sweep;
 pub mod sys;
 #[cfg(feature = "testkit")]
 pub mod testkit;

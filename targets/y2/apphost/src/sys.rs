@@ -11,6 +11,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitStatus;
 use std::ptr::{self, NonNull};
+use std::time::{Duration, Instant};
 
 fn check(result: libc::c_int) -> io::Result<libc::c_int> {
     if result == -1 {
@@ -854,6 +855,136 @@ pub fn process_fd(pid: libc::pid_t) -> io::Result<OwnedFd> {
     check(raw)?;
     // SAFETY: pidfd_open returned a new descriptor that nothing else owns.
     Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+/// Sends `SIGKILL` to the process that `process_fd` opened. One that has ended
+/// is no error.
+pub fn kill_process(process: BorrowedFd<'_>) -> io::Result<()> {
+    // SAFETY: without a siginfo, pidfd_send_signal takes only integers.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            process.as_raw_fd(),
+            libc::SIGKILL,
+            ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    match io::Error::last_os_error() {
+        error if error.raw_os_error() == Some(libc::ESRCH) => Ok(()),
+        error => Err(error),
+    }
+}
+
+/// This process's real, effective and saved user.
+pub fn own_users() -> io::Result<[u32; 3]> {
+    let [mut real, mut effective, mut saved] = [0; 3];
+    // SAFETY: all three are valid for writing.
+    check(unsafe { libc::getresuid(&mut real, &mut effective, &mut saved) })?;
+    Ok([real, effective, saved])
+}
+
+/// A file that can be read once SIGTERM or SIGINT has come, which no longer end
+/// this process. For the calling thread and those it starts from here on.
+pub fn stop_signals() -> io::Result<OwnedFd> {
+    // SAFETY: an all-zero set is valid for sigemptyset to overwrite, and the
+    // numbers are those of signals.
+    let raw = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        check(libc::sigemptyset(&mut set))?;
+        check(libc::sigaddset(&mut set, libc::SIGTERM))?;
+        check(libc::sigaddset(&mut set, libc::SIGINT))?;
+        check(libc::sigprocmask(libc::SIG_BLOCK, &set, ptr::null_mut()))?;
+        check(libc::signalfd(-1, &set, libc::SFD_CLOEXEC))?
+    };
+    // SAFETY: signalfd returned a new descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+/// Which files can be read without blocking, or have been closed at the other
+/// end. Returns once one of them is so, or after `limit`; without a limit it
+/// waits for ever.
+pub fn wait_readable(
+    files: &[Option<BorrowedFd<'_>>],
+    limit: Option<Duration>,
+) -> io::Result<Vec<bool>> {
+    let mut polled: Vec<libc::pollfd> = files
+        .iter()
+        .map(|file| libc::pollfd {
+            // A negative number is passed over.
+            fd: file.map_or(-1, |file| file.as_raw_fd()),
+            events: libc::POLLIN | libc::POLLRDHUP,
+            revents: 0,
+        })
+        .collect();
+    let end = limit.map(|limit| Instant::now() + limit);
+    loop {
+        // Rounded up, so as not to come back just before the end.
+        let timeout = end.map_or(-1, |end| {
+            let left = end.saturating_duration_since(Instant::now());
+            libc::c_int::try_from(left.as_micros().div_ceil(1000)).unwrap_or(libc::c_int::MAX)
+        });
+        // SAFETY: the pointer and the count are those of the list.
+        let result = check(unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as _, timeout) });
+        match result {
+            Ok(_) => return Ok(polled.iter().map(|file| file.revents != 0).collect()),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Takes a connection from a socket that `listen` made. `None` if there is none
+/// after all.
+pub fn accept(listener: BorrowedFd<'_>) -> io::Result<Option<OwnedFd>> {
+    // SAFETY: without an address, accept4 takes only integers.
+    let result = check(unsafe {
+        libc::accept4(
+            listener.as_raw_fd(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            libc::SOCK_CLOEXEC,
+        )
+    });
+    match result {
+        // SAFETY: accept4 returned a new descriptor that nothing else owns.
+        Ok(raw) => Ok(Some(unsafe { OwnedFd::from_raw_fd(raw) })),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The user that connected to a socket, as the kernel knows it.
+pub fn peer_user(socket: BorrowedFd<'_>) -> io::Result<u32> {
+    let mut peer = libc::ucred {
+        pid: 0,
+        uid: u32::MAX,
+        gid: u32::MAX,
+    };
+    let mut length = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: peer and length are valid for writing.
+    check(unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut peer).cast(),
+            &mut length,
+        )
+    })?;
+    Ok(peer.uid)
 }
 
 /// A set of files that is itself readable while any of them is.
