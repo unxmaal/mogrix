@@ -247,7 +247,7 @@ pub(super) struct Reborn {
     // First, so that the app is killed before its folder is removed.
     pub(super) rt: Runtime,
     pub(super) speaker: Arc<Speaker>,
-    folder: Folder,
+    pub(super) folder: Folder,
 }
 
 impl Reborn {
@@ -317,7 +317,7 @@ impl Reborn {
 
     /// Clock is this shell script. `$APP` is the test app. Once `die` has been
     /// called, `$DIE` is there.
-    fn install(&self, sound: bool, body: &str) {
+    pub(super) fn install(&self, sound: bool, body: &str) {
         let release = self.folder.0.join("apps/clock/1.0-00000000");
         fs::create_dir_all(release.join("bin")).unwrap();
         let mut manifest = json!({
@@ -347,7 +347,7 @@ impl Reborn {
 
     /// As the owner launches it, and then the passes until it has started or
     /// been refused.
-    fn launch(&mut self) {
+    pub(super) fn launch(&mut self) {
         let _starting = starting();
         let launch = Effect::Apps(AppsRequest::Launch("clock".into()));
         self.rt.effect(launch).unwrap();

@@ -72,6 +72,9 @@ add_files:
   # The key file that an app names (task R31).
   - from: files/app_keyfile_tests.rs
     to: app/reborn/src/app_keyfile_tests.rs
+  # Apps that the launcher starts (IAK5).
+  - from: files/app_launcher_tests.rs
+    to: app/reborn/src/app_launcher_tests.rs
   # Installing in the background (task D2).
   - from: files/app_installer.rs
     to: app/reborn/src/app_installer.rs
