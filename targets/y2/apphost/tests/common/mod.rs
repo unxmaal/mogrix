@@ -234,9 +234,12 @@ impl Player {
         let mut files = vec![app.as_fd(), surface.fd()];
         files.extend(sound.then(|| write.as_fd()));
         files.extend(key.map(AsFd::as_fd));
-        Request::start(start)
-            .send(connection.as_fd(), &files)
-            .unwrap();
+        // The launcher may have refused the connection by now. Its answer is
+        // then there to read all the same.
+        match Request::start(start).send(connection.as_fd(), &files) {
+            Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
+            result => result.unwrap(),
+        }
         Player {
             connection,
             host,

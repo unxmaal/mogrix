@@ -17,7 +17,7 @@ use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const APP: u32 = 990;
 const PLAYER: u32 = 991;
@@ -143,15 +143,17 @@ fn a_child_in_a_session_of_its_own_ends_with_the_app() {
     assert_eq!(bystander.0.try_wait().unwrap(), None);
 }
 
-/// Each process starts the next in a session of its own and ends at once.
+/// An app each of whose processes starts the next in a session of its own and
+/// ends at once.
+const HOPS: &str = "if [ \"$1\" = hop ]; then setsid \"$0\" hop & exit; fi
+    for n in 1 2 3 4; do setsid \"$0\" hop & done
+    echo 1 >\"$HOME/hops\"; exec sleep 300";
+
 #[test]
 #[ignore = "needs root in a container of its own"]
 fn an_app_that_keeps_forking_is_ended() {
     let folder = prepare();
-    let script = "if [ \"$1\" = hop ]; then setsid \"$0\" hop & exit; fi
-        for n in 1 2 3 4; do setsid \"$0\" hop & done
-        echo 1 >\"$HOME/hops\"; exec sleep 300";
-    folder.install("hops", "", script);
+    folder.install("hops", "", HOPS);
     let launcher = Launcher::start(config(&folder));
     let player = Player::start(&folder.socket(), "hops");
     number_in(&folder.home("hops").join("hops"));
@@ -160,6 +162,37 @@ fn an_app_that_keeps_forking_is_ended() {
     // Longer than a hop takes.
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(processes_of(APP), Vec::<String>::new());
+}
+
+/// Processes come and go at every point of the sweep.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn apps_that_keep_forking_are_ended_again_and_again() {
+    let folder = prepare();
+    folder.install("hops", "", HOPS);
+    let user = User { uid: APP, gid: APP };
+    let end = Instant::now() + Duration::from_secs(4);
+    let mut rounds = 0;
+    while Instant::now() < end {
+        let mut app = KillOnDrop(
+            Command::new(folder.0.join("apps/hops/1-00000000/run"))
+                .env("HOME", "/nowhere")
+                .stderr(Stdio::null())
+                .uid(user.uid)
+                .gid(user.gid)
+                .spawn()
+                .unwrap(),
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        if let Err(error) = sweep::end_all(APP, Duration::from_secs(5)) {
+            panic!("round {rounds}: {error}");
+        }
+        app.0.wait().unwrap();
+        rounds += 1;
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(processes_of(APP), Vec::<String>::new());
+    println!("{rounds} rounds");
 }
 
 /// The names of the running processes of a user.

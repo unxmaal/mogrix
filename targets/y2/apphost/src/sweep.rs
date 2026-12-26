@@ -113,10 +113,7 @@ impl Processes for Proc {
     }
 
     fn open(&self, pid: libc::pid_t) -> io::Result<Option<OwnedFd>> {
-        match sys::process_fd(pid) {
-            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(None),
-            result => result.map(Some),
-        }
+        opened(sys::process_fd(pid))
     }
 
     fn is_theirs(&self, pid: libc::pid_t) -> io::Result<bool> {
@@ -140,6 +137,14 @@ impl Processes for Proc {
         // of its threads runs.
         let ready = sys::wait_readable(&[Some(process.as_fd())], Some(wait))?;
         Ok(ready == [true])
+    }
+}
+
+/// What came of opening a process, `None` if it has gone.
+fn opened<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+        result => result.map(Some),
     }
 }
 
@@ -294,6 +299,29 @@ mod tests {
         fake.forks.set(usize::MAX);
         let error = until_none(&fake, LIMIT).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn one_that_goes_while_it_is_opened_is_gone() {
+        for gone in [libc::ESRCH, libc::EINVAL, libc::ENOENT] {
+            let result: io::Result<()> = Err(io::Error::from_raw_os_error(gone));
+            assert_eq!(opened(result).unwrap(), None, "{gone}");
+        }
+        let full: io::Result<()> = Err(io::Error::from_raw_os_error(libc::EMFILE));
+        assert!(opened(full).is_err());
+
+        // The number of a thread is one that names no process.
+        let (tell, task) = std::sync::mpsc::channel();
+        let (wait, waiting) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            // SAFETY: gettid takes no arguments.
+            tell.send(unsafe { libc::gettid() }).unwrap();
+            let _ = waiting.recv();
+        });
+        let found = Proc { uid: 0 }.open(task.recv().unwrap());
+        drop(wait);
+        thread.join().unwrap();
+        assert!(found.unwrap().is_none());
     }
 
     #[test]
