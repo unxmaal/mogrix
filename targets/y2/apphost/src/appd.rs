@@ -75,7 +75,7 @@ impl Config {
     /// The values on the player.
     pub fn device() -> Config {
         Config {
-            socket: "/run/mogrix/appd.sock".into(),
+            socket: wire::SOCKET.into(),
             group: Some(991),
             // Root while the player still is.
             players: vec![991, 0],

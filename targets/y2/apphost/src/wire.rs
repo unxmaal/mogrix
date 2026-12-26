@@ -24,6 +24,8 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::FileTypeExt;
 
+/// Where the launcher listens on the player.
+pub const SOCKET: &str = "/run/mogrix/appd.sock";
 pub const VERSION: u32 = 1;
 /// The most bytes a message may have.
 pub const MAX_BYTES: usize = 4096;

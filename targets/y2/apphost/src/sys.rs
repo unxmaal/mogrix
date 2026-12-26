@@ -635,10 +635,11 @@ pub fn listen(path: &Path, mode: u32, group: Option<u32>) -> io::Result<OwnedFd>
     Ok(socket)
 }
 
-/// Connects to a socket that `listen` made.
+/// Connects to a socket that `listen` made, without waiting: `WouldBlock` if too
+/// many others wait to be accepted.
 pub fn connect(path: &Path) -> io::Result<OwnedFd> {
     let address = socket_address(path)?;
-    let socket = new_socket(0)?;
+    let socket = new_socket(libc::SOCK_NONBLOCK)?;
     // SAFETY: address is valid for the length given.
     check(unsafe {
         libc::connect(
@@ -845,6 +846,13 @@ pub fn hung_up(socket: BorrowedFd<'_>) -> io::Result<bool> {
     // SAFETY: one valid entry.
     check(unsafe { libc::poll(&mut polled, 1, 0) })?;
     Ok(polled.revents & (libc::POLLRDHUP | libc::POLLHUP) != 0)
+}
+
+/// Tells the other end that nothing more will be sent. Its messages still come.
+pub fn stop_sending(socket: BorrowedFd<'_>) -> io::Result<()> {
+    // SAFETY: shutdown takes integers.
+    check(unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_WR) })?;
+    Ok(())
 }
 
 /// A file that can be read once the process has ended.

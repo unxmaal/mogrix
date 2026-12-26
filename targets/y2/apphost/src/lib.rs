@@ -1,6 +1,7 @@
 pub mod appd;
 pub mod bundle;
 pub mod catalog;
+pub mod client;
 pub mod fsys;
 // A manifest is larger than clippy likes beside an empty variant in `Trust`,
 // of which there are only a few at a time.

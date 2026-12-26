@@ -59,15 +59,53 @@ pub struct Ends<'a> {
     pub sound: Option<BorrowedFd<'a>>,
 }
 
+/// The host's ends of the same.
+#[derive(Debug)]
+pub(crate) struct HostEnds {
+    pub(crate) socket: OwnedFd,
+    pub(crate) surface: Surface,
+    pub(crate) sound: Option<PipeReader>,
+}
+
+/// What an app gets besides the frame memory. The host must close its copies
+/// once the app has its own: kept open, the pipe would never end.
+#[derive(Debug)]
+pub(crate) struct AppEnds {
+    pub(crate) socket: OwnedFd,
+    pub(crate) sound: Option<PipeWriter>,
+}
+
+impl HostEnds {
+    /// Makes the socket, the frame memory and, if `sound`, the pipe for an app.
+    pub(crate) fn new(sound: bool) -> io::Result<(HostEnds, AppEnds)> {
+        let surface = Surface::new()?;
+        let (socket, app_socket) = sys::socket_pair()?;
+        let (sound, app_sound) = if sound {
+            let (read, write) = sys::sized_pipe(SOUND_PIPE_BYTES)?;
+            (Some(read), Some(write))
+        } else {
+            (None, None)
+        };
+        let host = HostEnds {
+            socket,
+            surface,
+            sound,
+        };
+        let app = AppEnds {
+            socket: app_socket,
+            sound: app_sound,
+        };
+        Ok((host, app))
+    }
+}
+
 /// A started app with the host's ends of what it was given. Dropping it kills
 /// its process group and collects its status.
 #[derive(Debug)]
 pub struct App {
     /// First, so that the app is gone before its files are closed.
-    process: Process,
-    socket: OwnedFd,
-    surface: Surface,
-    sound: Option<PipeReader>,
+    pub(crate) process: Process,
+    pub(crate) ends: HostEnds,
 }
 
 impl App {
@@ -78,7 +116,7 @@ impl App {
 
     /// The host's end of the app's socket.
     pub fn socket(&self) -> BorrowedFd<'_> {
-        self.socket.as_fd()
+        self.ends.socket.as_fd()
     }
 
     /// The read end of the app's sound pipe, which does not block. It is given
@@ -88,12 +126,12 @@ impl App {
     /// still in its process group are killed by the time `try_wait` or `wait`
     /// gives the exit status. If nobody takes it, it is closed with the `App`.
     pub fn take_sound(&mut self) -> Option<PipeReader> {
-        self.sound.take()
+        self.ends.sound.take()
     }
 
     /// The frame memory the app was given.
     pub fn surface(&self) -> &Surface {
-        &self.surface
+        &self.ends.surface
     }
 
     /// As `Process::try_wait`.
@@ -288,30 +326,17 @@ fn new_log(path: &PathBuf) -> io::Result<File> {
 /// the process lives on, so call it from a thread that lasts as long as the app
 /// should.
 pub fn spawn(spec: SpawnSpec) -> io::Result<App> {
-    let surface = Surface::new()?;
-    let (socket, app_socket) = sys::socket_pair()?;
-    let (sound, app_sound) = if spec.sound {
-        let (read, write) = sys::sized_pipe(SOUND_PIPE_BYTES)?;
-        (Some(read), Some(write))
-    } else {
-        (None, None)
-    };
-    // The app's ends are closed here on return. Kept open, the pipe would never
-    // end.
+    // The app's ends are closed here on return.
+    let (ends, given) = HostEnds::new(spec.sound)?;
     let process = start(
         &spec,
         &Ends {
-            socket: app_socket.as_fd(),
-            frame: surface.fd(),
-            sound: app_sound.as_ref().map(AsFd::as_fd),
+            socket: given.socket.as_fd(),
+            frame: ends.surface.fd(),
+            sound: given.sound.as_ref().map(AsFd::as_fd),
         },
     )?;
-    Ok(App {
-        process,
-        socket,
-        surface,
-        sound,
-    })
+    Ok(App { process, ends })
 }
 
 /// Starts an app with ends that somebody else made, and which the caller must

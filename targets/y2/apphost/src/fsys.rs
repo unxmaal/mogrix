@@ -102,6 +102,12 @@ pub(crate) fn exchange(one: &Path, other: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether this process has root's rights.
+pub fn is_root() -> bool {
+    // SAFETY: geteuid only reads the process's own id.
+    unsafe { libc::geteuid() == 0 }
+}
+
 /// The user that apps run as, and that owns their state folders: user 990 when
 /// this process is root, as on the player, else this process's own user. The
 /// ids are read from the process, never from the environment.
