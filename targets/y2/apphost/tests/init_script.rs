@@ -84,6 +84,9 @@ impl Player {
                 .replace("chown 0", &format!("{root}/bin/chown 0"))
                 .replace("mountpoint -q", &format!("{root}/bin/mountpoint -q"))
         };
+        // The player's shell is BusyBox, this computer's may be another.
+        let supervisor = supervisor.replacen("#!/bin/sh\n", "#!/bin/busybox sh\n", 1);
+        assert!(supervisor.starts_with("#!/bin/busybox sh\n"));
         player.program("usr/libexec/y2/platform-supervise", &place(&supervisor));
         player.program("S89", &place(SCRIPT));
         player
@@ -330,5 +333,6 @@ fn nothing_starts_without_data_or_during_maintenance() {
 fn the_script_can_be_run() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("init/S89mogrix-appd");
     let mode = fs::metadata(path).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o755);
+    // Group write is the checkout's umask; git keeps only that it can be run.
+    assert_eq!(mode & 0o757, 0o755, "{mode:o}");
 }
