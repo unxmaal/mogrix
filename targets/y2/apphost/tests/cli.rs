@@ -1,8 +1,12 @@
 #![cfg(feature = "testkit")]
 
+#[path = "common/root.rs"]
+mod root;
+
 use mogrix_apphost::bundle::BundleError;
 use mogrix_apphost::manifest::ManifestError;
 use mogrix_apphost::testkit::{Builder, TestKey};
+use root::as_root;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, Permissions};
 use std::io::{self, Read};
@@ -16,7 +20,6 @@ use std::time::{Duration, Instant};
 const APP: &str = env!("CARGO_BIN_EXE_mogrix-app");
 const ID: &str = "testapp";
 const LIMIT: Duration = Duration::from_secs(20);
-const INSIDE: &str = "CLI_ROOT_FOLDER";
 const APP_USER: u32 = 990;
 
 /// What one run of the command left.
@@ -214,44 +217,6 @@ fn fabricate_apps(root: &Path, count: usize) {
         fs::set_permissions(&program, Permissions::from_mode(0o755)).unwrap();
         symlink(release, app.join("current")).unwrap();
     }
-}
-
-/// Runs `test` again as root of a new user namespace, or returns the folder if
-/// this already is that run. As `tests/spawn_root.rs` does.
-fn as_root(test: &str) -> Option<PathBuf> {
-    if let Some(folder) = std::env::var_os(INSIDE) {
-        return Some(folder.into());
-    }
-    let folder = std::env::temp_dir().join(format!("cli-root-{}-{test}", std::process::id()));
-    fs::create_dir(&folder).unwrap();
-    let output = Command::new("timeout")
-        .args(["-k", "1", "30", "unshare", "--map-auto", "--map-root-user"])
-        .args(["--mount", "--pid", "--fork", "--mount-proc", "--kill-child"])
-        .args([
-            "sh",
-            "-c",
-            "mount -t tmpfs -o mode=755 y2 \"$1\" && shift && exec \"$@\"",
-        ])
-        .arg("sh")
-        .arg(&folder)
-        .arg(std::env::current_exe().unwrap())
-        .args(["--exact", test, "--nocapture"])
-        .env(INSIDE, &folder)
-        .output()
-        .unwrap();
-    fs::remove_dir(&folder).unwrap();
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    // A name that matches no test would also succeed.
-    assert!(
-        output.status.success() && text.contains("1 passed"),
-        "{}: {text}",
-        output.status
-    );
-    None
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! The app with sound as the guest of Reborn's one owner of the output (mogrix).
 //!
-//! `rt.sound` owns the guest, so it is a handle on the `Desk` that `rt.apps`
-//! shares. Nothing here calls into `rt.sound`, and whoever borrows the desk lets
+//! `rt.listening.sound` owns the guest, so it is a handle on the `Desk` that `rt.apps`
+//! shares. Nothing here calls into `rt.listening.sound`, and whoever borrows the desk lets
 //! go before calling it, as it calls the guest back at once.
 use crate::app_party::{Stage, Voice};
 use crate::app_sound::AppPlayer;
@@ -119,7 +119,7 @@ impl Desk {
     }
 }
 
-/// What `rt.sound` holds of an app.
+/// What `rt.listening.sound` holds of an app.
 pub(crate) struct AppGuest(pub(crate) Shared);
 
 impl Guest for AppGuest {

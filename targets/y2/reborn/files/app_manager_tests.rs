@@ -421,8 +421,7 @@ fn an_app_may_have_64_processes() {
     assert_eq!(apps.spec(app).unwrap().max_processes, Some(64));
 }
 
-/// `spawn` drops the other groups first, which only root may. Else an app would
-/// run as Reborn's own user and reach all that it does.
+/// Else an app would run as Reborn's own user and reach all that it does.
 #[test]
 fn a_player_without_root_starts_no_app() {
     let mut player = Player::new();
@@ -433,7 +432,10 @@ fn a_player_without_root_starts_no_app() {
     }
     player.apps = AppManager::for_reborn(&player.folder.0, false);
     player.apps.root = player.folder.0.clone();
-    let refused = Change::Refused("Clock did not start".into());
+    // There is no launcher here.
+    let socket = player.folder.0.join("appd.sock");
+    player.apps.installer.set_launcher(socket);
+    let refused = Change::Refused("Apps can't start right now".into());
     assert_eq!(player.launch("clock"), refused);
     assert!(!player.apps.app_open());
     player.assert_left(Screen::Apps);

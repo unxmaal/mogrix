@@ -219,6 +219,19 @@ fn a_failed_launch_stays_on_apps_and_says_why() {
 }
 
 #[test]
+fn an_app_closed_because_nobody_used_it_is_logged() {
+    let limit = Duration::from_secs(5 * 60);
+    let mut main = Loop::playing();
+    main.pass_after(limit);
+    main.until_over();
+    let logged = main.logged("app_ended");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let why = "Clock: closed after 5 minutes without use, Exited(0)";
+    assert!(logged[0].contains(why), "{logged:?}");
+    assert_eq!(main.player.ui.notice, "", "nothing on the screen");
+}
+
+#[test]
 fn upload_happens_only_for_a_new_frame() {
     let mut main = Loop::playing();
     assert_eq!(main.uploads[0], main.player.apps.frame());
@@ -524,7 +537,9 @@ fn hooks_are_applied() {
         ),
         (
             &main_loop,
-            "rt.apps_pass(); self.render(rt); self.wait(rt);",
+            "rt.apps_pass(); self.render(rt); \
+             if rt.graphics_recovery.given_up().is_some() { return ControlFlow::Break(()); } \
+             self.wait(rt);",
         ),
         (
             &main_loop,
@@ -532,7 +547,7 @@ fn hooks_are_applied() {
         ),
         (
             &main_loop,
-            ".wait_with(interval, std::iter::once(self.server.wake_fd()).chain(app))",
+            "interval, std::iter::once(self.server.wake_fd()) .chain(self.live.fd()) .chain(app),",
         ),
         (
             &effects,

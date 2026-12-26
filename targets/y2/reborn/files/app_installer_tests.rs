@@ -837,7 +837,12 @@ fn installer_hooks_are_applied() {
             &manager,
             "app_installer::KEY.into()); let storage = STORAGE",
         ),
-        (&manager, "Installer::new(Places::new(root, key, storage))"),
+        (
+            &manager,
+            "let mut places = Places::new(root, key, storage); \
+             places.launcher = (!headless).then(|| wire::SOCKET.into()); \
+             apps.installer = Installer::new(places);",
+        ),
         (&manager, "let install = self.installer.stop();"),
     ] {
         assert_eq!(source.matches(hook).count(), 1, "{hook}");

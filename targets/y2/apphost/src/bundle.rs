@@ -206,7 +206,7 @@ impl Read for Payload<'_> {
 }
 
 /// Opens a regular file, not through a link, and gives its length.
-fn open_regular(path: &Path) -> Result<(File, u64), BundleError> {
+pub fn open_regular(path: &Path) -> Result<(File, u64), BundleError> {
     // O_NONBLOCK so that opening a pipe returns at once, to be refused below.
     let file = OpenOptions::new()
         .read(true)

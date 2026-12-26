@@ -2,59 +2,23 @@
 //!
 //! No real root is needed: the tests run this binary again inside a new user
 //! namespace, where it is root and user 990 exists, with a folder of its own in
-//! memory. That needs `unshare` and entries in `/etc/subuid` and `/etc/subgid`.
-//! Without them the tests fail; they never pass by being skipped.
+//! memory. `common/root.rs` says what that needs, and what happens without it.
+
+#[path = "common/root.rs"]
+mod root;
 
 use mogrix_apphost::spawn::{spawn, App, SpawnSpec, User};
+use root::as_root;
 use std::fs;
 use std::os::unix::fs::{chown, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitStatus};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-const INSIDE: &str = "SPAWN_ROOT_FOLDER";
 const APP_USER: User = User { uid: 990, gid: 990 };
 const LIMIT: Duration = Duration::from_secs(10);
-
-/// Runs `test` again as root of a new namespace, or returns the folder if this
-/// already is that run.
-fn as_root(test: &str) -> Option<PathBuf> {
-    if let Some(folder) = std::env::var_os(INSIDE) {
-        return Some(folder.into());
-    }
-    let folder = std::env::temp_dir().join(format!("spawn-root-{}-{test}", std::process::id()));
-    fs::create_dir(&folder).unwrap();
-    let output = Command::new("timeout")
-        .args(["-k", "1", "30", "unshare", "--map-auto", "--map-root-user"])
-        .args(["--mount", "--pid", "--fork", "--mount-proc", "--kill-child"])
-        .args([
-            "sh",
-            "-c",
-            "mount -t tmpfs -o mode=755 y2 \"$1\" && shift && exec \"$@\"",
-        ])
-        .arg("sh")
-        .arg(&folder)
-        .arg(std::env::current_exe().unwrap())
-        .args(["--exact", test, "--nocapture"])
-        .env(INSIDE, &folder)
-        .output()
-        .unwrap();
-    fs::remove_dir(&folder).unwrap();
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    // A name that matches no test would also succeed.
-    assert!(
-        output.status.success() && text.contains("1 passed"),
-        "{}: {text}",
-        output.status
-    );
-    None
-}
 
 /// `program` as user 990, with a state folder that user owns.
 fn spec(folder: &Path, program: &Path, args: &[&str]) -> SpawnSpec {

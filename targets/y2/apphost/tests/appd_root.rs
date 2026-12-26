@@ -1,0 +1,409 @@
+//! What the launcher does as root: users, groups, and the end of every process
+//! of the app user. These tests need a container of their own, as they end all
+//! processes of user 990 there, and do nothing without
+//! `MOGRIX_ROOT_TESTS=container`. The one that installs needs `openssl` at its
+//! place.
+
+mod common;
+
+use common::{answer, ask, connect, is_dead, number_in, until, Folder, Launcher, Player, TESTAPP};
+use mogrix_apphost::appd::{run, Config};
+use mogrix_apphost::spawn::User;
+use mogrix_apphost::sweep;
+use mogrix_apphost::sys;
+use mogrix_apphost::testkit::{Builder, TestKey};
+use mogrix_apphost::wire::{Answer, End, Reason, Remove, Request};
+use std::fs::{self, File};
+use std::os::fd::AsFd;
+use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const APP: u32 = 990;
+const PLAYER: u32 = 991;
+const HELPER: &str = "APPD_ROOT_HELPER";
+
+/// A process that is killed when dropped.
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn prepare() -> Folder {
+    let marked = std::env::var_os("MOGRIX_ROOT_TESTS").is_some_and(|value| value == "container");
+    assert!(marked, "only for a container of its own");
+    assert_eq!(sys::own_users().unwrap(), [0; 3], "only for root");
+    let folder = Folder::new();
+    let run = folder.0.join("run");
+    chown(&run, Some(0), Some(PLAYER)).unwrap();
+    fs::set_permissions(&run, fs::Permissions::from_mode(0o750)).unwrap();
+    folder
+}
+
+fn config(folder: &Folder) -> Config {
+    Config {
+        socket: folder.socket(),
+        apps: folder.0.join("apps"),
+        app_user: Some(User { uid: APP, gid: APP }),
+        key: folder.0.join("key.pub"),
+        free_space: Arc::new(|_| Ok(1 << 40)),
+        ..Config::device()
+    }
+}
+
+/// `sleep` in a session of its own, with its number in `$HOME/child`.
+const RUNAWAY: &str = r#"setsid sh -c 'echo $$ >"$HOME/child"; exec sleep 300' & exec sleep 300"#;
+
+/// This test binary again as `test`, as this user.
+fn helper(test: &str, folder: &Folder, user: u32) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", test, "--ignored", "--nocapture"])
+        .env(HELPER, &folder.0)
+        .stdin(Stdio::null())
+        .uid(user)
+        .gid(user);
+    command
+}
+
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn an_app_runs_as_990_with_its_key() {
+    let folder = prepare();
+    let program = folder.0.join("testapp");
+    fs::copy(TESTAPP, &program).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let script = format!(
+        "cat \"$HOME/token\" >\"$HOME/seen\"; cat /proc/self/status >\"$HOME/status\"; \
+         exec {} report",
+        program.display()
+    );
+    folder.install("app", r#","sound":true,"key_file":"token""#, &script);
+    let key = folder.0.join("key");
+    fs::write(&key, "secret").unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    let _launcher = Launcher::start(config(&folder));
+    let key = File::open(key).unwrap();
+    let player = Player::ask(&folder.socket(), "app", true, Some(&key));
+    player.expect_started();
+    assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(0))));
+
+    let home = folder.home("app");
+    assert_eq!(fs::read(home.join("seen")).unwrap(), b"secret");
+    for (name, mode) in [("", 0o700), ("token", 0o600)] {
+        let found = fs::metadata(home.join(name)).unwrap();
+        assert_eq!((found.uid(), found.gid()), (APP, APP), "{name}");
+        assert_eq!(found.mode() & 0o7777, mode, "{name}");
+    }
+    let status = fs::read_to_string(home.join("status")).unwrap();
+    for line in [
+        "Uid:\t990\t990\t990\t990",
+        "Gid:\t990\t990\t990\t990",
+        "CapEff:\t0000000000000000",
+        "NoNewPrivs:\t1",
+    ] {
+        assert!(
+            status.lines().any(|found| found == line),
+            "{line}: {status}"
+        );
+    }
+    let report = fs::read_to_string(home.join("report")).unwrap();
+    assert!(report.lines().any(|line| line == "limit nproc 64 64"));
+}
+
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn a_child_in_a_session_of_its_own_ends_with_the_app() {
+    let folder = prepare();
+    folder.install("runaway", "", RUNAWAY);
+    let wait = "& while [ ! -s \"$HOME/child\" ]; do sleep 0.01; done; exit 3";
+    folder.install("leaves", "", &RUNAWAY.replace("& exec sleep 300", wait));
+    let mut bystander = KillOnDrop(
+        Command::new("sleep")
+            .arg("300")
+            .uid(PLAYER)
+            .spawn()
+            .unwrap(),
+    );
+    let _launcher = Launcher::start(config(&folder));
+
+    // The player closes.
+    let player = Player::start(&folder.socket(), "runaway");
+    let child = number_in(&folder.home("runaway").join("child"));
+    assert!(!is_dead(child));
+    drop(player);
+    until("the child's end", || is_dead(child).then_some(()));
+
+    // The app ends by itself. By the time that is told, its child is gone.
+    let player = Player::start(&folder.socket(), "leaves");
+    assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(3))));
+    assert!(is_dead(number_in(&folder.home("leaves").join("child"))));
+    assert_eq!(bystander.0.try_wait().unwrap(), None);
+}
+
+/// An app each of whose processes starts the next in a session of its own and
+/// ends at once.
+const HOPS: &str = "if [ \"$1\" = hop ]; then setsid \"$0\" hop & exit; fi
+    for n in 1 2 3 4; do setsid \"$0\" hop & done
+    echo 1 >\"$HOME/hops\"; exec sleep 300";
+
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn an_app_that_keeps_forking_is_ended() {
+    let folder = prepare();
+    folder.install("hops", "", HOPS);
+    let launcher = Launcher::start(config(&folder));
+    let player = Player::start(&folder.socket(), "hops");
+    number_in(&folder.home("hops").join("hops"));
+    drop(player);
+    launcher.stop().unwrap();
+    // Longer than a hop takes.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(processes_of(APP), Vec::<String>::new());
+}
+
+/// Processes come and go at every point of the sweep.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn apps_that_keep_forking_are_ended_again_and_again() {
+    let folder = prepare();
+    folder.install("hops", "", HOPS);
+    let user = User { uid: APP, gid: APP };
+    let end = Instant::now() + Duration::from_secs(4);
+    let mut rounds = 0;
+    while Instant::now() < end {
+        let mut app = KillOnDrop(
+            Command::new(folder.0.join("apps/hops/1-00000000/run"))
+                .env("HOME", "/nowhere")
+                .stderr(Stdio::null())
+                .uid(user.uid)
+                .gid(user.gid)
+                .spawn()
+                .unwrap(),
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        if let Err(error) = sweep::end_all(APP, Duration::from_secs(5)) {
+            panic!("round {rounds}: {error}");
+        }
+        app.0.wait().unwrap();
+        rounds += 1;
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(processes_of(APP), Vec::<String>::new());
+    println!("{rounds} rounds");
+}
+
+/// The names of the running processes of a user.
+fn processes_of(user: u32) -> Vec<String> {
+    let start = format!("Uid:\t{user}\t");
+    fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| fs::read_to_string(entry.ok()?.path().join("status")).ok())
+        .filter(|status| status.contains(&start) && !status.contains("State:\tZ"))
+        .map(|status| status.lines().next().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// A launcher in a process of its own.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn launcher_process() {
+    if let Some(folder) = std::env::var_os(HELPER) {
+        let folder = Folder::of_parent(folder.into());
+        // As under the supervisor of the image.
+        // SAFETY: umask takes an integer.
+        unsafe { libc::umask(0o077) };
+        run(config(&folder)).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn what_a_killed_launcher_left_is_ended_by_the_next() {
+    let folder = prepare();
+    folder.install("runaway", "", RUNAWAY);
+    let mut first = KillOnDrop(helper("launcher_process", &folder, 0).spawn().unwrap());
+    until("the launcher", || sys::connect(&folder.socket()).ok());
+    let _player = Player::start(&folder.socket(), "runaway");
+    let child = number_in(&folder.home("runaway").join("child"));
+    first.0.kill().unwrap();
+    assert_eq!(first.0.wait().unwrap().signal(), Some(libc::SIGKILL));
+    until("the app's end", || {
+        (processes_of(APP).len() == 1).then_some(())
+    });
+    assert!(!is_dead(child), "nothing was left over");
+    let _next = Launcher::start(config(&folder));
+    assert!(is_dead(child));
+}
+
+/// Connects as the user it runs as, and writes what it is answered.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn peer_process() {
+    if let Some(folder) = std::env::var_os(HELPER) {
+        let folder = Folder::of_parent(folder.into());
+        match sys::connect(&folder.socket()) {
+            Err(error) => println!("connect: {:?}", error.kind()),
+            Ok(connection) => {
+                let player = Player::ask_on(connection, "seven", false, None);
+                println!("first: {:?}", player.answer());
+                println!("then: {:?}", player.answer());
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn user_991_is_served_and_990_cannot_connect() {
+    let folder = prepare();
+    folder.install("seven", "", "exit 7");
+    let _launcher = Launcher::start(config(&folder));
+    let socket = fs::metadata(folder.socket()).unwrap();
+    assert_eq!((socket.uid(), socket.gid()), (0, PLAYER));
+    assert_eq!(socket.mode() & 0o7777, 0o660);
+    let said = |user: u32| {
+        let output = helper("peer_process", &folder, user).output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let player = said(PLAYER);
+    assert!(player.contains("first: Some(Started"), "{player}");
+    assert!(player.contains("then: Some(Ended(Exit(7)))"), "{player}");
+    let app = said(APP);
+    assert!(app.contains("connect: PermissionDenied"), "{app}");
+
+    // Even with the way open, only the player is answered.
+    fs::set_permissions(folder.0.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(folder.socket(), fs::Permissions::from_mode(0o666)).unwrap();
+    let other = said(992);
+    assert!(other.contains("NotThePlayer"), "{other}");
+    let peer = connect(&folder.socket());
+    sys::send_with_files(peer.as_fd(), b"{}", &[]).unwrap();
+    let Some(Answer::Refused(refused)) = answer(peer.as_fd()) else {
+        panic!("root was not answered");
+    };
+    assert_eq!(refused.reason, Reason::BadRequest);
+}
+
+/// Asks for one install or removal as the user it runs as, and writes what it
+/// is answered.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn package_process() {
+    if let Some(folder) = std::env::var_os(HELPER) {
+        let folder = Folder::of_parent(folder.into());
+        let connection = match std::env::var("REMOVE") {
+            Ok(id) => {
+                let request = Request::remove(Remove { id, state: true });
+                ask(&folder.socket(), &request, &[])
+            }
+            Err(_) => {
+                let package = File::open(folder.0.join("package.run")).unwrap();
+                ask(&folder.socket(), &Request::install(), &[package.as_fd()])
+            }
+        };
+        println!("answer: {:?}", answer(connection.as_fd()));
+    }
+}
+
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn user_991_installs_an_app_that_990_can_run() {
+    let folder = prepare();
+    let key = TestKey::new().unwrap();
+    fs::copy(key.public(), folder.0.join("key.pub")).unwrap();
+    let package = folder.0.join("package.run");
+    let script =
+        b"#!/bin/sh\ncat \"$MOGRIX_APP_DIR/data/word\"\ntouch \"$MOGRIX_APP_DIR/mine\"\nexit 7\n";
+    Builder::new()
+        .id("seven")
+        .exec("bin/run")
+        .file("bin/run", script)
+        .file("data/word", b"word")
+        .write(&key, &package)
+        .unwrap();
+    // The player's own, which the launcher could not open by its name as 991.
+    chown(&package, Some(PLAYER), Some(PLAYER)).unwrap();
+    fs::set_permissions(&package, fs::Permissions::from_mode(0o600)).unwrap();
+    let _launcher = KillOnDrop(helper("launcher_process", &folder, 0).spawn().unwrap());
+    until("the launcher", || sys::connect(&folder.socket()).ok());
+
+    let output = helper("package_process", &folder, PLAYER).output().unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(said.contains("answer: Some(Installed"), "{said}");
+    let player = Player::start(&folder.socket(), "seven");
+    assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(7))));
+    let log = fs::read_to_string(folder.home("seven").join("app.log")).unwrap();
+    assert!(log.starts_with("word"), "{log}");
+
+    let app = folder.0.join("apps/seven");
+    let release = fs::canonicalize(app.join("current")).unwrap();
+    assert!(
+        !release.join("mine").exists(),
+        "the app wrote into its files"
+    );
+    for (path, owner, mode) in [
+        (folder.0.join("apps"), 0, 0o755),
+        (folder.0.join("apps/.lock"), 0, 0o600),
+        (folder.0.join("apps/state"), 0, 0o755),
+        (folder.home("seven"), APP, 0o700),
+        (app, 0, 0o755),
+        (release.clone(), 0, 0o755),
+        (release.join("app.json"), 0, 0o644),
+        (release.join("bin/run"), 0, 0o755),
+        (release.join("data/word"), 0, 0o644),
+    ] {
+        let found = fs::metadata(&path).unwrap();
+        assert_eq!((found.uid(), found.gid()), (owner, owner), "{path:?}");
+        assert_eq!(found.mode() & 0o7777, mode, "{path:?}");
+    }
+    assert!(!folder.0.join("apps/.package").exists());
+
+    let output = helper("package_process", &folder, PLAYER)
+        .env("REMOVE", "seven")
+        .output()
+        .unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(said.contains("answer: Some(Removed)"), "{said}");
+    assert!(!folder.0.join("apps/seven").exists());
+    assert!(!folder.home("seven").exists());
+}
+
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn even_root_cannot_end_its_own_processes() {
+    let _folder = prepare();
+    let error = sweep::end_all(0, Duration::from_secs(1)).unwrap_err();
+    assert!(error.to_string().contains("must not be root"), "{error}");
+}
+
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn the_program_serves_until_sigterm_and_exits_0() {
+    let _folder = prepare();
+    let run = Path::new("/run/mogrix");
+    let _ = fs::remove_dir_all(run);
+    let program = || Command::new(env!("CARGO_BIN_EXE_mogrix-appd"));
+    let status = program().status().unwrap();
+    assert_eq!(status.code(), Some(1), "it needs its folder");
+    fs::create_dir_all(run).unwrap();
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let mut launcher = KillOnDrop(program().spawn().unwrap());
+        until("the launcher", || sys::connect(&run.join("appd.sock")).ok());
+        assert_eq!(program().status().unwrap().code(), Some(1), "a second one");
+        let number = libc::pid_t::try_from(launcher.0.id()).unwrap();
+        assert!(number > 1);
+        // SAFETY: kill takes no pointer. The child has not been reaped.
+        assert_eq!(unsafe { libc::kill(number, signal) }, 0);
+        let status = until("its end", || launcher.0.try_wait().unwrap());
+        assert_eq!(status.code(), Some(0), "{status}");
+        assert!(!run.join("appd.sock").exists());
+    }
+}

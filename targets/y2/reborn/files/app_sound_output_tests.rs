@@ -170,7 +170,7 @@ impl Rig {
             cache: rt.root.join("cache"),
         }));
         rt.model.settings.speaker = true;
-        rt.headphones = Some(at == At::Headphones);
+        rt.listening.headphones = Some(at == At::Headphones);
         if at != At::Bluetooth {
             rt.model.output = AudioOutput::Wired;
         }
@@ -359,7 +359,7 @@ fn a_lost_bluetooth_peer_sends_quiet() {
     // To the speaker, and to headphones that are in the jack all along.
     for plugged in [false, true] {
         let mut rig = Rig::heard(At::Bluetooth);
-        rig.reborn.rt.headphones = Some(plugged);
+        rig.reborn.rt.listening.headphones = Some(plugged);
         rig.reborn.rt.model.settings.volume = 100;
         let back = rig.lose_peer();
         rig.assert_silent("lost");
@@ -385,7 +385,7 @@ fn a_lost_bluetooth_peer_sends_quiet() {
         rig.until_quiets(2);
         rig.play_key();
         rig.reborn.a_while();
-        let lost = rig.reborn.rt.lost_peer.as_mut().unwrap();
+        let lost = rig.reborn.rt.listening.lost_peer.as_mut().unwrap();
         let long_ago = Instant::now() - LOST_PEER_PLAY_WAIT;
         assert!(lost.play.replace(long_ago).is_some(), "it does not wait");
         lost.radio = Some(long_ago);
@@ -632,11 +632,11 @@ fn an_app_paused_on_headphones_stays_awake_as_music_does() {
     rig.reborn.started(true, TONE);
     rig.until_heard(1, At::Bluetooth);
     let paused = Instant::now() - 60 * MINUTE;
-    rig.reborn.rt.paused_at = Some(paused);
-    rig.reborn.rt.headset_paused = Some(paused);
+    rig.reborn.rt.listening.paused_at = Some(paused);
+    rig.reborn.rt.listening.headset_paused = Some(paused);
     assert!(!asks(&mut rig, 31 * SECOND), "the music's hold counts");
     // Reborn keeps the latest hold, and `set_later` has just gone back in time.
-    rig.reborn.rt.headset_paused = Some(paused);
+    rig.reborn.rt.listening.headset_paused = Some(paused);
     assert!(asks(&mut rig, 15 * MINUTE + SECOND));
 
     // Nobody can press Play on headphones that are not there.
@@ -665,7 +665,7 @@ fn an_app_paused_on_headphones_stays_awake_as_music_does() {
 #[test]
 fn music_still_waits_for_lost_headphones() {
     let mut reborn = Reborn::playing();
-    reborn.rt.headphones = Some(false);
+    reborn.rt.listening.headphones = Some(false);
     let output = peer(&reborn.rt);
     let back = reborn.rt.bt_state.clone();
     reborn.rt.bt_state.devices[0].connected = false;
@@ -674,9 +674,9 @@ fn music_still_waits_for_lost_headphones() {
     reborn.rt.effect(Effect::TogglePlayback).unwrap();
     assert_eq!(reborn.rt.ui.notice, WAITING);
     let waits = |lost: &LostPeer| lost.play.is_some();
-    assert!(reborn.rt.lost_peer.as_ref().is_some_and(waits));
+    assert!(reborn.rt.listening.lost_peer.as_ref().is_some_and(waits));
     reborn.a_while();
-    assert!(reborn.rt.lost_peer.as_ref().is_some_and(waits));
+    assert!(reborn.rt.listening.lost_peer.as_ref().is_some_and(waits));
     reborn.rt.bt_state = back;
     let switched = reborn.rt.with_model_action(|rt| rt.switch(output));
     assert_eq!(switched, Ok(()));
@@ -723,7 +723,7 @@ fn a_wait_that_the_owner_ends_begins_nothing_out_loud() {
     // Bluetooth is switched off. There is no platform here to do it, which is
     // found out after the wait is over.
     let _ = rig.reborn.rt.effect(Effect::BluetoothPower);
-    assert!(rig.reborn.rt.lost_peer.is_none(), "still waiting");
+    assert!(rig.reborn.rt.listening.lost_peer.is_none(), "still waiting");
     rig.until_quiets(2);
     rig.assert_silent("switched off");
 }
@@ -767,7 +767,7 @@ fn a_plug_ends_the_wait_for_lost_headphones() {
     for speaker in [true, false] {
         let mut rig = Rig::heard(At::Bluetooth);
         rig.reborn.rt.model.settings.speaker = speaker;
-        rig.reborn.rt.headphones = Some(false);
+        rig.reborn.rt.listening.headphones = Some(false);
         let back = rig.lose_peer();
         rig.until_quiets(1);
         rig.play_key();
@@ -778,7 +778,7 @@ fn a_plug_ends_the_wait_for_lost_headphones() {
         rig.until_heard(2, At::Headphones);
         // Long after, the old wait does not end what plays there.
         let long_ago = Instant::now() - 2 * LOST_PEER_PLAY_WAIT;
-        if let Some(lost) = rig.reborn.rt.lost_peer.as_mut() {
+        if let Some(lost) = rig.reborn.rt.listening.lost_peer.as_mut() {
             lost.play = lost.play.map(|_| long_ago);
             lost.radio = Some(long_ago);
         }
@@ -793,7 +793,7 @@ fn a_plug_ends_the_wait_for_lost_headphones() {
 #[test]
 fn bluetooth_off_by_control_ends_the_wait() {
     let mut rig = Rig::heard(At::Bluetooth);
-    rig.reborn.rt.headphones = Some(false);
+    rig.reborn.rt.listening.headphones = Some(false);
     rig.lose_peer();
     rig.until_quiets(1);
     rig.play_key();

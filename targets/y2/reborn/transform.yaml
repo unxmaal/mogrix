@@ -72,6 +72,9 @@ add_files:
   # The key file that an app names (task R31).
   - from: files/app_keyfile_tests.rs
     to: app/reborn/src/app_keyfile_tests.rs
+  # Apps that the launcher starts (IAK5).
+  - from: files/app_launcher_tests.rs
+    to: app/reborn/src/app_launcher_tests.rs
   # Installing in the background (task D2).
   - from: files/app_installer.rs
     to: app/reborn/src/app_installer.rs
@@ -88,14 +91,24 @@ text_replacements:
   # The guard keeps device paths and starting programs inside reborn-platform.
   # The host is the one other place that does both, so this test alone skips it.
   - file: app/reborn/tests/architecture_guard.rs
-    match: |2
-              if name.starts_with("crates/reborn-platform/") || name.starts_with("app/reborn/tests/") {
-    replace: |2
+    match: |2-
+              if name.starts_with("crates/reborn-platform/")
+    replace: |2-
               // mogrix-apphost starts the apps and sets up their process (/proc, /dev).
               if name.starts_with("crates/mogrix-apphost/") {
                   continue;
               }
-              if name.starts_with("crates/reborn-platform/") || name.starts_with("app/reborn/tests/") {
+              if name.starts_with("crates/reborn-platform/")
+    expected_count: 1
+  # The launcher's service is root's own program and must ask who runs it; the player still may not.
+  - file: app/reborn/tests/without_root.rs
+    match: |2-
+              if path.is_dir() {
+    replace: |2-
+              if path.ends_with("crates/mogrix-apphost") {
+                  continue;
+              }
+              if path.is_dir() {
     expected_count: 1
   - file: app/reborn/Cargo.toml
     match: |
@@ -581,19 +594,21 @@ text_replacements:
     expected_count: 1
   - file: app/reborn/src/main_loop.rs
     match: |2
-                  .wait_with(interval, std::iter::once(self.server.wake_fd()))
+                  std::iter::once(self.server.wake_fd()).chain(self.live.fd()),
     replace: |2
-                  .wait_with(interval, std::iter::once(self.server.wake_fd()).chain(app))
+                  std::iter::once(self.server.wake_fd())
+                      .chain(self.live.fd())
+                      .chain(app),
     expected_count: 1
   # Upstream's tests of the main loop build a whole Runtime too (task R16).
   - file: app/reborn/src/main_loop.rs
     match: |2
-                      graphics: None,
-                      graphics_recovery: graphics_recovery::Recovery::default(),
+                  graphics: None,
+                  graphics_recovery: graphics_recovery::Recovery::default(),
     replace: |2
-                      graphics: None,
-                      apps: crate::app_manager::AppManager::for_reborn(&root, true),
-                      graphics_recovery: graphics_recovery::Recovery::default(),
+                  graphics: None,
+                  apps: crate::app_manager::AppManager::for_reborn(&root, true),
+                  graphics_recovery: graphics_recovery::Recovery::default(),
     expected_count: 1
   # Straight to effect_inner, or no app could start while audio does.
   - file: app/reborn/src/runtime/effects.rs
@@ -1086,11 +1101,11 @@ text_replacements:
     expected_count: 1
   - file: app/reborn/src/main_loop.rs
     match: |2
-              sound: Default::default(),
+              parties: Default::default(),
           };
           rt.model.library.shelf = books::load_shelf(&root.join("state/books.json"));
     replace: |2
-              sound: Default::default(),
+              parties: Default::default(),
           };
           // Our apps are asked with the other parties (mogrix).
           rt.parties.add(Box::new(rt.apps.party()));

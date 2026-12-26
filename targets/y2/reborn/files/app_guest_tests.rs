@@ -89,8 +89,8 @@ fn an_app_with_sound_is_the_guest() {
     let _starting = starting();
     ask(&mut reborn);
     until(&mut reborn, "the app", |r| r.rt.apps.has_sound());
-    assert!(reborn.rt.sound.taken(), "no guest");
-    assert_eq!(reborn.rt.sound.refusal().as_deref(), Some(OFF));
+    assert!(reborn.rt.listening.sound.taken(), "no guest");
+    assert_eq!(reborn.rt.listening.sound.refusal().as_deref(), Some(OFF));
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn an_app_without_sound_is_no_guest() {
         a_while(&mut reborn);
     }
     assert!(reborn.rt.apps.app_open());
-    assert!(!reborn.rt.sound.taken(), "it is a guest");
+    assert!(!reborn.rt.listening.sound.taken(), "it is a guest");
     assert_eq!(reborn.rt.model.playback, PlaybackState::Playing);
     request(&mut reborn, AppsRequest::Close);
     until(&mut reborn, "the end", |r| !r.rt.apps.app_open());
@@ -113,7 +113,7 @@ fn an_app_without_sound_is_no_guest() {
     let _starting = starting();
     ask(&mut reborn);
     until(&mut reborn, "the app", |r| r.rt.apps.has_sound());
-    assert!(reborn.rt.sound.taken(), "no guest");
+    assert!(reborn.rt.listening.sound.taken(), "no guest");
 }
 
 #[test]
@@ -192,8 +192,13 @@ fn an_app_that_does_not_start_leaves() {
     {
         let _starting = starting();
         ask(&mut reborn);
-        assert!(reborn.rt.sound.taken(), "it never asked for the sound");
-        until(&mut reborn, "the guest to go", |r| !r.rt.sound.taken());
+        assert!(
+            reborn.rt.listening.sound.taken(),
+            "it never asked for the sound"
+        );
+        until(&mut reborn, "the guest to go", |r| {
+            !r.rt.listening.sound.taken()
+        });
     }
     assert!(!reborn.rt.apps.app_open());
     assert_eq!(reborn.rt.ui.notice, "Clock did not start");
@@ -235,17 +240,17 @@ fn an_app_that_ends_leaves_once() {
         ask(&mut reborn);
         until(&mut reborn, "the app", |r| r.rt.apps.has_sound());
     }
-    assert!(reborn.rt.sound.taken(), "no guest");
+    assert!(reborn.rt.listening.sound.taken(), "no guest");
     reborn.die();
     until(&mut reborn, "the end", |r| !r.rt.apps.app_open());
 
     // Another asks at once. A second `leave` would withdraw it.
     let stand = Stand::default();
-    let entered = reborn.rt.sound.enter(Box::new(stand.clone()));
+    let entered = reborn.rt.listening.sound.enter(Box::new(stand.clone()));
     assert_eq!(entered, Ok(()), "the app has not left");
     a_while(&mut reborn);
     assert_eq!(*stand.0.lock().unwrap(), 1, "the next was withdrawn");
-    let refusal = reborn.rt.sound.refusal();
+    let refusal = reborn.rt.listening.sound.refusal();
     assert_eq!(refusal.as_deref(), Some("the stand-in"));
 }
 
@@ -262,7 +267,10 @@ fn an_app_closed_before_it_is_admitted_never_starts() {
     );
     request(&mut reborn, AppsRequest::Close);
     assert!(!reborn.rt.apps.app_open(), "still open");
-    assert!(!reborn.rt.sound.taken(), "still asks for the sound");
+    assert!(
+        !reborn.rt.listening.sound.taken(),
+        "still asks for the sound"
+    );
     a_while(&mut reborn);
     assert!(!reborn.rt.apps.has_sound() && !ran(&reborn), "it started");
     assert_eq!(reborn.rt.model.playback, PlaybackState::Playing);
@@ -280,7 +288,7 @@ fn code(source: &str) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
-/// What `rt.sound` does for a guest, no hook of ours does beside it.
+/// What `rt.listening.sound` does for a guest, no hook of ours does beside it.
 #[test]
 fn reborn_alone_guards_the_output() {
     let files = [

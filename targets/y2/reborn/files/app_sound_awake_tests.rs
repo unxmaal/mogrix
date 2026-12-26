@@ -50,8 +50,8 @@ pub(super) fn asked_for_sleep(reborn: &mut Reborn) -> bool {
 
 /// The app's part of a pass at another time.
 fn tick_at(reborn: &mut Reborn, now: Instant) {
-    let m = &reborn.rt.model;
-    reborn.rt.apps.tick(m.screen, m.screen_off, now);
+    let rt = &mut reborn.rt;
+    rt.apps.pass(&mut rt.ui, &mut rt.model, now, None, &rt.log);
     // Or the next pass would think a picture from then too new to look again.
     if let Some(app) = reborn.rt.apps.running.as_mut() {
         app.taken = None;
@@ -65,6 +65,12 @@ fn idle_close(reborn: &mut Reborn, now: Instant) {
     // One that does not go by itself is killed.
     tick_at(reborn, now + 30 * MINUTE + 10 * SECOND);
     reborn.until_over();
+    let events = reborn.rt.log.events(1000, None, None, None);
+    let ended = events.iter().filter(|e| e.event == "app_ended");
+    let ended: Vec<_> = ended.map(|e| e.fields.to_string()).collect();
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    let why = "Clock: closed after 30 minutes without use, ";
+    assert!(ended[0].contains(why), "{ended:?}");
 }
 
 #[test]
@@ -241,7 +247,7 @@ fn wifi_stays_on() {
 fn loud_listening_counts() {
     let mut reborn = Reborn::new();
     reborn.rt.model.output = AudioOutput::Wired;
-    reborn.rt.headphones = Some(true);
+    reborn.rt.listening.headphones = Some(true);
     let settings = &mut reborn.rt.model.settings;
     settings.loud_ok = true;
     settings.volume = 100;
@@ -355,7 +361,7 @@ fn music_stays_paused_after_an_idle_close_or_sleep() {
     ];
     for (what, rest) in ways {
         let mut reborn = zeros(Reborn::playing());
-        assert!(reborn.rt.paused_at.is_some(), "{what}");
+        assert!(reborn.rt.listening.paused_at.is_some(), "{what}");
         rest(&mut reborn);
         reborn.until_over();
         reborn.a_while();

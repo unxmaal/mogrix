@@ -79,6 +79,7 @@ pub struct Builder {
     arch: String,
     exec: String,
     key_file: Option<String>,
+    sound: bool,
     files: Vec<(String, Vec<u8>)>,
     stub: Vec<u8>,
     tar: Option<Vec<u8>>,
@@ -102,6 +103,7 @@ impl Default for Builder {
             arch: arch.into(),
             exec: "bin/testapp".into(),
             key_file: None,
+            sound: false,
             files: Vec::new(),
             stub: STUB.into(),
             tar: None,
@@ -152,6 +154,12 @@ impl Builder {
     /// Names the key file the app wants.
     pub fn key_file(mut self, name: &str) -> Builder {
         self.key_file = Some(name.into());
+        self
+    }
+
+    /// The app wants sound.
+    pub fn sound(mut self) -> Builder {
+        self.sound = true;
         self
     }
 
@@ -216,6 +224,9 @@ impl Builder {
         });
         if let Some(name) = &self.key_file {
             manifest["key_file"] = name.as_str().into();
+        }
+        if self.sound {
+            manifest["sound"] = true.into();
         }
         let manifest = padded(&serde_json::to_vec(&manifest)?, MANIFEST_LEN)?;
         let signature = key.sign(&manifest)?;

@@ -247,7 +247,7 @@ pub(super) struct Reborn {
     // First, so that the app is killed before its folder is removed.
     pub(super) rt: Runtime,
     pub(super) speaker: Arc<Speaker>,
-    folder: Folder,
+    pub(super) folder: Folder,
 }
 
 impl Reborn {
@@ -317,7 +317,7 @@ impl Reborn {
 
     /// Clock is this shell script. `$APP` is the test app. Once `die` has been
     /// called, `$DIE` is there.
-    fn install(&self, sound: bool, body: &str) {
+    pub(super) fn install(&self, sound: bool, body: &str) {
         let release = self.folder.0.join("apps/clock/1.0-00000000");
         fs::create_dir_all(release.join("bin")).unwrap();
         let mut manifest = json!({
@@ -347,7 +347,7 @@ impl Reborn {
 
     /// As the owner launches it, and then the passes until it has started or
     /// been refused.
-    fn launch(&mut self) {
+    pub(super) fn launch(&mut self) {
         let _starting = starting();
         let launch = Effect::Apps(AppsRequest::Launch("clock".into()));
         self.rt.effect(launch).unwrap();
@@ -375,7 +375,7 @@ impl Reborn {
         self.rt.sound_tick();
         self.rt.poll_pending_reconfiguration();
         self.rt.apply_seek();
-        for event in self.rt.playback.take_events() {
+        for event in self.rt.listening.playback.take_events() {
             if let PlaybackEvent::Core(event) = event {
                 self.rt.model.apply(event);
             }
@@ -402,7 +402,9 @@ impl Reborn {
 
     /// Until the app is over and Reborn has let its guest go.
     pub(super) fn until_over(&mut self) {
-        self.until("the end", |r| !r.rt.apps.app_open() && !r.rt.sound.taken());
+        self.until("the end", |r| {
+            !r.rt.apps.app_open() && !r.rt.listening.sound.taken()
+        });
     }
 
     pub(super) fn until_app_sounds(&mut self) {
@@ -445,7 +447,7 @@ impl Reborn {
     }
 }
 
-/// As `main_loop::run` makes it, headless and without its workers.
+/// Upstream's player for tests, with these apps and the pretend headphones.
 fn runtime(
     root: PathBuf,
     log: Observer,
@@ -456,114 +458,11 @@ fn runtime(
     let db = Database::spawn(root.join("library.db"), log.clone()).unwrap();
     let scanner = Scanner::spawn(db.clone(), log.clone()).unwrap();
     let background = background::Gate::new(&model.settings.music_directory, &model.sources);
-    Runtime {
-        queued_platform: None,
-        update_idle_since: None,
-        zone_lookup_again: false,
-        chapter_reader: None,
-        chapters_asked: HashSet::new(),
-        shelf_written: Default::default(),
-        progress: Default::default(),
-        paused_at: None,
-        scan_asked: false,
-        sleep_fading: false,
-        sleep_minutes_shown: None,
-        headphones: None,
-        click_spec: None,
-        jack_pending: None,
-        lost_peer: None,
-        bluetooth_off_by_user: false,
-        playback_hints: Default::default(),
-        interaction_hints: Default::default(),
-        model,
-        ui: Ui::default(),
-        platform: None,
-        platform_refresh_pending: false,
-        platform_observed: false,
-        announced_setup: false,
-        asked_reports: false,
-        boot_fade: 0,
-        thumbs: None,
-        playback,
-        db,
-        scanner,
-        wifi: None,
-        bluetooth: None,
-        wifi_state: Default::default(),
-        bt_state: headphones(),
-        bt_volume: BtVolume::default(),
-        graphics: None,
-        apps,
-        graphics_recovery: Default::default(),
-        woke_at: None,
-        power: Value::Null,
-        kernel_events: Default::default(),
-        background,
-        lyrics: Default::default(),
-        art: false,
-        art_square: Vec::new(),
-        history_seen: None,
-        history_track: None,
-        dirty: DirtyState::default(),
-        radio_favorites: Vec::new(),
-        radio_current: None,
-        radio_sequence: 0,
-        whats_new_reply: None,
-        whats_new_asked: false,
-        radio_replies: std::sync::mpsc::channel(),
-        radio_directory: Default::default(),
-        radio_live: None,
-        radio_list: Vec::new(),
-        scrobbles: Default::default(),
-        scrobbles_unstamped: Vec::new(),
-        scrobble_queue: reborn_platform::scrobble::Queue::new(root.join("state/scrobbles.jsonl")),
-        clock_trusted: None,
-        lastfm: scrobbling::LastFm::load(&root),
-        radio_logos: None,
-        radio_art: None,
-        radio_art_pending: None,
-        resume_art: None,
-        art_owner: None,
-        art_held: None,
-        playlist_worker: None,
-        headless: true,
-        last_activity: Instant::now(),
-        query: None,
-        action_depth: 0,
-        action_before: None,
-        action_dirty_before: None,
-        pending_reconfiguration: None,
-        held_since: None,
-        loaded_dsp: None,
-        seek_until: None,
-        seek_run: None,
-        went_on_to: None,
-        reconfiguration_attempted: false,
-        sink_release_started: false,
-        transition_generation: None,
-        active_transport_generation: None,
-        input_resume: false,
-        sleep_prepared: false,
-        sleep_prepared_since: None,
-        dark_since: None,
-        sleep_attempt: None,
-        sleep_refusals: 0,
-        sleep_try_prepared: false,
-        sleep_block_told: false,
-        sleepless_off_asked: false,
-        unused: Default::default(),
-        sleep_refused_for_charger: false,
-        sleep_requested_at: None,
-        headset_paused: None,
-        wifi_idle_off: false,
-        wifi_idle_failed: false,
-        bt_idle_off: false,
-        awake_published: None,
-        parties: Default::default(),
-        sound: Default::default(),
-        log,
-        root,
-    }
+    let mut rt = Runtime::for_tests(model, playback, log, db, scanner, root, background);
+    rt.apps = apps;
+    rt.bt_state = headphones();
+    rt.dirty = DirtyState::default();
+    rt
 }
 
 /// Never writes a sound.
@@ -610,7 +509,7 @@ fn music_pauses_and_lets_go_before_the_start() {
 fn a_starting_song_pauses_too() {
     let mut reborn = Reborn::playing();
     reborn.rt.effect(Effect::Play(1)).unwrap();
-    assert!(reborn.rt.pending_reconfiguration.is_some());
+    assert!(reborn.rt.listening.pending_reconfiguration.is_some());
     reborn.started(true, SILENT);
     reborn.assert_paused("at the start");
     assert_eq!(reborn.speaker.open(), None);
@@ -690,9 +589,9 @@ fn an_app_that_sounds_is_no_music_that_stands_still() {
     reborn.until_app_sounds();
     // Two looks, longer apart than Reborn waits before it tells of a standstill.
     reborn.rt.automatic_sleep_tick();
-    reborn.rt.progress.since = Instant::now().checked_sub(Duration::from_secs(121));
+    reborn.rt.listening.progress.since = Instant::now().checked_sub(Duration::from_secs(121));
     reborn.rt.automatic_sleep_tick();
-    assert!(!reborn.rt.progress.told);
+    assert!(!reborn.rt.listening.progress.told);
 }
 
 #[test]
@@ -747,7 +646,7 @@ fn a_failed_start_resumes_music() {
     assert!(!reborn.rt.apps.app_open());
     assert_eq!(reborn.rt.ui.notice, "Clock did not start");
     // It paused, so that the app could have had the device, and goes on.
-    assert!(reborn.rt.paused_at.is_some(), "music still plays");
+    assert!(reborn.rt.listening.paused_at.is_some(), "music still plays");
     let position = reborn.place().2;
     reborn.until_music();
     assert_eq!(reborn.speaker.opened(), [Who::Music, Who::Music]);
@@ -796,7 +695,7 @@ fn nothing_else_resumes_music() {
             |rt| {
                 rt.model.output = AudioOutput::Wired;
                 rt.model.settings.speaker = true;
-                rt.headphones = Some(false);
+                rt.listening.headphones = Some(false);
             },
         ),
     ];
@@ -909,7 +808,7 @@ fn a_play_that_waits_for_headphones_is_given_up() {
     reborn.rt.pause();
     let mut lost = LostPeer::new(PEER.into(), Instant::now());
     lost.play = Some(Instant::now());
-    reborn.rt.lost_peer = Some(lost);
+    reborn.rt.listening.lost_peer = Some(lost);
     reborn.started(true, SILENT);
     // They are back, and the app needs them.
     let back = AudioOutput::Bluetooth(PEER.into());
@@ -925,8 +824,8 @@ fn no_click_opens_the_output() {
     let mut reborn = Reborn::new();
     let rt = &mut reborn.rt;
     rt.model.output = AudioOutput::Wired;
-    rt.headphones = Some(true);
-    rt.click_spec = Some(wired_spec());
+    rt.listening.headphones = Some(true);
+    rt.listening.click_spec = Some(wired_spec());
     rt.wheel_click();
     reborn.until("a click", |r| r.speaker.open() == Some(Who::Music));
 

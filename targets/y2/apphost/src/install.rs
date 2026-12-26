@@ -430,7 +430,7 @@ fn make_folder(path: &Path) -> Result<(), InstallError> {
 
 /// Makes the root and the folders it is in, where they are not there yet. The
 /// root itself may be a link.
-fn make_root(root: &Path) -> Result<(), InstallError> {
+pub(crate) fn make_root(root: &Path) -> Result<(), InstallError> {
     let mut missing = Vec::new();
     for folder in root.ancestors() {
         if folder.as_os_str().is_empty() || folder.exists() {

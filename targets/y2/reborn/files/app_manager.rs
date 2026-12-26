@@ -3,6 +3,9 @@
 //! The manager never touches playback. It returns `Change`s, which `apply` puts
 //! on the screen. An app that has sound is a guest of Reborn's owner of the
 //! output (`app_guest`), asked for in the hooks at the end.
+//!
+//! `mogrix-appd` starts the apps, as Reborn is not root. Reborn starts them
+//! itself only while it still is root and there is no such launcher.
 use crate::app_guest::{AppGuest, Desk, Shared};
 use crate::app_input::{AppInput, Routed};
 use crate::app_installer::{self, Failure, Installer, LastJob, News, Places};
@@ -16,6 +19,7 @@ use mogrix_apphost::inbox::{Trust, Waiting, STORAGE};
 use mogrix_apphost::keyfile;
 use mogrix_apphost::session::{Event, Key, Reason, Session};
 use mogrix_apphost::spawn::{SpawnSpec, User};
+use mogrix_apphost::wire;
 use reborn_core::{
     Action, AppModel, AppsRequest, AudioOutput, BluetoothPcm, Effect, NormalizedInput, Screen,
 };
@@ -60,6 +64,10 @@ const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
 const RECHECK_AFTER: Duration = Duration::from_secs(5);
 /// The most such looks in a row. A visit to Home or Apps counts anew.
 const RECHECKS: u32 = 3;
+/// Nobody is there to start an app.
+const NO_START: &str = "Apps can't start right now";
+const STILL_CLOSING: &str = "Another app is still closing";
+const NOT_INSTALLED: &str = "That app is not installed";
 /// The size of an app's picture.
 const PICTURE: (u32, u32) = (480, 360);
 
@@ -88,8 +96,44 @@ pub(crate) fn apply(ui: &mut Ui, m: &mut AppModel, change: &Change) {
     }
 }
 
+/// Who starts, installs and removes apps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Way<'a> {
+    /// The launcher that listens here.
+    Launcher(&'a Path),
+    /// Reborn itself.
+    Direct,
+}
+
+/// `launcher`: where one is to be, if there is to be one. `root`: Reborn is
+/// root. `None`: nobody can.
+pub(crate) fn way(launcher: Option<&Path>, root: bool) -> Option<Way<'_>> {
+    let Some(socket) = launcher else {
+        return Some(Way::Direct);
+    };
+    match fs::symlink_metadata(socket) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => root.then_some(Way::Direct),
+        // Also one that cannot be looked at: asking it will tell.
+        _ => Some(Way::Launcher(socket)),
+    }
+}
+
+/// Why an app did not start.
+enum Trouble {
+    /// There is no launcher that takes the request.
+    NoLauncher(io::Error),
+    Failed(io::Error),
+}
+
+impl From<io::Error> for Trouble {
+    fn from(error: io::Error) -> Trouble {
+        Trouble::Failed(error)
+    }
+}
+
 /// The app has a session until its end has been reported.
 struct Running {
+    id: String,
     name: String,
     /// The sound of an app that has some. Before the session, so that it stops
     /// first.
@@ -226,13 +270,13 @@ pub(crate) struct AppManager {
     /// that has been done.
     recheck: Option<Instant>,
     rechecks: u32,
-    /// Why the last app did not start or did not end well, for the log.
+    /// Why the last app did not start, or ended badly or unused, for the log.
     why: Option<String>,
-    /// Why the app that is being started did not get its key, for the log.
-    key_trouble: Option<String>,
+    /// The app that did not get its key, and why, for the log.
+    key_trouble: Option<(String, String)>,
     /// The app that waits to be let in.
     waiting: Option<Asking>,
-    /// `rt.sound` is to be told that our guest leaves, and whether the music
+    /// `rt.listening.sound` is to be told that our guest leaves, and whether the music
     /// may go on. It is owed once for each guest that was let in or waited.
     leave: Option<bool>,
     /// What the app plays waits for headphones that dropped out.
@@ -255,7 +299,9 @@ impl AppManager {
             ("/data/apps".into(), user, key, storage)
         };
         let mut apps = Self::new(root.clone(), user);
-        apps.installer = Installer::new(Places::new(root, key, storage));
+        let mut places = Places::new(root, key, storage);
+        places.launcher = (!headless).then(|| wire::SOCKET.into());
+        apps.installer = Installer::new(places);
         apps
     }
 
@@ -307,7 +353,11 @@ impl AppManager {
     /// more: `run` or `give_back` is to follow.
     fn find(&mut self, id: &str) -> Result<Installed, Change> {
         if self.app_open() {
-            return Err(Change::Refused("Another app is still closing".into()));
+            return Err(Change::Refused(STILL_CLOSING.into()));
+        }
+        if self.way().is_none() {
+            self.why = Some("there is no launcher".into());
+            return Err(Change::Refused(NO_START.into()));
         }
         // Asked first, or the installer could take the app after it was found.
         let free = self.installer.app_starts(id);
@@ -316,7 +366,7 @@ impl AppManager {
             if free {
                 self.installer.app_ended();
             }
-            return Err(Change::Refused("That app is not installed".into()));
+            return Err(Change::Refused(NOT_INSTALLED.into()));
         };
         if !free {
             let name = app.manifest.name;
@@ -325,6 +375,10 @@ impl AppManager {
             return Err(Change::Refused(format!("{name} is being {what}")));
         }
         Ok(app)
+    }
+
+    fn way(&self) -> Option<Way<'_>> {
+        way(self.installer.launcher(), fsys::is_root())
     }
 
     /// The app that `find` gave is not started after all.
@@ -357,7 +411,7 @@ impl AppManager {
 
     /// `guest`: the desk of the guest that Reborn let in for this app.
     fn run(&mut self, app: Installed, guest: Option<Shared>, now: Instant) -> Change {
-        let name = app.manifest.name.clone();
+        let (id, name) = (app.manifest.id.clone(), app.manifest.name.clone());
         match self.start(app, now) {
             Ok((session, player)) => {
                 let desk = player.map(|player| {
@@ -369,6 +423,7 @@ impl AppManager {
                     desk
                 });
                 self.running = Some(Running {
+                    id,
                     name: name.clone(),
                     desk,
                     session,
@@ -383,16 +438,60 @@ impl AppManager {
                 });
                 Change::Started(name)
             }
-            Err(error) => {
+            Err(trouble) => {
                 self.give_back();
                 self.leave = guest.map(|_| true);
+                let (message, error) = match trouble {
+                    Trouble::NoLauncher(error) => (NO_START.to_owned(), error),
+                    Trouble::Failed(error) => (did_not_start(&name), error),
+                };
                 self.why = Some(error.to_string());
-                Change::Refused(did_not_start(&name))
+                Change::Refused(message)
             }
         }
     }
 
-    fn start(&mut self, app: Installed, now: Instant) -> io::Result<(Session, Option<AppPlayer>)> {
+    fn start(
+        &mut self,
+        app: Installed,
+        now: Instant,
+    ) -> Result<(Session, Option<AppPlayer>), Trouble> {
+        let mut session = match self.way() {
+            Some(Way::Launcher(socket)) => {
+                let socket = socket.to_owned();
+                self.ask_launcher(&socket, &app, now)?
+            }
+            Some(Way::Direct) => self.start_child(app, now)?,
+            None => return Err(Trouble::NoLauncher(io::ErrorKind::NotFound.into())),
+        };
+        let sound = session.take_sound().map(AppSound::start).transpose()?;
+        Ok((session, sound.map(AppPlayer::new)))
+    }
+
+    /// The launcher finds the app itself, and makes its folder. It says later
+    /// whether the app started.
+    fn ask_launcher(
+        &mut self,
+        socket: &Path,
+        app: &Installed,
+        now: Instant,
+    ) -> Result<Session, Trouble> {
+        let manifest = &app.manifest;
+        let key = match &manifest.key_file {
+            Some(name) => keyfile::find(self.installer.storage(), name),
+            None => Ok(None),
+        };
+        let key = key.unwrap_or_else(|error| {
+            // It starts without one too.
+            self.key_trouble = Some((manifest.id.clone(), error.to_string()));
+            None
+        });
+        Session::ask(socket, &manifest.id, manifest.sound, key.as_ref(), now)
+            .map_err(Trouble::NoLauncher)
+    }
+
+    fn start_child(&mut self, app: Installed, now: Instant) -> io::Result<Session> {
+        let id = app.manifest.id.clone();
         let key_file = app.manifest.key_file.clone();
         let spec = self.spec(app)?;
         if let Some(name) = key_file {
@@ -400,11 +499,9 @@ impl AppManager {
             // too. At most 8 KiB is copied, so the main loop can do it.
             let storage = self.installer.storage();
             let handed = keyfile::hand_over(storage, &name, &spec.state_dir, self.user);
-            self.key_trouble = handed.err().map(|error| error.to_string());
+            self.key_trouble = handed.err().map(|error| (id, error.to_string()));
         }
-        let mut session = Session::start(spec, now)?;
-        let sound = session.take_sound().map(AppSound::start).transpose()?;
-        Ok((session, sound.map(AppPlayer::new)))
+        Session::start(spec, now)
     }
 
     /// What the app is started with.
@@ -620,11 +717,24 @@ impl AppManager {
                     changes.push(Change::Frame);
                 }
                 Event::Ended(reason) => {
-                    self.why = (reason != Reason::Exited(0))
-                        .then(|| format!("{}: {reason:?}", running.name));
+                    let said = running.session.why().unwrap_or_default();
+                    let unused = running.session.unused().map(|limit| {
+                        let minutes = limit.as_secs() / 60;
+                        format!("closed after {minutes} minutes without use, ")
+                    });
+                    let well = reason == Reason::Exited(0) && unused.is_none();
+                    self.why = (!well).then(|| {
+                        let unused = unused.unwrap_or_default();
+                        format!("{}: {unused}{reason:?} {said}", running.name)
+                            .trim_end()
+                            .into()
+                    });
                     changes.push(Change::Ended(message(&running.name, reason)));
                 }
             }
+        }
+        if let Some(why) = running.session.take_key_error() {
+            self.key_trouble = Some((running.id.clone(), why));
         }
         if matches!(changes.last(), Some(Change::Ended(_))) {
             if let Some(desk) = running.desk.take() {
@@ -693,11 +803,7 @@ impl AppManager {
         log: &Observer,
     ) {
         apply(ui, m, change);
-        if let Some(why) = self.key_trouble.take() {
-            let fields = json!({"app": id, "why": why});
-            let message = "An app did not get its key";
-            log.emit(Level::Warn, "core", "app_key", message, None, fields);
-        }
+        self.log_key_trouble(log);
         if let Change::Refused(message) = change {
             let fields = json!({"app": id, "why": self.why.take()});
             log.emit(
@@ -708,6 +814,14 @@ impl AppManager {
                 None,
                 fields,
             );
+        }
+    }
+
+    fn log_key_trouble(&mut self, log: &Observer) {
+        if let Some((id, why)) = self.key_trouble.take() {
+            let fields = json!({"app": id, "why": why});
+            let message = "An app did not get its key";
+            log.emit(Level::Warn, "core", "app_key", message, None, fields);
         }
     }
 
@@ -753,6 +867,10 @@ impl AppManager {
                     self.refresh = true;
                     redraw = true;
                 }
+                News::Earlier(outcome) => {
+                    app_installer::log_earlier(&outcome, log);
+                    self.refresh = true;
+                }
                 News::NotRemoved { id, why } => {
                     not_removed(ui, &id, &why, log);
                     // Part of it may have gone.
@@ -790,6 +908,7 @@ impl AppManager {
                     self.ended(ui, paint.as_mut(), log);
                 }
             }
+            self.log_key_trouble(log);
         }
         redraw |= self.paint(m, now, paint.as_mut(), log);
         // In the dark nobody would see what is said: it waits for the light.
@@ -836,7 +955,7 @@ impl AppManager {
                 Level::Warn,
                 "core",
                 "app_ended",
-                "An app did not end well",
+                "An app ended",
                 None,
                 fields,
             );
@@ -1086,7 +1205,7 @@ impl Runtime {
             Ok(app) => {
                 let name = app.manifest.name.clone();
                 let guest = self.apps.ask(app, self.music_active());
-                match self.sound.enter(Box::new(guest)) {
+                match self.listening.sound.enter(Box::new(guest)) {
                     Ok(()) => return,
                     Err(why) => self.apps.turned_away(&name, why),
                 }
@@ -1120,10 +1239,10 @@ impl Runtime {
         self.dirty.mark_render();
     }
 
-    /// Tells `rt.sound` that our guest is gone, when it is.
+    /// Tells `rt.listening.sound` that our guest is gone, when it is.
     fn settle_guest(&mut self) {
         if let Some(resume) = self.apps.leave.take() {
-            self.sound.leave(resume);
+            self.listening.sound.leave(resume);
         }
     }
 
@@ -1206,7 +1325,7 @@ impl Runtime {
             volume: self.app_volume(),
             settings: &self.model.settings,
             start,
-            loaded: &mut self.loaded_dsp,
+            loaded: &mut self.listening.loaded_dsp,
             outlet,
             log,
         };
@@ -1218,7 +1337,12 @@ impl Runtime {
     /// `wait_for_lost_peer` for an app: after a key its sound waits for the
     /// headphones that dropped out, and is given up when that is.
     fn app_waits_for_headphones(&mut self) -> bool {
-        let pressed = |rt: &Runtime| rt.lost_peer.as_ref().is_some_and(|l| l.play.is_some());
+        let pressed = |rt: &Runtime| {
+            rt.listening
+                .lost_peer
+                .as_ref()
+                .is_some_and(|l| l.play.is_some())
+        };
         if self.apps.sound_waits() && !pressed(self) {
             self.wait_for_lost_peer();
         }
@@ -1347,7 +1471,41 @@ fn message(name: &str, reason: Reason) -> Option<String> {
     match reason {
         Reason::Exited(0) | Reason::CloseTimeout => None,
         Reason::NoHello => Some(did_not_start(name)),
-        _ => Some(format!("{name} stopped unexpectedly")),
+        Reason::NoLauncher => Some(NO_START.into()),
+        Reason::Refused(reason) => Some(refusal(name, reason)),
+        _ => Some(stopped(name)),
+    }
+}
+
+fn stopped(name: &str) -> String {
+    format!("{name} stopped unexpectedly")
+}
+
+/// What to say when the launcher refuses to start an app.
+fn refusal(name: &str, reason: wire::Reason) -> String {
+    use wire::Reason as R;
+    match reason {
+        // Another player's launcher, or one that is too busy to be asked.
+        R::NotThePlayer | R::Silent | R::Version => NO_START.into(),
+        R::Busy | R::Leftovers => STILL_CLOSING.into(),
+        R::NoSuchApp => NOT_INSTALLED.into(),
+        R::Updating => format!("{name} is being updated"),
+        // It ran until then.
+        R::SecondMessage => stopped(name),
+        // The last ones are of installing and removing, and never come here.
+        R::BadRequest
+        | R::BadFiles
+        | R::NotInManifest
+        | R::Failed
+        | R::AppRunning
+        | R::Underway
+        | R::NoKey
+        | R::NotSigned
+        | R::Damaged
+        | R::BadPackage
+        | R::NoSpace { .. }
+        | R::DiskFull
+        | R::Stopped => did_not_start(name),
     }
 }
 
@@ -1406,3 +1564,7 @@ mod app_party_tests;
 #[cfg(test)]
 #[path = "app_guest_tests.rs"]
 mod guest_tests;
+
+#[cfg(test)]
+#[path = "app_launcher_tests.rs"]
+mod launcher_tests;

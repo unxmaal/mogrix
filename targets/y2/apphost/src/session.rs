@@ -1,17 +1,24 @@
 //! A running app: its messages, its frames and its end.
+//!
+//! The app is this process's own child, or that of `mogrix-appd`, which is asked
+//! to start it and says how it ended. All the rest is the same.
 
+use crate::client::{Connection, Heard};
 use crate::proto::{FromApp, ProtoError, ToApp};
-use crate::spawn::{spawn, App, SpawnSpec};
+use crate::spawn::{spawn, App, HostEnds, Process, SpawnSpec};
 use crate::sys;
+use crate::wire::{self, Answer, End, Request};
+use std::fs::File;
 use std::io::{self, ErrorKind, PipeReader};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// How long an app has to say HELLO.
+/// How long an app has to say HELLO, and before that the launcher to start it.
 const HELLO_LIMIT: Duration = Duration::from_secs(5);
 /// How long an app that has closed its socket has to exit.
 const EXIT_LIMIT: Duration = Duration::from_secs(2);
@@ -61,6 +68,13 @@ pub enum Reason {
     /// The host could not talk to the app. `WouldBlock` means that the app
     /// stopped reading.
     Io(io::ErrorKind),
+    /// The launcher did not start the app, or ended it, for this reason.
+    Refused(wire::Reason),
+    /// The launcher ended, or did not answer within 5 seconds, before it had
+    /// started the app.
+    NoLauncher,
+    /// The launcher ended, and the app with it.
+    LauncherGone,
 }
 
 /// A button of the player that goes to the app.
@@ -100,21 +114,24 @@ pub enum Fault {
 ///
 /// Dropping it kills the app's process group and reaps the app, waiting at most
 /// half a second for that. An app that takes longer to die, or a log that takes
-/// longer to write, is left to a thread that finishes the work.
+/// longer to write, is left to a thread that finishes the work. An app of the
+/// launcher's is not waited for: the launcher starts no other before it is gone.
 #[derive(Debug)]
 pub struct Session {
-    /// Only `drop` takes it away.
-    app: Option<App>,
+    /// First, so that the app is gone before its files are closed. Only `drop`
+    /// takes it away.
+    life: Option<Life>,
+    ends: HostEnds,
     /// The app is one with sound.
     sound: bool,
     /// QUIET is to be sent after WELCOME.
     quieted: bool,
-    /// The app's exit status has been collected and its log is complete.
-    collected: bool,
-    /// Readable when the app's process has ended.
-    process: OwnedFd,
-    /// What `fd` gives out: the socket and the process, while each has news.
+    /// How the app ended, once its exit status has been collected and its log is
+    /// complete.
+    collected: Option<Reason>,
+    /// What `fd` gives out: the socket and `life`, while each has news.
     watch: sys::ReadSet,
+    /// When it was asked for, and then when the launcher had started it.
     started: Instant,
     greeted: bool,
     welcomed: bool,
@@ -128,6 +145,8 @@ pub struct Session {
     hung_up: Option<Instant>,
     /// When CLOSE was asked for.
     closing: Option<Instant>,
+    /// The limit, if it is closed because nobody used it.
+    unused: Option<Duration>,
     last_input: Instant,
     visible: bool,
     /// Why a message of the player's could not be sent. The next `poll` ends
@@ -137,25 +156,145 @@ pub struct Session {
     frame: Vec<u8>,
 }
 
+/// What keeps the app running, and tells its end.
+#[derive(Debug)]
+enum Life {
+    Child {
+        process: Process,
+        /// Readable when the process has ended.
+        ended: OwnedFd,
+    },
+    Launcher {
+        connection: Connection,
+        /// The launcher has started the app.
+        started: bool,
+        key_error: Option<String>,
+        /// What the launcher said of a refusal.
+        why: Option<String>,
+    },
+}
+
+impl Life {
+    /// Readable when there may be news of the end.
+    fn fd(&self) -> BorrowedFd<'_> {
+        match self {
+            Life::Child { ended, .. } => ended.as_fd(),
+            Life::Launcher { connection, .. } => connection.as_fd(),
+        }
+    }
+
+    fn is_started(&self) -> bool {
+        match self {
+            Life::Child { .. } => true,
+            Life::Launcher { started, .. } => *started,
+        }
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        match self {
+            Life::Child { process, .. } => process.kill(),
+            Life::Launcher { connection, .. } => connection.give_up(),
+        }
+    }
+
+    /// How the app ended, if it has.
+    fn try_wait(&mut self) -> io::Result<Option<Reason>> {
+        let (connection, started, key_error, why) = match self {
+            Life::Child { process, .. } => return Ok(process.try_wait()?.map(exit_reason)),
+            Life::Launcher {
+                connection,
+                started,
+                key_error,
+                why,
+            } => (connection, started, key_error, why),
+        };
+        loop {
+            let over = match connection.hear() {
+                Heard::Nothing => return Ok(None),
+                Heard::Answer(Answer::Started { key_error: error }) => {
+                    *started = true;
+                    *key_error = error;
+                    continue;
+                }
+                Heard::Answer(Answer::Ended(End::Exit(code))) => Reason::Exited(code),
+                Heard::Answer(Answer::Ended(End::Signal(signal))) => Reason::Killed(signal),
+                Heard::Answer(Answer::Refused(refused)) => {
+                    *why = Some(refused.why);
+                    Reason::Refused(refused.reason)
+                }
+                // Nothing that was asked for: as good as no answer.
+                Heard::Gone
+                | Heard::Answer(
+                    Answer::Installed { .. } | Answer::Removed | Answer::LastOutcome(_),
+                ) => {
+                    if *started {
+                        Reason::LauncherGone
+                    } else {
+                        Reason::NoLauncher
+                    }
+                }
+            };
+            return Ok(Some(over));
+        }
+    }
+}
+
 impl Session {
     /// Starts the app. It has 5 seconds from `now` to say HELLO.
     ///
     /// As with `spawn`, the app is killed when the calling *thread* exits.
     pub fn start(spec: SpawnSpec, now: Instant) -> io::Result<Session> {
-        // An error from here on drops `app`, which kills and reaps it.
+        // An error from here on drops `process`, which kills and reaps the app.
         let sound = spec.sound;
-        let app = spawn(spec)?;
-        let pid = libc::pid_t::try_from(app.pid()).map_err(|_| ErrorKind::InvalidData)?;
-        let process = sys::process_fd(pid)?;
+        let App { process, ends } = spawn(spec)?;
+        let pid = libc::pid_t::try_from(process.pid()).map_err(|_| ErrorKind::InvalidData)?;
+        let ended = sys::process_fd(pid)?;
+        Session::new(Life::Child { process, ended }, ends, sound, now)
+    }
+
+    /// Asks the launcher at `socket` to start the app `id`, which has `sound` or
+    /// not, and to hand it the key that `key` is open at. An error says that
+    /// there is no launcher.
+    ///
+    /// The launcher has 5 seconds from `now` to answer, and the app has 5 more
+    /// to say HELLO. Everything else comes from `poll`.
+    pub fn ask(
+        socket: &Path,
+        id: &str,
+        sound: bool,
+        key: Option<&File>,
+        now: Instant,
+    ) -> io::Result<Session> {
+        // The app's ends are closed here on return. Until the launcher has taken
+        // them, the system keeps those that were sent.
+        let (ends, given) = HostEnds::new(sound)?;
+        let start = wire::Start {
+            id: id.to_owned(),
+            sound,
+            key: key.is_some(),
+        };
+        let mut files = vec![given.socket.as_fd(), ends.surface.fd()];
+        files.extend(given.sound.as_ref().map(AsFd::as_fd));
+        files.extend(key.map(AsFd::as_fd));
+        let life = Life::Launcher {
+            connection: Connection::ask(socket, &Request::start(start), &files)?,
+            started: false,
+            key_error: None,
+            why: None,
+        };
+        Session::new(life, ends, sound, now)
+    }
+
+    fn new(life: Life, ends: HostEnds, sound: bool, now: Instant) -> io::Result<Session> {
         let watch = sys::ReadSet::new()?;
-        watch.add(app.socket())?;
-        watch.add(process.as_fd())?;
+        watch.add(ends.socket.as_fd())?;
+        watch.add(life.fd())?;
         Ok(Session {
-            app: Some(app),
+            life: Some(life),
+            ends,
             sound,
             quieted: false,
-            collected: false,
-            process,
+            collected: None,
             watch,
             started: now,
             greeted: false,
@@ -165,12 +304,34 @@ impl Session {
             closed: false,
             hung_up: None,
             closing: None,
+            unused: None,
             last_input: now,
             visible: true,
             failed: None,
             ended: false,
             frame: Vec::new(),
         })
+    }
+
+    /// Why the launcher did not hand the app its key. Given once.
+    pub fn take_key_error(&mut self) -> Option<String> {
+        match &mut self.life {
+            Some(Life::Launcher { key_error, .. }) => key_error.take(),
+            _ => None,
+        }
+    }
+
+    /// What the launcher said when it refused, for the log.
+    pub fn why(&self) -> Option<&str> {
+        match &self.life {
+            Some(Life::Launcher { why, .. }) => why.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// How long nobody had used the app, if it was closed for that.
+    pub fn unused(&self) -> Option<Duration> {
+        self.unused
     }
 
     /// Does what can be done without waiting.
@@ -252,7 +413,7 @@ impl Session {
     /// The read end of the app's sound pipe, as `App::take_sound` gives it.
     /// It can also be taken after the end.
     pub fn take_sound(&mut self) -> Option<PipeReader> {
-        self.app.as_mut().and_then(App::take_sound)
+        self.ends.sound.take()
     }
 
     /// Whether the app can be seen, which it can at first. A change made before
@@ -283,8 +444,8 @@ impl Session {
         if let Err(reason) = self.send(message, now) {
             self.failed = Some(reason);
             // Its end makes `fd` readable. `end` tries again if this fails.
-            if let Some(app) = self.app.as_mut() {
-                let _ = app.kill();
+            if let Some(life) = self.life.as_mut() {
+                let _ = life.kill();
             }
         }
     }
@@ -310,16 +471,19 @@ impl Session {
             IDLE_LIMIT
         };
         if now.saturating_duration_since(self.last_input) >= idle_limit {
+            if self.closing.is_none() {
+                self.unused = Some(idle_limit);
+            }
             self.close(now);
         }
         // Asked before reading: if it has ended, all it sent is waiting.
-        let status = self.try_wait().map_err(io_reason)?;
+        let over = self.try_wait(now).map_err(io_reason)?;
         if !self.read(now)? {
             return Ok(());
         }
         self.answer(now, events)?;
-        if let Some(status) = status {
-            return Err(exit_reason(status));
+        if let Some(over) = over {
+            return Err(over);
         }
         // Once closing, only the time since then counts.
         if let Some(since) = self.closing {
@@ -334,7 +498,10 @@ impl Session {
                 Err(Reason::HungUp)
             }
             None if !self.greeted && now.saturating_duration_since(self.started) >= HELLO_LIMIT => {
-                Err(Reason::NoHello)
+                Err(match &self.life {
+                    Some(life) if !life.is_started() => Reason::NoLauncher,
+                    _ => Reason::NoHello,
+                })
             }
             _ => Ok(()),
         }
@@ -347,7 +514,7 @@ impl Session {
                 return Ok(true);
             }
             let mut bytes = [0; 16];
-            let socket = app(&self.app)?.socket();
+            let socket = self.ends.socket.as_fd();
             match sys::receive_now(socket, &mut bytes) {
                 Ok(Some(length)) => {
                     // A longer message than the buffer is wrong anyway.
@@ -418,8 +585,8 @@ impl Session {
             return Ok(());
         };
         // Before any RELEASE, after which the app may draw over it.
-        app(&self.app)?
-            .surface()
+        self.ends
+            .surface
             .copy_into(newest, &mut self.frame)
             .map_err(io_reason)?;
         events.push(Event::Frame);
@@ -436,7 +603,7 @@ impl Session {
         if self.hung_up.is_some() {
             return Ok(());
         }
-        match sys::send_now(app(&self.app)?.socket(), &message.encode()) {
+        match sys::send_now(self.ends.socket.as_fd(), &message.encode()) {
             Ok(()) => Ok(()),
             // Gone, which is no fault of its own: its exit is what to report,
             // after whatever it sent first, which is still to be read.
@@ -455,14 +622,14 @@ impl Session {
 
     fn end(&mut self, reason: Reason) {
         self.ended = true;
-        if let Some(app) = self.app.as_mut() {
-            if !self.closed {
-                // Failure only means that `fd` stays readable.
-                let _ = self.watch.remove(app.socket());
-            }
-            if !matches!(reason, Reason::Exited(_) | Reason::Killed(_)) {
+        if !self.closed {
+            // Failure only means that `fd` stays readable.
+            let _ = self.watch.remove(self.ends.socket.as_fd());
+        }
+        if self.collected != Some(reason) {
+            if let Some(life) = self.life.as_mut() {
                 // A failure leaves nothing else to try; dropping tries again.
-                let _ = app.kill();
+                let _ = life.kill();
             }
         }
         self.reap();
@@ -470,40 +637,49 @@ impl Session {
 
     /// Collects the status if it is there. Until then `fd` will tell when.
     fn reap(&mut self) {
-        if matches!(self.try_wait(), Ok(Some(_))) {
-            // Fails if already removed.
-            let _ = self.watch.remove(self.process.as_fd());
+        // The time counts only for an app that has yet to start.
+        if matches!(self.try_wait(Instant::now()), Ok(Some(_))) {
+            if let Some(life) = &self.life {
+                // Fails if already removed.
+                let _ = self.watch.remove(life.fd());
+            }
         }
     }
 
-    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        let app = self.app.as_mut().ok_or(ErrorKind::NotFound)?;
-        let status = app.try_wait()?;
-        self.collected |= status.is_some();
-        Ok(status)
+    fn try_wait(&mut self, now: Instant) -> io::Result<Option<Reason>> {
+        if self.collected.is_none() {
+            let life = self.life.as_mut().ok_or(ErrorKind::NotFound)?;
+            let started = life.is_started();
+            self.collected = life.try_wait()?;
+            if life.is_started() && !started {
+                self.started = now;
+            }
+        }
+        Ok(self.collected)
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let Some(mut app) = self.app.take() else {
+        // With the status collected, there is nothing to wait for. The launcher
+        // kills an app whose connection is closed, which this does.
+        let Some(Life::Child { mut process, .. }) = self.life.take() else {
             return;
         };
-        // With the status collected, dropping `app` has nothing to wait for.
-        if self.collected {
+        if self.collected.is_some() {
             return;
         }
-        // A failure is tried again by `app`'s own drop.
-        let _ = app.kill();
+        // A failure is tried again by `process`'s own drop.
+        let _ = process.kill();
         // That drop waits for the process to die, which one in an
         // uninterruptible sleep does not, and then for the log to be written.
         // So it runs where the wait for it can be given up. If no thread can be
-        // started, `app` is dropped here and now, without a limit.
+        // started, `process` is dropped here and now, without a limit.
         let (done, finished) = mpsc::channel();
         let reaper = thread::Builder::new()
             .name("app-reap".to_owned())
             .spawn(move || {
-                drop(app);
+                drop(process);
                 // Nobody is listening if the limit has passed.
                 let _ = done.send(());
             });
@@ -514,11 +690,6 @@ impl Drop for Session {
             }
         }
     }
-}
-
-/// The app of a session that is not being dropped.
-fn app(app: &Option<App>) -> Result<&App, Reason> {
-    app.as_ref().ok_or(Reason::Io(ErrorKind::NotFound))
 }
 
 fn io_reason(error: io::Error) -> Reason {
