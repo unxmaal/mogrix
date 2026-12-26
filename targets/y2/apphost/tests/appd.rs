@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{answer, is_dead, number_in, until, Folder, Launcher, Player};
+use common::{answer, connect, is_dead, number_in, until, Folder, Launcher, Player};
 use mogrix_apphost::appd::{run, serve, Config};
 use mogrix_apphost::proto::ToApp;
 use mogrix_apphost::spawn::User;
@@ -184,10 +184,10 @@ fn a_silent_peer_is_given_up() {
     let mut config = folder.config();
     config.ask_limit = Duration::from_millis(300);
     let _launcher = Launcher::start(config);
-    let silent = sys::connect(&folder.socket()).unwrap();
+    let silent = connect(&folder.socket());
     let before = Instant::now();
     // While it is waited for, there is room for no other.
-    let other = sys::connect(&folder.socket()).unwrap();
+    let other = connect(&folder.socket());
     assert_eq!(refusal(answer(other.as_fd())), Reason::Busy);
     assert_eq!(refusal(answer(silent.as_fd())), Reason::Silent);
     assert_eq!(answer(silent.as_fd()), None);
@@ -203,7 +203,7 @@ fn a_silent_peer_does_not_hold_up_a_running_app() {
     let _launcher = Launcher::start(folder.config());
     let player = Player::start(&folder.socket(), "stay");
     let pid = number_in(&folder.home("stay").join("pid"));
-    let _silent = sys::connect(&folder.socket()).unwrap();
+    let _silent = connect(&folder.socket());
     let before = Instant::now();
     drop(player);
     until("the app's end", || is_dead(pid).then_some(()));
@@ -238,7 +238,7 @@ fn another_user_is_refused() {
     let mut config = folder.config();
     config.players = vec![own_user() + 1];
     let _launcher = Launcher::start(config);
-    let peer = sys::connect(&folder.socket()).unwrap();
+    let peer = connect(&folder.socket());
     assert_eq!(refusal(answer(peer.as_fd())), Reason::NotThePlayer);
     assert_eq!(answer(peer.as_fd()), None);
     assert!(!folder.home("stay").exists());
@@ -380,7 +380,7 @@ fn a_second_launcher_leaves_the_first_alone() {
     let error = serve(folder.config(), write.as_fd()).unwrap_err();
     assert!(error.to_string().contains("another launcher"), "{error}");
     assert!(!is_dead(pid));
-    sys::connect(&folder.socket()).unwrap();
+    connect(&folder.socket());
 }
 
 #[test]

@@ -166,6 +166,8 @@ fn an_app_that_ends_by_a_signal_or_breaks_the_rules_is_told_of() {
     assert!(matches!(reason, Reason::BadMessage(_)), "{reason:?}");
     let mut session = ask(&folder, "mute", false, None);
     let pid = number_in(&folder.home("mute").join("pid"));
+    // The launcher says that it has started before the time runs out.
+    until("the start", || has_news(&session).then_some(()));
     session.poll(Instant::now());
     assert_eq!(end(&mut session, 6 * SECOND), Reason::NoHello);
     // It is killed while the player still has the session.
@@ -317,6 +319,7 @@ fn nothing_stays_open() {
         end(&mut session, Duration::ZERO);
     }
     until("all files to be closed", || {
-        (open_files() == before).then_some(())
+        // The launcher may not have closed the connection that tried it yet.
+        (open_files() <= before).then_some(())
     });
 }

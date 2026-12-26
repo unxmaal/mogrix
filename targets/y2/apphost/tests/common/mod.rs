@@ -216,6 +216,14 @@ pub fn answer(connection: BorrowedFd<'_>) -> Option<Answer> {
     })
 }
 
+/// Connects, also if many others are waiting to be accepted.
+pub fn connect(socket: &Path) -> OwnedFd {
+    until("room for a connection", || match sys::connect(socket) {
+        Err(error) if error.kind() == ErrorKind::WouldBlock => None,
+        result => Some(result.unwrap()),
+    })
+}
+
 /// The player's ends of all that belongs to one app.
 pub struct Player {
     pub connection: OwnedFd,
@@ -226,7 +234,7 @@ pub struct Player {
 impl Player {
     /// Asks for an app, with sound and key as given.
     pub fn ask(socket: &Path, id: &str, sound: bool, key: Option<&File>) -> Player {
-        let connection = sys::connect(socket).unwrap();
+        let connection = connect(socket);
         Player::ask_on(connection, id, sound, key)
     }
 
@@ -289,7 +297,7 @@ impl Player {
 /// Asks for something that is over with one answer. The connection stays open
 /// for as long as the caller keeps it.
 pub fn ask(socket: &Path, request: &Request, files: &[BorrowedFd<'_>]) -> OwnedFd {
-    let connection = sys::connect(socket).unwrap();
+    let connection = connect(socket);
     // As in `Player::ask_on`.
     match request.send(connection.as_fd(), files) {
         Err(error) if error.kind() == ErrorKind::BrokenPipe => {}

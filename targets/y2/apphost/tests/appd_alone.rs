@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{answer, until, Folder, Launcher, Player};
+use common::{answer, connect, until, Folder, Launcher, Player};
 use mogrix_apphost::sys;
 use mogrix_apphost::wire::Request;
 use mogrix_apphost::wire::{Answer, End, Start};
@@ -55,7 +55,11 @@ fn nothing_wakes_the_launcher_while_nothing_happens() {
     };
     stays_asleep(&[launcher.task], "without an app");
     let player = Player::start(&folder.socket(), "stay");
-    let mut tasks = tasks_named("app-log");
+    // A thread names itself as it begins.
+    let mut tasks = until("the log's thread", || {
+        let tasks = tasks_named("app-log");
+        (!tasks.is_empty()).then_some(tasks)
+    });
     assert_eq!(tasks.len(), 1);
     tasks.push(launcher.task);
     stays_asleep(&tasks, "with an app");
@@ -76,10 +80,10 @@ fn attempt(folder: &Folder, key: &File, way: usize) {
         // The player goes: later, at once, and before it asks.
         1 => drop(Player::start(&socket, "stay")),
         2 => drop(Player::ask(&socket, "stay", false, None)),
-        3 => drop(sys::connect(&socket).unwrap()),
+        3 => drop(connect(&socket)),
         // Silence, with files that come too late to be asked for.
         4 => {
-            let peer = sys::connect(&socket).unwrap();
+            let peer = connect(&socket);
             assert!(matches!(answer(peer.as_fd()), Some(Answer::Refused(_))));
         }
         // Refused with all four files.
@@ -98,7 +102,7 @@ fn attempt(folder: &Folder, key: &File, way: usize) {
         }
         // Too many files, files without a message, and too long a message.
         8..=10 => {
-            let peer = sys::connect(&socket).unwrap();
+            let peer = connect(&socket);
             let (files, message) = match way {
                 8 => (vec![key.as_fd(); 9], &b"{}"[..]),
                 9 => (vec![key.as_fd(); 4], &b""[..]),
@@ -117,7 +121,7 @@ fn attempt(folder: &Folder, key: &File, way: usize) {
         }
         // Two messages at once, so that the second waits when the app starts.
         12 => {
-            let peer = sys::connect(&socket).unwrap();
+            let peer = connect(&socket);
             let player = Player::ask_on(peer, "stay", false, None);
             let start = Start {
                 id: "stay".to_owned(),

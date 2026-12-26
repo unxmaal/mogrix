@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{answer, ask, is_dead, number_in, until, Folder, Launcher, Player, TESTAPP};
+use common::{answer, ask, connect, is_dead, number_in, until, Folder, Launcher, Player, TESTAPP};
 use mogrix_apphost::appd::{run, Config};
 use mogrix_apphost::spawn::User;
 use mogrix_apphost::sweep;
@@ -284,7 +284,7 @@ fn user_991_is_served_and_990_cannot_connect() {
     fs::set_permissions(folder.socket(), fs::Permissions::from_mode(0o666)).unwrap();
     let other = said(992);
     assert!(other.contains("NotThePlayer"), "{other}");
-    let peer = sys::connect(&folder.socket()).unwrap();
+    let peer = connect(&folder.socket());
     sys::send_with_files(peer.as_fd(), b"{}", &[]).unwrap();
     let Some(Answer::Refused(refused)) = answer(peer.as_fd()) else {
         panic!("root was not answered");
