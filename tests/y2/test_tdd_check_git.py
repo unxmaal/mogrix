@@ -208,6 +208,17 @@ def test_green_that_runs_no_tests_is_refused(repo):
         repo.check(task)
 
 
+def test_a_result_line_cut_in_two_is_shown(repo):
+    task = make_task(
+        files=["code.py", "tests/test_code.py", "done"],
+        test=f"if test -e done; then printf 'test_double ... noise\\nok\\n'; else {TEST_COMMAND}; fi",
+    )
+    repo.pair(green={"done": ""})
+
+    with pytest.raises(CheckError, match=r"(?s)not passed at green.*\ntest_double \.\.\. noise\nok"):
+        repo.check(task)
+
+
 def test_green_that_skips_an_already_passing_test_is_refused(repo):
     tests = SKIPPABLE_TESTS.replace(
         '''@pytest.mark.skipif(getattr(code, "LATER", False), reason="later")
