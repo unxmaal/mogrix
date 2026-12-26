@@ -270,7 +270,7 @@ pub(crate) struct AppManager {
     /// that has been done.
     recheck: Option<Instant>,
     rechecks: u32,
-    /// Why the last app did not start or did not end well, for the log.
+    /// Why the last app did not start, or ended badly or unused, for the log.
     why: Option<String>,
     /// The app that did not get its key, and why, for the log.
     key_trouble: Option<(String, String)>,
@@ -718,8 +718,14 @@ impl AppManager {
                 }
                 Event::Ended(reason) => {
                     let said = running.session.why().unwrap_or_default();
-                    self.why = (reason != Reason::Exited(0)).then(|| {
-                        format!("{}: {reason:?} {said}", running.name)
+                    let unused = running.session.unused().map(|limit| {
+                        let minutes = limit.as_secs() / 60;
+                        format!("closed after {minutes} minutes without use, ")
+                    });
+                    let well = reason == Reason::Exited(0) && unused.is_none();
+                    self.why = (!well).then(|| {
+                        let unused = unused.unwrap_or_default();
+                        format!("{}: {unused}{reason:?} {said}", running.name)
                             .trim_end()
                             .into()
                     });
@@ -949,7 +955,7 @@ impl AppManager {
                 Level::Warn,
                 "core",
                 "app_ended",
-                "An app did not end well",
+                "An app ended",
                 None,
                 fields,
             );

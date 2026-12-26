@@ -145,6 +145,8 @@ pub struct Session {
     hung_up: Option<Instant>,
     /// When CLOSE was asked for.
     closing: Option<Instant>,
+    /// The limit, if it is closed because nobody used it.
+    unused: Option<Duration>,
     last_input: Instant,
     visible: bool,
     /// Why a message of the player's could not be sent. The next `poll` ends
@@ -302,6 +304,7 @@ impl Session {
             closed: false,
             hung_up: None,
             closing: None,
+            unused: None,
             last_input: now,
             visible: true,
             failed: None,
@@ -324,6 +327,11 @@ impl Session {
             Some(Life::Launcher { why, .. }) => why.as_deref(),
             _ => None,
         }
+    }
+
+    /// How long nobody had used the app, if it was closed for that.
+    pub fn unused(&self) -> Option<Duration> {
+        None // Not written yet.
     }
 
     /// Does what can be done without waiting.
@@ -463,6 +471,9 @@ impl Session {
             IDLE_LIMIT
         };
         if now.saturating_duration_since(self.last_input) >= idle_limit {
+            if self.closing.is_none() {
+                self.unused = Some(idle_limit);
+            }
             self.close(now);
         }
         // Asked before reading: if it has ended, all it sent is waiting.

@@ -464,7 +464,9 @@ fn idle_5_minutes_closes() {
     assert_eq!(session.poll(started + IDLE_LIMIT - MS), []);
     sleep(Duration::from_millis(100));
     assert!(!folder.0.join("log").exists(), "closed early");
+    assert_eq!(session.unused(), None);
     assert_eq!(session.poll(started + IDLE_LIMIT), []);
+    assert_eq!(session.unused(), Some(IDLE_LIMIT));
     assert_eq!(to_the_end(&mut session), [Event::Ended(Reason::Exited(0))]);
     assert_eq!(folder.read("log"), "105 0 0\n");
 
