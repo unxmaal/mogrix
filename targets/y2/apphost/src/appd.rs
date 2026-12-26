@@ -261,7 +261,7 @@ impl Launcher {
         };
         // One that has stopped sending is ending, and reads no more.
         let told = player.is_some_and(|player| {
-            let listens = true;
+            let listens = matches!(sys::hung_up(player.as_fd()), Ok(false));
             listens && answer.send(player.as_fd()).is_ok()
         });
         if !told {
