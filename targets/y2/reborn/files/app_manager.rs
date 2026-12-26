@@ -96,9 +96,9 @@ pub(crate) fn apply(ui: &mut Ui, m: &mut AppModel, change: &Change) {
     }
 }
 
-/// Who starts an app.
+/// Who starts, installs and removes apps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Way<'a> {
+pub(crate) enum Way<'a> {
     /// The launcher that listens here.
     Launcher(&'a Path),
     /// Reborn itself.
@@ -106,8 +106,8 @@ enum Way<'a> {
 }
 
 /// `launcher`: where one is to be, if there is to be one. `root`: Reborn is
-/// root. `None`: no app can start.
-fn way(launcher: Option<&Path>, root: bool) -> Option<Way<'_>> {
+/// root. `None`: nobody can.
+pub(crate) fn way(launcher: Option<&Path>, root: bool) -> Option<Way<'_>> {
     let Some(socket) = launcher else {
         return Some(Way::Direct);
     };
@@ -258,9 +258,6 @@ pub(crate) struct AppManager {
     root: PathBuf,
     /// Who apps run as on the player. `None` in tests and headless.
     user: Option<User>,
-    /// Where the launcher listens. `None` in tests and headless: apps are then
-    /// Reborn's own children, of its own user.
-    launcher: Option<PathBuf>,
     running: Option<Running>,
     /// The buttons that went down in an app.
     input: AppInput,
@@ -302,8 +299,9 @@ impl AppManager {
             ("/data/apps".into(), user, key, storage)
         };
         let mut apps = Self::new(root.clone(), user);
-        apps.installer = Installer::new(Places::new(root, key, storage));
-        apps.launcher = (!headless).then(|| wire::SOCKET.into());
+        let mut places = Places::new(root, key, storage);
+        places.launcher = (!headless).then(|| wire::SOCKET.into());
+        apps.installer = Installer::new(places);
         apps
     }
 
@@ -314,7 +312,6 @@ impl AppManager {
             installer: Installer::new(Places::new(root.clone(), key, Vec::new())),
             root,
             user,
-            launcher: None,
             running: None,
             input: AppInput::default(),
             stage: Rc::default(),
@@ -381,7 +378,7 @@ impl AppManager {
     }
 
     fn way(&self) -> Option<Way<'_>> {
-        way(self.launcher.as_deref(), fsys::is_root())
+        way(self.installer.launcher(), fsys::is_root())
     }
 
     /// The app that `find` gave is not started after all.
@@ -863,6 +860,10 @@ impl AppManager {
                     ui.flash(format!("{name} removed"));
                     self.refresh = true;
                     redraw = true;
+                }
+                News::Earlier(outcome) => {
+                    app_installer::log_earlier(&outcome, log);
+                    self.refresh = true;
                 }
                 News::NotRemoved { id, why } => {
                     not_removed(ui, &id, &why, log);

@@ -2,28 +2,43 @@
 //!
 //! The main loop asks, and looks for news in the passes that it makes anyway:
 //! nothing here waits for the worker or wakes the loop.
-use mogrix_apphost::bundle::{Bundle, BundleError};
+//!
+//! `mogrix-appd` does the work if it is there: then the worker only checks the
+//! file, hands it over and waits for the answer.
+use crate::app_manager::{way, Way};
+use mogrix_apphost::bundle::{open_regular, Bundle, BundleError};
+use mogrix_apphost::client::{Connection, Heard};
 use mogrix_apphost::fsys;
 use mogrix_apphost::inbox::{waiting, Waiting};
 use mogrix_apphost::install::{install, remove, InstallError, Step, Target};
+use mogrix_apphost::sys;
 use mogrix_apphost::unpack::UnpackError;
+use mogrix_apphost::wire::{self, Answer, Outcome, Refused, Request};
 use reborn_observability::{Level, Observer};
 use serde_json::json;
 use std::{
     fmt, io,
+    os::fd::{AsFd, BorrowedFd},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
     },
     thread,
+    time::{Duration, Instant},
 };
 
 /// The key that apps for this player are signed with.
 pub(crate) const KEY: &str = "/usr/share/mogrix/app-key.pub";
 
+/// How long the launcher may take for an install or a removal.
+const WORK_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// How long it may take for a question.
+const ANSWER_LIMIT: Duration = Duration::from_secs(5);
+
 /// Where apps come from and go to.
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Places {
     /// Where the installed apps are.
     pub(crate) root: PathBuf,
@@ -31,6 +46,9 @@ pub(crate) struct Places {
     pub(crate) key: PathBuf,
     /// The storage folders whose `Apps` folders are looked in.
     pub(crate) storage: Vec<PathBuf>,
+    /// Where the launcher listens. `None` in tests and headless: Reborn then
+    /// does by itself what it would ask the launcher for.
+    pub(crate) launcher: Option<PathBuf>,
     pub(crate) free_space: fn(&Path) -> io::Result<u64>,
     #[cfg(test)]
     pub(crate) watch: Option<Watch>,
@@ -56,6 +74,7 @@ impl Places {
             root,
             key,
             storage,
+            launcher: None,
             free_space: fsys::free_space,
             #[cfg(test)]
             watch: None,
@@ -79,6 +98,10 @@ pub(crate) enum Failure {
     AppRunning,
     /// Another install or removal is under way.
     Underway,
+    /// The launcher did not do it.
+    Refused(Refused),
+    /// There is no launcher, or it ended.
+    NoLauncher(String),
     /// There is no worker: it could not be started, or it died.
     Worker(String),
 }
@@ -90,6 +113,8 @@ impl fmt::Display for Failure {
             Failure::Install(e) => e.fmt(f),
             Failure::AppRunning => f.write_str("the app is running"),
             Failure::Underway => f.write_str("another install or removal is under way"),
+            Failure::Refused(refused) => write!(f, "{:?}: {}", refused.reason, refused.why),
+            Failure::NoLauncher(why) => write!(f, "no launcher: {why}"),
             Failure::Worker(why) => write!(f, "no installer thread: {why}"),
         }
     }
@@ -102,9 +127,7 @@ impl Failure {
         let cut_short = |e: &io::Error| e.kind() == io::ErrorKind::UnexpectedEof;
         let full = |e: &io::Error| e.kind() == io::ErrorKind::StorageFull;
         match self {
-            Failure::Bundle(BundleError::Key(_) | BundleError::BadSignature) => {
-                "This app isn't signed for this player"
-            }
+            Failure::Bundle(BundleError::Key(_) | BundleError::BadSignature) => NOT_SIGNED,
             Failure::Bundle(
                 BundleError::TooShort | BundleError::WrongSize { .. } | BundleError::WrongHash,
             )
@@ -118,22 +141,34 @@ impl Failure {
             }
             Failure::Install(NoSpace { .. }) => NO_SPACE,
             Failure::Install(Io(e) | State(e) | Unpack(UnpackError::Io(e))) if full(e) => NO_SPACE,
-            Failure::AppRunning => "Close the app first",
-            _ => "Couldn't install the app",
+            Failure::AppRunning => APP_RUNNING,
+            Failure::Refused(refused) => refusal(refused.reason),
+            _ => NOT_INSTALLED,
         }
     }
 
     /// The same when an app was to be removed.
     pub(crate) fn remove_message(&self) -> &'static str {
         match self {
-            Failure::AppRunning => self.message(),
+            Failure::AppRunning => APP_RUNNING,
+            Failure::Refused(refused) if refused.reason == wire::Reason::AppRunning => APP_RUNNING,
             _ => "Couldn't remove the app",
         }
     }
 }
 
+/// What to say when the launcher does not install an app.
+fn refusal(reason: wire::Reason) -> &'static str {
+    // Not written yet.
+    let _ = reason;
+    NOT_INSTALLED
+}
+
+const NOT_SIGNED: &str = "This app isn't signed for this player";
 const DAMAGED: &str = "The file is damaged. Copy it again.";
 const NO_SPACE: &str = "Not enough space";
+const APP_RUNNING: &str = "Close the app first";
+const NOT_INSTALLED: &str = "Couldn't install the app";
 
 /// What the worker has done.
 pub(crate) enum News {
@@ -154,6 +189,8 @@ pub(crate) enum News {
         id: String,
         why: Failure,
     },
+    /// What became of the job that an earlier Reborn had not seen the end of.
+    Earlier(Outcome),
 }
 
 enum Job {
@@ -194,6 +231,8 @@ struct Shared {
     /// Reborn is ending.
     stop: AtomicBool,
     apps: Mutex<InUse>,
+    /// What the worker has asked the launcher, while it waits for the answer.
+    asked: Mutex<Weak<Connection>>,
 }
 
 /// The ids of the app that runs and of the one being installed or removed: never the same.
@@ -204,6 +243,10 @@ struct InUse {
 }
 
 impl Shared {
+    fn asked(&self) -> MutexGuard<'_, Weak<Connection>> {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn apps(&self) -> MutexGuard<'_, InUse> {
         self.apps.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -269,6 +312,19 @@ impl Installer {
     /// The storage folders that are looked in.
     pub(crate) fn storage(&self) -> &[PathBuf] {
         &self.places.storage
+    }
+
+    pub(crate) fn launcher(&self) -> Option<&Path> {
+        self.places.launcher.as_deref()
+    }
+
+    /// Not during an install or a removal.
+    #[cfg(test)]
+    pub(crate) fn set_launcher(&mut self, socket: PathBuf) {
+        let mut places = Places::clone(&self.places);
+        places.launcher = Some(socket);
+        self.places = Arc::new(places);
+        (self.worker, self.looking) = (None, false);
     }
 
     /// Looks for waiting files. They come as news.
@@ -343,6 +399,7 @@ impl Installer {
                         News::Waiting(_) => self.looking = false,
                         News::Installed { .. } | News::Failed { .. } => self.installing = None,
                         News::Removed(_) | News::NotRemoved { .. } => self.removing = None,
+                        News::Earlier(_) => {}
                     }
                     all.push(news);
                 }
@@ -388,8 +445,16 @@ impl Installer {
     /// anywhere, it leaves the old version or the new one. A removal is given
     /// up before it has begun, and otherwise goes on: cut off then, it leaves
     /// an app that is not listed, and files that its next install clears away.
+    ///
+    /// The launcher does the same once it is told, and keeps the outcome for the
+    /// next Reborn.
     pub(crate) fn stop(&mut self) -> Option<LastJob> {
         self.shared.stop.store(true, Ordering::Relaxed);
+        // Asked after this, the worker sees `stop`.
+        if let Some(asked) = self.shared.asked().upgrade() {
+            // The end of this process says it too.
+            let _ = asked.give_up();
+        }
         let news = self.worker.take()?.news;
         let file = self.installing.take();
         let what = file.map(Last::Install);
@@ -419,9 +484,18 @@ impl Installer {
             .spawn(move || {
                 // The music and the screen come first. `openssl` inherits this.
                 reborn_platform::lower_thread_priority();
+                let mut heard = false;
                 for job in todo {
                     #[cfg(test)]
                     places.at(Moment::Start);
+                    if !heard {
+                        // If it fails, the next job tries again.
+                        let earlier = earlier_outcome(&places);
+                        heard = earlier.is_ok();
+                        if let Ok(Some(outcome)) = earlier {
+                            let _ = done.send(News::Earlier(outcome));
+                        }
+                    }
                     let news = work(job, &places, &shared);
                     let sent = done.send(news);
                     #[cfg(test)]
@@ -452,8 +526,78 @@ fn work(job: Job, places: &Places, shared: &Shared) -> News {
     }
 }
 
+/// Whom to ask, or `None` if Reborn does the work itself.
+fn launcher(places: &Places) -> Result<Option<&Path>, Failure> {
+    // Not written yet.
+    let _ = (way(places.launcher.as_deref(), false), Way::Direct);
+    Ok(None)
+}
+
+/// The launcher's last word on `connection`.
+fn answer(connection: &Connection, limit: Duration) -> Result<Answer, Failure> {
+    let failed = |why: &str| Failure::NoLauncher(why.to_owned());
+    let until = Instant::now() + limit;
+    loop {
+        match connection.hear() {
+            Heard::Answer(Answer::Refused(refused)) => return Err(Failure::Refused(refused)),
+            Heard::Answer(answer) => return Ok(answer),
+            Heard::Gone => return Err(failed("it ended")),
+            Heard::Nothing => {}
+        }
+        let rest = until.saturating_duration_since(Instant::now());
+        if rest.is_zero() {
+            return Err(failed("it does not answer"));
+        }
+        sys::wait_readable(&[Some(connection.as_fd())], Some(rest))
+            .map_err(|error| failed(&error.to_string()))?;
+    }
+}
+
+/// Has the launcher do this. `stop` ends it.
+fn have_done(
+    socket: &Path,
+    request: &Request,
+    files: &[BorrowedFd<'_>],
+    shared: &Shared,
+) -> Result<Answer, Failure> {
+    let connection = Connection::ask(socket, request, files)
+        .map(Arc::new)
+        .map_err(|error| Failure::NoLauncher(error.to_string()))?;
+    *shared.asked() = Arc::downgrade(&connection);
+    if shared.stop.load(Ordering::Relaxed) {
+        let _ = connection.give_up();
+    }
+    answer(&connection, WORK_LIMIT)
+}
+
+fn unexpected(answer: &Answer) -> Failure {
+    Failure::NoLauncher(format!("it answered {answer:?}"))
+}
+
+/// What the launcher kept for this Reborn.
+fn earlier_outcome(places: &Places) -> Result<Option<Outcome>, Failure> {
+    let Some(socket) = launcher(places)? else {
+        return Ok(None);
+    };
+    let connection = Connection::ask(socket, &Request::last_outcome(), &[])
+        .map_err(|error| Failure::NoLauncher(error.to_string()))?;
+    match answer(&connection, ANSWER_LIMIT)? {
+        Answer::LastOutcome(outcome) => Ok(outcome),
+        other => Err(unexpected(&other)),
+    }
+}
+
 fn remove_app(id: &str, state: bool, places: &Places, shared: &Shared) -> Result<(), Failure> {
+    let launcher = launcher(places)?;
     let _updating = Updating::claim(shared, id).ok_or(Failure::AppRunning)?;
+    if let Some(socket) = launcher {
+        let id = id.to_owned();
+        let request = Request::remove(wire::Remove { id, state });
+        return match have_done(socket, &request, &[], shared)? {
+            Answer::Removed => Ok(()),
+            other => Err(unexpected(&other)),
+        };
+    }
     let mut hook = |step| {
         #[cfg(test)]
         places.at(Moment::Passed(step));
@@ -473,6 +617,9 @@ fn install_file(
     places: &Places,
     shared: &Shared,
 ) -> Result<(String, Option<io::Error>), Failure> {
+    if let Some(socket) = launcher(places)? {
+        return hand_over(file, socket, places, shared);
+    }
     // This checks the signature first. Nothing the file says is used before.
     let bundle = Bundle::open(file, &places.key).map_err(Failure::Bundle)?;
     let manifest = bundle.manifest();
@@ -493,6 +640,24 @@ fn install_file(
     };
     let installed = install(&bundle, &target, &mut hook).map_err(Failure::Install)?;
     Ok((manifest.name.clone(), installed.cleanup_failed))
+}
+
+/// Has the launcher install the file. It trusts nothing that is found here,
+/// which is for the owner: most of what can be wrong with a file is told
+/// without it, and the app does not start meanwhile.
+fn hand_over(
+    file: &Path,
+    socket: &Path,
+    places: &Places,
+    shared: &Shared,
+) -> Result<(String, Option<io::Error>), Failure> {
+    let manifest = Bundle::header(file, &places.key).map_err(Failure::Bundle)?;
+    let _updating = Updating::claim(shared, &manifest.id).ok_or(Failure::AppRunning)?;
+    let (package, _) = open_regular(file).map_err(Failure::Bundle)?;
+    match have_done(socket, &Request::install(), &[package.as_fd()], shared)? {
+        Answer::Installed { name, left_over } => Ok((name, left_over.map(io::Error::other))),
+        other => Err(unexpected(&other)),
+    }
 }
 
 /// Up to here an install has only made files of its own.
@@ -534,7 +699,7 @@ impl LastJob {
         let last = self
             .news
             .try_iter()
-            .find(|news| !matches!(news, News::Waiting(_)));
+            .find(|news| !matches!(news, News::Waiting(_) | News::Earlier(_)));
         let (level, event, message) = match last {
             Some(News::Installed { .. }) => (
                 Level::Info,
@@ -555,4 +720,36 @@ impl LastJob {
         };
         log.emit(level, "core", event, message, None, fields);
     }
+}
+
+/// Says in Reborn's log what became of an earlier Reborn's last job.
+pub(crate) fn log_earlier(outcome: &Outcome, log: &Observer) {
+    let app = outcome.removed.as_ref();
+    let (level, event, message, fields) = match (&*outcome.answer, app) {
+        (Answer::Installed { name, .. }, _) => (
+            Level::Info,
+            "app_installed",
+            "The app was installed after Reborn had ended",
+            json!({ "app": name }),
+        ),
+        (Answer::Removed, _) => (
+            Level::Info,
+            "app_removed",
+            "The app was removed after Reborn had ended",
+            json!({ "app": app }),
+        ),
+        (other, None) => (
+            Level::Warn,
+            "app_install_cut_off",
+            "An install failed after Reborn had ended",
+            json!({ "why": format!("{other:?}") }),
+        ),
+        (other, Some(_)) => (
+            Level::Warn,
+            "app_remove_cut_off",
+            "A removal failed after Reborn had ended",
+            json!({ "app": app, "why": format!("{other:?}") }),
+        ),
+    };
+    log.emit(level, "core", event, message, None, fields);
 }

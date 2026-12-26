@@ -433,7 +433,8 @@ fn a_player_without_root_starts_no_app() {
     player.apps = AppManager::for_reborn(&player.folder.0, false);
     player.apps.root = player.folder.0.clone();
     // There is no launcher here.
-    player.apps.launcher = Some(player.folder.0.join("appd.sock"));
+    let socket = player.folder.0.join("appd.sock");
+    player.apps.installer.set_launcher(socket);
     let refused = Change::Refused("Apps can't start right now".into());
     assert_eq!(player.launch("clock"), refused);
     assert!(!player.apps.app_open());
