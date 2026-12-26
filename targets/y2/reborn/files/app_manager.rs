@@ -108,9 +108,14 @@ enum Way<'a> {
 /// `launcher`: where one is to be, if there is to be one. `root`: Reborn is
 /// root. `None`: no app can start.
 fn way(launcher: Option<&Path>, root: bool) -> Option<Way<'_>> {
-    // Not written yet.
-    let _ = (launcher, root);
-    Some(Way::Direct)
+    let Some(socket) = launcher else {
+        return Some(Way::Direct);
+    };
+    match fs::symlink_metadata(socket) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => root.then_some(Way::Direct),
+        // Also one that cannot be looked at: asking it will tell.
+        _ => Some(Way::Launcher(socket)),
+    }
 }
 
 /// Why an app did not start.
@@ -1471,9 +1476,30 @@ fn stopped(name: &str) -> String {
 
 /// What to say when the launcher refuses to start an app.
 fn refusal(name: &str, reason: wire::Reason) -> String {
-    // Not written yet.
-    let _ = reason;
-    did_not_start(name)
+    use wire::Reason as R;
+    match reason {
+        // Another player's launcher, or one that is too busy to be asked.
+        R::NotThePlayer | R::Silent | R::Version => NO_START.into(),
+        R::Busy | R::Leftovers => STILL_CLOSING.into(),
+        R::NoSuchApp => NOT_INSTALLED.into(),
+        R::Updating => format!("{name} is being updated"),
+        // It ran until then.
+        R::SecondMessage => stopped(name),
+        // The last ones are of installing and removing, and never come here.
+        R::BadRequest
+        | R::BadFiles
+        | R::NotInManifest
+        | R::Failed
+        | R::AppRunning
+        | R::Underway
+        | R::NoKey
+        | R::NotSigned
+        | R::Damaged
+        | R::BadPackage
+        | R::NoSpace { .. }
+        | R::DiskFull
+        | R::Stopped => did_not_start(name),
+    }
 }
 
 /// For tests elsewhere that write or start a program.
