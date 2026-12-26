@@ -331,7 +331,7 @@ impl Session {
 
     /// How long nobody had used the app, if it was closed for that.
     pub fn unused(&self) -> Option<Duration> {
-        None // Not written yet.
+        self.unused
     }
 
     /// Does what can be done without waiting.
