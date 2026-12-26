@@ -91,14 +91,14 @@ text_replacements:
   # The guard keeps device paths and starting programs inside reborn-platform.
   # The host is the one other place that does both, so this test alone skips it.
   - file: app/reborn/tests/architecture_guard.rs
-    match: |2
-              if name.starts_with("crates/reborn-platform/") || name.starts_with("app/reborn/tests/") {
-    replace: |2
+    match: |2-
+              if name.starts_with("crates/reborn-platform/")
+    replace: |2-
               // mogrix-apphost starts the apps and sets up their process (/proc, /dev).
               if name.starts_with("crates/mogrix-apphost/") {
                   continue;
               }
-              if name.starts_with("crates/reborn-platform/") || name.starts_with("app/reborn/tests/") {
+              if name.starts_with("crates/reborn-platform/")
     expected_count: 1
   - file: app/reborn/Cargo.toml
     match: |
