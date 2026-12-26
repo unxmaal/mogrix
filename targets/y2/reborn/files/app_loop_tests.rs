@@ -524,7 +524,9 @@ fn hooks_are_applied() {
         ),
         (
             &main_loop,
-            "rt.apps_pass(); self.render(rt); self.wait(rt);",
+            "rt.apps_pass(); self.render(rt); \
+             if rt.graphics_recovery.given_up().is_some() { return ControlFlow::Break(()); } \
+             self.wait(rt);",
         ),
         (
             &main_loop,
