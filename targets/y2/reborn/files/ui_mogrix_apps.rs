@@ -27,6 +27,8 @@ pub struct WaitingRow {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// The file could not be checked. It is then not `trusted`.
+    pub unchecked: bool,
     /// The file's length in bytes.
     pub size: u64,
 }
@@ -58,6 +60,10 @@ pub struct AppsView {
     pub refresh_wanted: bool,
     /// Until then Select does nothing: what it was meant for has just gone.
     pub(crate) settling: Option<Instant>,
+    /// The keys of the waiting files already found: none of these is new.
+    seen: Vec<String>,
+    /// Apps was opened and nothing has been pressed since.
+    untouched: bool,
     /// Open while the context menu is, for `QUESTION`.
     pub(crate) question: Option<Question>,
 }
@@ -104,26 +110,22 @@ pub(crate) fn with_apps(mut rows: Vec<Item>, has_apps: bool) -> Vec<Item> {
     rows
 }
 
-/// The Apps screen: a row for each app and then for each file to install, or a line saying there
-/// is none.
+/// The Apps screen: a row for each file to install, first so that it is seen, and then for each
+/// app, or a line saying there is none.
 pub(crate) fn page(ui: &Ui) -> pages::Page {
     let apps = &ui.apps;
     let mut rows: Vec<Item> = apps
-        .list
-        .iter()
-        .map(|a| {
-            let state = if apps.removing.as_ref() == Some(&a.id) {
-                "Removing…".to_owned()
-            } else {
-                shown_version(ui, a)
-            };
-            pages::row(&a.name, &format!("app:{}", a.id), state)
-        })
+        .offered()
+        .map(|w| pages::row(&w.name, &file_key(w), apps.offer(w)))
         .collect();
-    rows.extend(
-        apps.offered()
-            .map(|w| pages::row(&w.name, &file_key(w), apps.offer(w))),
-    );
+    rows.extend(apps.list.iter().map(|a| {
+        let state = if apps.removing.as_ref() == Some(&a.id) {
+            "Removing…".to_owned()
+        } else {
+            shown_version(ui, a)
+        };
+        pages::row(&a.name, &format!("app:{}", a.id), state)
+    }));
     if rows.is_empty() {
         return pages::Page::hero("No Apps", "Installed apps show up here.");
     }
@@ -374,6 +376,9 @@ impl AppsView {
         if self.installing.as_ref() == Some(&file.path) {
             return "Installing…".into();
         }
+        if file.unchecked {
+            return "Not checked yet".into();
+        }
         if !file.trusted {
             return "Not signed".into();
         }
@@ -419,13 +424,18 @@ impl AppsView {
     }
 
     /// Whether this press was meant for something that has just gone.
-    pub(crate) fn drops(&self, action: Action) -> bool {
-        matches!(action, Action::Select | Action::ContextMenu)
-            && self.settling.is_some_and(|until| Instant::now() < until)
+    pub(crate) fn drops(&mut self, action: Action) -> bool {
+        let dropped = matches!(action, Action::Select | Action::ContextMenu)
+            && self.settling.is_some_and(|until| Instant::now() < until);
+        // A dropped press was a press all the same.
+        self.untouched &= !dropped;
+        dropped
     }
 
-    /// An app installed over SSH shows up on the next visit to Home or Apps.
+    /// After each press. An app installed over SSH shows up on the next visit to Home or Apps.
     pub(crate) fn screen_changed(&mut self, before: Screen, after: Screen) {
+        // Only from Home is it opened: Back and an app's end return to it.
+        self.untouched = before == Screen::Home && after == Screen::Apps;
         if before != after && matches!(after, Screen::Home | Screen::Apps) {
             self.refresh_wanted = true;
         }
@@ -452,8 +462,8 @@ impl Ui {
     }
 
     /// Changes what is listed, and keeps the row in focus on Home and Apps, also where they wait
-    /// for Back. A menu or question goes with what it is about. If either has gone, a press that
-    /// was meant for it does nothing.
+    /// for Back, unless a new file takes the mark. A menu or question goes with what it is about.
+    /// If either has gone, or the mark has moved, a press that was meant for it does nothing.
     fn change_apps(&mut self, m: &mut AppModel, change: impl FnOnce(&mut AppsView)) {
         let keys = |ui: &Ui, m: &AppModel| {
             let shelves = ui.home_shelves(&m.library.tracks);
@@ -499,9 +509,38 @@ impl Ui {
         if gone {
             Self::close_modal(m);
         }
-        if gone || !same {
+        let moved = self.mark_new(m);
+        if gone || !same || moved {
             self.apps.settling = Some(Instant::now() + SETTLE);
         }
+    }
+
+    /// Marks the first file not found before: where Apps will be opened, or on it while nothing
+    /// has been pressed. True if the mark moved under the owner's eyes.
+    fn mark_new(&mut self, m: &mut AppModel) -> bool {
+        let apps = &mut self.apps;
+        // The files' rows come first, so this is the row's place.
+        let new = apps
+            .offered()
+            .position(|w| !apps.seen.contains(&file_key(w)));
+        apps.seen = apps.waiting.iter().map(file_key).collect();
+        let Some(at) = new else {
+            return false;
+        };
+        let nav = &mut m.navigation;
+        if m.screen != Screen::Apps {
+            nav.remembered.retain(|f| f.screen != Screen::Apps);
+            nav.remembered.push(NavigationFrame {
+                screen: Screen::Apps,
+                focus: at,
+                scroll: 0,
+                filter: String::new(),
+            });
+        } else if apps.untouched {
+            nav.scroll = 0;
+            return std::mem::replace(&mut nav.focus, at) != at;
+        }
+        false
     }
 
     /// Select on a row of the Apps screen: starts the app, or asks about the file. Asked before
@@ -516,7 +555,9 @@ impl Ui {
         }
         let file = self.apps.offered().find(|w| file_key(w) == key).cloned();
         if let Some(file) = file {
-            if !file.trusted {
+            if file.unchecked {
+                self.flash("Could not check this file. Go to Home and open Apps again.");
+            } else if !file.trusted {
                 self.flash("This app isn't signed for this player");
             } else if self.apps.busy() {
                 self.flash(self.apps.busy_line());

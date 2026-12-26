@@ -1361,7 +1361,17 @@ One worker at a time. Rules go in `targets/y2/reborn/transform.yaml`, and logic 
 - Red: `a_check_that_fails_is_unchecked_not_untrusted` (an `openssl` that cannot start, one that is killed and one that is too slow, and a key that cannot be read, give `Trust::Unchecked`; a wrong signature still gives `Untrusted`), `an_unchecked_file_is_looked_at_again` (the first look finds it unchecked: another look comes by itself after 5 seconds, at most 3 in a row, and a good result shows Update), `an_unchecked_file_says_so` (the row says "Not checked yet", and Select says "Could not check this file. Go to Home and open Apps again.")
 - Fails with: the file is listed as "Not signed"
 - Green: `check` in `inbox.rs` maps every `BundleError` other than a bad signature or a manifest that cannot be used to `Trust::Unchecked`, and nothing the file says of itself is shown for it either. It can never be installed from that row. While testing image G in the emulator, a good update was once shown as "Not signed"; `openssl` has 5 seconds, and a timeout was labelled the same way. The cause of that one case was not proven.
-- Test: `cd targets/y2/apphost && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --offline --test inbox && cd ../../.. && uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn-ui mogrix_apps && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
+- Test: `cd targets/y2/apphost && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --offline --features testkit --test inbox && cd ../../.. && uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn-ui mogrix_apps && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_`
+
+### R37 A new file is marked when Apps opens
+- Kind: code
+- Who: sonnet
+- Needs: R35, R36
+- Files: `targets/y2/reborn/files/ui_mogrix_apps.rs`, `targets/y2/reborn/files/ui_mogrix_apps_install_tests.rs`
+- Red: `a_new_file_is_marked_when_apps_opens` (nine apps, the ninth was marked when Apps was left; on Home a file is found; Apps opens with the file marked and the list at its top), `a_file_found_just_after_opening_is_marked` (the file is found after Apps opened and before the first press: it is marked), `a_file_found_after_a_press_moves_nothing` (one turn of the wheel, then a file is found: the same app stays marked, as in `the_marked_row_stays_marked_when_a_file_appears`), `a_file_seen_before_is_not_marked_again` (Apps is left with an app marked and opened again with the same file waiting: the app is marked)
+- Fails with: the ninth app is marked
+- Green: `change_apps` knows which offered files are new. While Apps is not shown, it points the remembered place of Apps at the first new one. While Apps is shown and nothing was pressed since it opened, it marks that file. A file is new once: its key is kept until the file is gone. Coming back from a game is not an opening: the game's row stays marked. Found by R35: the row left behind stays marked, so with nine apps the new row at the top can be off the screen.
+- Test: `uv run mogrix y2 reborn && cd /mnt/build/y2/ours/Y2Reborn && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn-ui mogrix_apps && cargo +1.99.0 test --target-dir /mnt/build/y2/target-reborn --locked --offline -p reborn app_journey`
 
 ### R30 An app names its key file
 - Kind: code
