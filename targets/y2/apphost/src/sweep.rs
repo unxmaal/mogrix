@@ -143,7 +143,16 @@ impl Processes for Proc {
 /// What came of opening a process, `None` if it has gone.
 fn opened<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {
-        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+        // The second is for one that is reaped just as its number is looked up,
+        // which later kernels say with the third.
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ESRCH | libc::EINVAL | libc::ENOENT)
+            ) =>
+        {
+            Ok(None)
+        }
         result => result.map(Some),
     }
 }
