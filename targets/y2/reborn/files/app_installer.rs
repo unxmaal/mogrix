@@ -159,9 +159,28 @@ impl Failure {
 
 /// What to say when the launcher does not install an app.
 fn refusal(reason: wire::Reason) -> &'static str {
-    // Not written yet.
-    let _ = reason;
-    NOT_INSTALLED
+    use wire::Reason as R;
+    match reason {
+        R::NoKey | R::NotSigned => NOT_SIGNED,
+        R::Damaged => DAMAGED,
+        R::NoSpace { .. } | R::DiskFull => NO_SPACE,
+        R::AppRunning => APP_RUNNING,
+        R::BadPackage
+        | R::Underway
+        | R::Stopped
+        | R::Failed
+        | R::NotThePlayer
+        | R::Silent
+        | R::Version
+        | R::BadRequest
+        | R::BadFiles
+        | R::SecondMessage
+        | R::Busy
+        | R::NoSuchApp
+        | R::NotInManifest
+        | R::Leftovers
+        | R::Updating => NOT_INSTALLED,
+    }
 }
 
 const NOT_SIGNED: &str = "This app isn't signed for this player";
@@ -528,9 +547,11 @@ fn work(job: Job, places: &Places, shared: &Shared) -> News {
 
 /// Whom to ask, or `None` if Reborn does the work itself.
 fn launcher(places: &Places) -> Result<Option<&Path>, Failure> {
-    // Not written yet.
-    let _ = (way(places.launcher.as_deref(), false), Way::Direct);
-    Ok(None)
+    match way(places.launcher.as_deref(), fsys::is_root()) {
+        Some(Way::Launcher(socket)) => Ok(Some(socket)),
+        Some(Way::Direct) => Ok(None),
+        None => Err(Failure::NoLauncher("it is not there".to_owned())),
+    }
 }
 
 /// The launcher's last word on `connection`.
