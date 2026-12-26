@@ -1,3 +1,58 @@
 #!/bin/sh
-# Not written yet.
-exit 1
+# The app launcher (mogrix), which starts apps for a player that is not root.
+# Nothing waits for it: without it the player runs, but no app starts.
+set -u
+folder=/run/mogrix
+pidfile=/run/y2/apps-supervisor.pid
+supervisor=/usr/libexec/y2/platform-supervise
+launcher=/usr/sbin/mogrix-appd
+
+# Sets pid. False if the number in the file is no longer the supervisor's.
+supervised() {
+    pid=
+    [ ! -r "$pidfile" ] || read -r pid <"$pidfile" || :
+    case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+    { tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null | grep -qF "$supervisor apps "
+}
+
+launcher_runs() { start-stop-daemon -K -t -q -x "$launcher" >/dev/null 2>&1; }
+
+start() {
+    [ ! -e /data/system/platform/maintenance-pending ] || return 1
+    mountpoint -q /data || return 1
+    ! supervised || return 0
+    # The socket's folder: root makes files in it, and the player gets through.
+    umask 027
+    mkdir -p "$folder" && chown 0:991 "$folder" && chmod 0750 "$folder" || return 1
+    start-stop-daemon -S -b -m -p "$pidfile" -x "$supervisor" -- apps mogrix-appd
+}
+
+stop() {
+    # The supervisor first, so that it starts no other launcher. In the pause
+    # after a failed start it hears nothing, and is then killed.
+    if supervised; then
+        kill -TERM "$pid" 2>/dev/null || :
+        tries=10
+        while supervised; do
+            [ "$tries" -gt 0 ] || { kill -KILL "$pid" 2>/dev/null || :; break; }
+            tries=$((tries - 1))
+            sleep 0.1
+        done
+    fi
+    # The launcher ends its app, which takes a moment. It has been told by the
+    # supervisor, if that was there.
+    tries=70
+    while launcher_runs; do
+        [ "$tries" -gt 0 ] || { echo 'mogrix-appd does not end' >&2; return 1; }
+        start-stop-daemon -K -q -x "$launcher" >/dev/null 2>&1 || :
+        tries=$((tries - 1))
+        sleep 0.1
+    done
+}
+
+case "${1:-}" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop && start ;;
+    *) exit 2 ;;
+esac
