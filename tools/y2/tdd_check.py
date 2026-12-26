@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -348,6 +349,19 @@ def _names(pattern: re.Pattern[str], output: str) -> list[str]:
     return names
 
 
+def _lines_about(names: Iterable[str], output: str) -> str:
+    """The lines that name each test, with two after them: a result can be
+    missing because other output cut its line in two."""
+    lines = output.splitlines()
+    wanted: set[int] = set()
+    for name in names:
+        short = name.rsplit("::", 1)[-1]
+        for at, line in enumerate(lines):
+            if short in line:
+                wanted.update(range(at, min(at + 3, len(lines))))
+    return "\n".join(lines[at] for at in sorted(wanted)[:60])
+
+
 def _check_red(status: int, output: str) -> tuple[list[str], list[str]]:
     """Refuse a bad red run. Return the failed and the passed tests."""
     if status == 0:
@@ -405,6 +419,7 @@ def check(
         raise CheckError(
             "failed or passed at red but not passed at green: "
             + ", ".join(sorted(missing))
+            + f"\n{_lines_about(missing, output)}"
         )
     return already
 
