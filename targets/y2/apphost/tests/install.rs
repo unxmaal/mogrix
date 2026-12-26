@@ -1,5 +1,8 @@
 #![cfg(feature = "testkit")]
 
+#[path = "common/root.rs"]
+mod root;
+
 use mogrix_apphost::bundle::Bundle;
 use mogrix_apphost::fsys::{free_space, Lock};
 use mogrix_apphost::install::{install, remove, InstallError, Installed, Step, Target, RESERVE};
@@ -7,6 +10,7 @@ use mogrix_apphost::manifest::Manifest;
 use mogrix_apphost::spawn::User;
 use mogrix_apphost::testkit::{Builder, TestKey};
 use mogrix_apphost::unpack::UnpackError;
+use root::as_root;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{chown, lchown, symlink, MetadataExt, PermissionsExt};
@@ -19,7 +23,6 @@ use std::time::{Duration, Instant};
 const ID: &str = "testapp";
 const LIMIT: Duration = Duration::from_secs(10);
 const PLENTY: u64 = 1 << 40;
-const INSIDE: &str = "INSTALL_ROOT_FOLDER";
 
 /// One release of the test app.
 struct Release {
@@ -281,44 +284,6 @@ fn state_folder_belongs_to_the_app_user() {
     assert!(!exists(&other.app().join("current")));
     assert_eq!(names(&other.root()), [".lock", "state"]);
     assert_eq!(names(&other.root().join("state")), Vec::<String>::new());
-}
-
-/// Runs `test` again as root of a new namespace, or returns the folder if this
-/// already is that run. As `tests/spawn_root.rs` does.
-fn as_root(test: &str) -> Option<PathBuf> {
-    if let Some(folder) = std::env::var_os(INSIDE) {
-        return Some(folder.into());
-    }
-    let folder = std::env::temp_dir().join(format!("install-root-{}", std::process::id()));
-    fs::create_dir(&folder).unwrap();
-    let output = Command::new("timeout")
-        .args(["-k", "1", "30", "unshare", "--map-auto", "--map-root-user"])
-        .args(["--mount", "--pid", "--fork", "--mount-proc", "--kill-child"])
-        .args([
-            "sh",
-            "-c",
-            "mount -t tmpfs -o mode=755 y2 \"$1\" && shift && exec \"$@\"",
-        ])
-        .arg("sh")
-        .arg(&folder)
-        .arg(std::env::current_exe().unwrap())
-        .args(["--exact", test, "--nocapture"])
-        .env(INSIDE, &folder)
-        .output()
-        .unwrap();
-    fs::remove_dir(&folder).unwrap();
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    // A name that matches no test would also succeed.
-    assert!(
-        output.status.success() && text.contains("1 passed"),
-        "{}: {text}",
-        output.status
-    );
-    None
 }
 
 #[test]
