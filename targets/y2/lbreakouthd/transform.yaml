@@ -257,13 +257,22 @@ text_replacements:
 
   # The player's display does not hold a program back, so the menu waits
   # whatever the frame limit says, or it would empty the battery. It does not
-  # wait while input is queued: the loop takes one event each time, and a turn
-  # of the wheel is many.
+  # wait or draw while input is queued: the loop takes one event each time, and
+  # a turn of the wheel is many. mogrix/mogrix_pace.h sees to it that it still
+  # draws when that never ends.
   - file: src/view.cpp
     match: |
+      		/* render */
+      		renderMenu();
+      		SDL_RenderPresent(mrc);
       		if (config.fps)
       			SDL_Delay(10);
     replace: |
+      		/* render */
+      		if (!pace.drawNow())
+      			continue;
+      		renderMenu();
+      		SDL_RenderPresent(mrc);
       		SDL_PumpEvents();
       		if (!SDL_HasEvents(SDL_FIRSTEVENT, SDL_LASTEVENT))
       			SDL_Delay(16);
@@ -294,6 +303,7 @@ text_replacements:
       #include "view.h"
     replace: |
       #include "view.h"
+      #include "../libgame/mogrix/mogrix_pace.h"
       #include "../libgame/mogrix/mogrix_quit.h"
     expected_count: 1
 
@@ -302,6 +312,7 @@ text_replacements:
       #include "sdl.h"
     replace: |
       #include "sdl.h"
+      #include "../libgame/mogrix/mogrix_pace.h"
       #include "../libgame/mogrix/mogrix_quit.h"
     expected_count: 1
 
@@ -407,6 +418,7 @@ text_replacements:
       		/* handle events */
       		newEvent = false;
     replace: |
+      	MogrixPace pace;
       	while (!quitReceived && !mogrix_quit_asked()) {
       		/* handle events */
       		newEvent = false;
@@ -457,12 +469,25 @@ text_replacements:
       				case SDL_SCANCODE_ESCAPE: /* ESC = cancel */
     replace: |
       	SDL_StartTextInput();
+      	MogrixPace pace;
       	while (!done && !mogrix_quit_asked()) {
       		if (SDL_PollEvent(&event)) {
       			switch (event.type) {
       			case SDL_KEYDOWN:
       				switch (event.key.keysym.scancode) {
       				case SDL_SCANCODE_ESCAPE: /* ESC = cancel */
+    expected_count: 1
+
+  # As in the menu, a turn of the wheel must not hold up the answer.
+  - file: src/sdl.cpp
+    match: |
+      		SDL_Delay(20);
+      		sshot.copy();
+    replace: |
+      		if (!done && !pace.drawNow())
+      			continue;
+      		SDL_Delay(20);
+      		sshot.copy();
     expected_count: 1
 
   - file: src/sdl.cpp
