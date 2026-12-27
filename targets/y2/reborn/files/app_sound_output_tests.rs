@@ -531,6 +531,42 @@ fn darken(reborn: &mut Reborn) {
 }
 
 #[test]
+fn a_press_of_the_headphones_for_an_app_is_logged_and_not_reborns() {
+    let mut rig = Rig::heard(At::Bluetooth);
+    let file = rig.reborn.rt.root.join("apps/state/clock/messages");
+    let told = |_: &Reborn| {
+        let messages = fs::read_to_string(&file).unwrap_or_default();
+        messages.lines().any(|line| line == "KEY 3 1")
+    };
+    assert!(!told(&rig.reborn));
+    let rt = &mut rig.reborn.rt;
+    assert_eq!(rt.remote_button(RemoteAction::Toggle), Ok(()));
+    let events = rt.log.events(1000, Some("bluetooth"), None, None);
+    let presses = events.iter().filter(|e| e.event == "remote_press");
+    let buttons: Vec<_> = presses.map(|e| e.fields["button"].clone()).collect();
+    assert_eq!(buttons, ["Toggle"]);
+    rig.reborn.until("Play/Pause in the app", told);
+}
+
+#[test]
+fn that_wifi_went_off_is_said_after_the_app() {
+    let mut rig = Rig::heard(At::Bluetooth);
+    let rt = &mut rig.reborn.rt;
+    rt.ui.notice.clear();
+    rt.wifi_alone_untold = true;
+    // The app's picture covers what Reborn says.
+    rt.wifi_alone_tick(Instant::now());
+    assert_eq!(rt.ui.notice, "");
+    assert!(rt.wifi_alone_untold);
+    rt.apps.close(Instant::now());
+    rig.reborn.until("no app", |r| !r.rt.apps.app_open());
+    let rt = &mut rig.reborn.rt;
+    rt.wifi_alone_tick(Instant::now());
+    assert_eq!(rt.ui.notice, "Wi-Fi off: no network found");
+    assert!(!rt.wifi_alone_untold);
+}
+
+#[test]
 fn a_media_key_brings_wifi_back() {
     type Key = fn(&mut Runtime);
     let ways: [(&str, Key); 3] = [

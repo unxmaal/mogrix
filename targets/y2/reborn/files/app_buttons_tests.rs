@@ -563,14 +563,15 @@ fn input_hooks_are_applied() {
 fn media_hooks_are_applied() {
     let main_loop = code(include_str!("main_loop.rs"));
     for hook in [
-        // Before Reborn asks what its own music is doing.
-        "if rt.app_remote(request) { continue; } \
-         if let Some(action) = request.semantic(&rt.model) {",
         "let effect = if rt.app_action(action) { Effect::None } else { \
          rt.ui.model_action(&mut rt.model, action) };",
     ] {
         assert_eq!(main_loop.matches(hook).count(), 1, "{hook}");
     }
+    let remote = code(include_str!("runtime/remote.rs"));
+    // After it is logged, before Reborn does it itself.
+    let hook = "); if self.app_remote(button) { return Ok(()); } match action {";
+    assert_eq!(remote.matches(hook).count(), 1, "{hook}");
     let idle = code(include_str!("runtime/idle.rs"));
     for hook in [
         "PlaybackAction::Next if self.app_action(reborn_core::Action::NextTrack) => Ok(()),",
