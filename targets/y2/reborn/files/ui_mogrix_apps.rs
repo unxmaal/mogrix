@@ -132,8 +132,9 @@ pub(crate) fn page(ui: &Ui) -> pages::Page {
     pages::Page::rows(rows)
 }
 
+/// Names that are not UTF-8 can be shown alike, so the path is written with its bytes escaped.
 fn file_key(file: &WaitingRow) -> String {
-    format!("{FILE}{}", file.path.display())
+    format!("{FILE}{:?}", file.path)
 }
 
 /// The version as far as it leaves the name whole: a held Select shows all of it.

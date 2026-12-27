@@ -144,7 +144,7 @@ impl Reborn {
             .file("share/version", version.as_bytes())
             .write(&self.key, &path)
             .unwrap();
-        format!("run:{}", path.display())
+        format!("run:{path:?}")
     }
 
     /// The manager's part of a pass of the main loop.
