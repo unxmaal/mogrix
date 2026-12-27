@@ -1410,7 +1410,7 @@ fn music(effect: &Effect) -> Option<Action> {
 fn not_installed(ui: &mut Ui, file: &Path, why: &Failure, log: &Observer) {
     let message = why.message();
     ui.flash(message);
-    let fields = json!({"file": file, "why": why.to_string()});
+    let fields = json!({"file": file.to_string_lossy(), "why": why.to_string()});
     log.emit(
         Level::Warn,
         "core",

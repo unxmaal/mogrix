@@ -707,7 +707,7 @@ impl LastJob {
     pub(crate) fn log(&self, log: &Observer) {
         let (mut fields, cut_off, message) = match &self.what {
             Last::Install(file) => (
-                json!({ "file": file }),
+                json!({ "file": file.to_string_lossy() }),
                 "app_install_cut_off",
                 "Reborn ended during an install",
             ),
