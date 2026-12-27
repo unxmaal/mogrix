@@ -1028,17 +1028,26 @@ text_replacements:
                   return Ok(());
               }
     expected_count: 1
-  # Media buttons for an app that has sound (task N7), where they come past `app_input`: from
-  # Bluetooth headphones and from the control socket.
-  - file: app/reborn/src/main_loop.rs
+  # Reborn's words are under an app's picture and gone before it is: said after the app.
+  - file: app/reborn/src/runtime/wifi_alone.rs
     match: |2
-                      if let Some(action) = request.semantic(&rt.model) {
+              if self.wifi_alone_untold && !self.model.screen_off {
     replace: |2
-                      // Whatever Reborn's own music is doing (mogrix).
-                      if rt.app_remote(request) {
-                          continue;
-                      }
-                      if let Some(action) = request.semantic(&rt.model) {
+              if self.wifi_alone_untold && !self.model.screen_off && !self.apps.app_open() {
+    expected_count: 1
+  # Media buttons for an app that has sound (task N7), where they come past `app_input`: from
+  # Bluetooth headphones, once Reborn has logged them, and from the control socket.
+  - file: app/reborn/src/runtime/remote.rs
+    match: |2
+              match action {
+                  Some(action) => self.remote(action),
+    replace: |2
+              // Whatever Reborn's own music is doing (mogrix).
+              if self.app_remote(button) {
+                  return Ok(());
+              }
+              match action {
+                  Some(action) => self.remote(action),
     expected_count: 1
   - file: app/reborn/src/main_loop.rs
     match: |2
