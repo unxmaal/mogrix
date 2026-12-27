@@ -49,6 +49,17 @@ def cargo(tree: Path, *args: str) -> str:
     return done.stdout
 
 
+def test_no_rule_names_reborns_version():
+    """Every release of Reborn changes it, and a rule naming it then no longer applies."""
+    rules = yaml.safe_load((PIN.parent / "transform.yaml").read_text())
+    named = [
+        rule["file"]
+        for rule in rules["text_replacements"]
+        if "1.0.0-beta" in rule["match"] + rule["replace"]
+    ]
+    assert named == []
+
+
 def git(repository: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(repository), *args],
