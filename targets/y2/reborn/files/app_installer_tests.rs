@@ -476,7 +476,13 @@ fn result_message_for_each_error() {
     ];
     for key in keys {
         shop.set_places(|places| places.key = key);
-        assert_eq!(shop.install(&good), NOT_SIGNED);
+        let told = shop.install(&good);
+        assert_eq!(
+            told,
+            NOT_SIGNED,
+            "{:?}",
+            shop.logged("app_not_installed").last()
+        );
     }
     shop.set_places(|places| places.free_space = |_| Ok(96 << 20));
     assert_eq!(shop.install(&good), NO_SPACE);
@@ -605,7 +611,11 @@ fn an_app_does_not_start_while_it_is_updated() {
         shop.gate.open();
         shop.until("the result", |s| s.player.ui.apps.installing.is_none());
         assert_eq!(shop.player.ui.notice, "Clock installed");
-        assert_eq!(shop.player.model.screen, Screen::AppRunning);
+        let events = shop.log.events(100, None, None, None).into_iter();
+        let why: Vec<_> = events
+            .map(|e| format!("{} {}", e.event, e.fields))
+            .collect();
+        assert_eq!(shop.player.model.screen, Screen::AppRunning, "{why:?}");
         shop.request(AppsRequest::Close);
         shop.until("the end", |s| !s.player.apps.app_open());
     }
