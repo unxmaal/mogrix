@@ -537,7 +537,12 @@ def test_mines_clock_wakes_once_a_second(tmp_path):
         open_game(sim, home, NET)
         time.sleep(0.5)
         assert rate(sim) == 0, "it wakes by itself with nothing to do"
+        # Hidden, it saves, and each wait for the disk counts as a wakeup. The
+        # last file it writes is the one that names the game.
+        last = home / "current"
+        saved = last.stat().st_mtime_ns
         sim.visible(False)
+        wait_until("save", lambda: last.stat().st_mtime_ns != saved)
         time.sleep(0.5)
         assert rate(sim) == 0, "it wakes by itself while hidden"
         sim.visible(True)
