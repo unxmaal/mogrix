@@ -17,7 +17,7 @@ def test_the_allowance_names_only_what_our_rules_touch():
     rules = yaml.safe_load((RULES / "transform.yaml").read_text())
     added = {a["to"]: RULES / a["from"] for a in rules["add_files"]}
     assert PLACE in added, "our rules add no code-quality allowance"
-    ours = [*added, *(r["file"] for r in rules["replacements"])]
+    ours = [*added, *(r["file"] for r in rules["text_replacements"])]
     crates = {"reborn/" + place.split("/")[1] for place in ours if place.count("/") > 1}
     counts = json.loads(added[PLACE].read_text())
     for metric, places in counts.items():

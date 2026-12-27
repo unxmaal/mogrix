@@ -13,6 +13,9 @@ add_files:
   - from: ../apphost
     to: crates/mogrix-apphost
     exclude: [Cargo.lock, target]
+  # What our code adds to the counts of Y2Linux's code-quality.py.
+  - from: files/code-quality-extra.json
+    to: tools/code-quality-extra.json
   # Shared types for apps (task R3).
   - from: files/core_mogrix_apps.rs
     to: crates/reborn-core/src/core_mogrix_apps.rs

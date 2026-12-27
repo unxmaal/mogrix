@@ -1,0 +1,21 @@
+{
+ "allow": {
+  "reborn/mogrix-apphost": 2
+ },
+ "json_lookups": {
+  "Y2Reborn/app/reborn/src/app_installer.rs": 1,
+  "Y2Reborn/app/reborn/src/app_sound.rs": 2,
+  "Y2Reborn/crates/mogrix-apphost/src/testkit.rs": 2
+ },
+ "long_lines": {
+  "Y2Reborn/crates/mogrix-apphost/src/bin/mogrix-testapp.rs": 1,
+  "Y2Reborn/crates/mogrix-apphost/src/inbox.rs": 1,
+  "Y2Reborn/crates/mogrix-apphost/src/testkit.rs": 1
+ },
+ "unsafe": {
+  "reborn/mogrix-apphost": 89
+ },
+ "unwrap": {
+  "reborn/reborn": 2
+ }
+}
