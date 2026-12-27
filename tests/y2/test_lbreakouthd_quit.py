@@ -35,6 +35,7 @@ from tests.y2.lbhelpers import (
     select,
     start_level,
     turn,
+    turn_without_a_pause,
     wait_darkened,
     wait_first_picture,
     wait_for_picture,
@@ -90,6 +91,44 @@ def test_back_pauses_and_back_again_resumes(tmp_path):
             save_picture(sim, "L7", "quit-prompt", prompt)
             press_back(sim)
             wait_running(sim, level)
+
+
+def pictures_of_the_prompt(sim, level, clicks):
+    """Pictures of the prompt drawn after `clicks` at once and then Back."""
+    press_back(sim)
+    prompt = wait_darkened(sim, level)
+    pictures, take = [], sim._take_frame
+
+    def keep(buffer):
+        take(buffer)
+        pictures.append(sim._latest)
+
+    sim._take_frame = keep  # every picture: wait_frame may miss some
+    for _ in range(abs(clicks)):
+        sim.wheel(1 if clicks > 0 else -1)
+    press_back(sim)
+    wait_running(sim, level)
+    del sim._take_frame
+    return next(i for i, picture in enumerate(pictures) if picture != prompt)
+
+
+def test_the_prompt_answers_at_once_after_many_clicks(tmp_path):
+    with game(tmp_path / "home") as sim:
+        level = start_level(sim)
+        one = pictures_of_the_prompt(sim, level, 1)
+        many = pictures_of_the_prompt(sim, level, 21)
+    # The prompt waits 20 ms before each picture: one for each of the 40 extra
+    # events would make the answer 0.8 s late.
+    print(f"pictures: {one} for one click, {many} for 21")
+    assert many - one <= 10
+
+
+def test_the_prompt_still_draws_while_the_wheel_never_rests(tmp_path):
+    with game(tmp_path / "home") as sim:
+        at_the_quit_prompt(sim)
+        pictures = turn_without_a_pause(sim, 2)
+    print(f"pictures in 2 s: {pictures}")
+    assert pictures >= 10
 
 
 def test_back_then_select_leaves_the_game(tmp_path):
@@ -208,6 +247,15 @@ def behind_a_turn_of_the_wheel(sim):
     sim.wheel(100)  # two hundred events, one of which a frame takes
 
 
+def while_the_wheel_never_rests(sim):
+    turn_without_a_pause(sim, 1)
+
+
+def at_the_prompt_while_the_wheel_never_rests(sim):
+    at_the_quit_prompt(sim)
+    turn_without_a_pause(sim, 1)
+
+
 def in_the_fade_to_a_level(sim):
     choose(sim, 0)  # New Game
     menu = wait_menu(sim)
@@ -280,6 +328,8 @@ def a_last_life(home):
 MOMENTS = {
     in_a_menu: nothing,
     behind_a_turn_of_the_wheel: nothing,
+    while_the_wheel_never_rests: nothing,
+    at_the_prompt_while_the_wheel_never_rests: nothing,
     in_the_fade_to_a_level: nothing,
     while_select_is_still_held: nothing,
     in_play: nothing,

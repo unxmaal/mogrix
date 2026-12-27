@@ -16,6 +16,7 @@ from tests.y2.lbhelpers import (
     quit_game,
     read_config,
     save_picture,
+    turn_without_a_pause,
     wait_menu,
 )
 
@@ -127,3 +128,40 @@ def test_many_clicks_at_once_are_handled_within_a_few_frames(tmp_path):
     many = seconds_to_quit(tmp_path / "many", [10, -10, -1])
     # A wait of 16 ms after each of the 40 extra events would add 0.64 s.
     assert many - one < 0.25
+
+
+def pictures_to_quit(home, turns) -> int:
+    """As `seconds_to_quit`, but the pictures drawn until the end."""
+    with launch(home) as sim:
+        wait_menu(sim)
+        first = sim.frames
+        for clicks in turns:
+            sim.wheel(clicks)
+        quit_game_now(sim)
+        return sim.frames - first
+
+
+def quit_game_now(sim) -> None:
+    """Select Quit, which the wheel has just been turned to."""
+    sim.tap(SELECT)
+    end = time.monotonic() + 30
+    while sim.returncode is None:
+        assert time.monotonic() < end, "the game did not end"
+        time.sleep(0.005)
+
+
+def test_many_clicks_at_once_draw_few_pictures(tmp_path):
+    one = pictures_to_quit(tmp_path / "one", [-1])
+    many = pictures_to_quit(tmp_path / "many", [10, -10, -1])
+    # The fade is in both. A picture for each of the 40 extra events, which is
+    # what a slow player falls behind with, would be 40 more.
+    print(f"pictures: {one} for one click, {many} for 21")
+    assert many - one <= 10
+
+
+def test_menu_still_draws_while_the_wheel_never_rests(tmp_path):
+    with launch(tmp_path / "home") as sim:
+        wait_menu(sim)
+        pictures = turn_without_a_pause(sim, 2)
+    print(f"pictures in 2 s: {pictures}")
+    assert pictures >= 10

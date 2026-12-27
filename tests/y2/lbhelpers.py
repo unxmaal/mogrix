@@ -414,6 +414,20 @@ def press_back(sim: HostSim) -> None:
     sim.key(BACK, False)
 
 
+def turn_without_a_pause(sim: HostSim, seconds: float) -> int:
+    """Turn the wheel faster than any game can follow. The pictures drawn.
+
+    Every message is two hundred events, so a menu always has more waiting.
+    """
+    first, clicks = sim.frames, 100
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        sim.wheel(clicks)
+        clicks = -clicks
+        time.sleep(0.001)
+    return sim.frames - first
+
+
 def close_game(sim: HostSim, moment: str) -> float:
     """Close the game, which must end by itself in time. The seconds it took."""
     started = time.monotonic()
