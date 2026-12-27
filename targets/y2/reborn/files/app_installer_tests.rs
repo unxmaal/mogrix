@@ -18,9 +18,10 @@ use reborn_ui::WaitingRow;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    ffi::OsStr,
     fs,
     io::{self, ErrorKind},
-    os::unix::fs::PermissionsExt,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread::sleep,
@@ -221,6 +222,13 @@ impl Shop {
     fn clock(&self, version: &str) -> PathBuf {
         let file = format!("clock-{version}.run");
         self.put(&file, &Shop::app("clock", "Clock", version))
+    }
+
+    /// Gives this file a name as an old computer writes it: not UTF-8.
+    fn oddly_named(&self, file: &Path) -> PathBuf {
+        let odd = file.with_file_name(OsStr::from_bytes(b"caf\xe9.run"));
+        fs::rename(file, &odd).unwrap();
+        odd
     }
 
     fn request(&mut self, request: AppsRequest) {
@@ -743,6 +751,54 @@ fn an_install_that_reborns_end_cuts_off_changes_nothing() {
             assert!(!shop.root().join(".tmp-clock").exists());
         }
     }
+}
+
+/// The log takes no name that is not UTF-8 as it is.
+#[test]
+fn a_file_with_an_odd_name_that_cannot_be_installed_is_only_refused() {
+    let mut shop = Shop::with_clock();
+    let newer = shop.clock("2");
+    let odd = shop.oddly_named(&newer);
+    let good = fs::read(&odd).unwrap();
+    let mut damaged = good.clone();
+    let at = damaged.len() - 20;
+    damaged[at] ^= 1;
+    fs::write(&odd, damaged).unwrap();
+    assert_eq!(shop.install(&odd), DAMAGED);
+    let logged = shop.logged("app_not_installed");
+    assert_eq!(logged.len(), 1);
+    assert!(logged[0].contains("caf\u{fffd}.run"), "{logged:?}");
+    assert_eq!(shop.version("clock"), "1");
+
+    // One that nobody signed is in the list by its name.
+    let mut unsigned = good.clone();
+    unsigned[8200] ^= 1;
+    fs::write(&odd, unsigned).unwrap();
+    shop.look();
+    let waiting = &shop.player.ui.apps.waiting;
+    let row = waiting.iter().find(|w| w.path == odd).unwrap();
+    assert_eq!((row.trusted, &*row.name), (false, "caf\u{fffd}.run"));
+    assert_eq!(shop.install(&odd), NOT_SIGNED);
+
+    // The name is in the way of nothing else.
+    fs::write(&odd, good).unwrap();
+    assert_eq!(shop.install(&odd), "Clock installed");
+    assert_eq!(shop.version("clock"), "2");
+}
+
+#[test]
+fn an_install_with_an_odd_name_can_be_cut_off_by_reborns_end() {
+    let mut shop = Shop::with_clock();
+    let newer = shop.clock("2");
+    let odd = shop.oddly_named(&newer);
+    shop.gate.close(passed(Step::Unpacked));
+    shop.ask(&odd);
+    shop.gate.wait_there();
+    let closing = shop.player.apps.shut_down(true, Instant::now());
+    closing.wait(&shop.log);
+    let logged = shop.logged("app_install_cut_off");
+    assert_eq!(logged.len(), 1);
+    assert!(logged[0].contains("caf\u{fffd}.run"), "{logged:?}");
 }
 
 #[test]
