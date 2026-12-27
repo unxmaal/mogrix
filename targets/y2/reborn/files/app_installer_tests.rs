@@ -451,6 +451,8 @@ fn result_message_for_each_error() {
         (shop.storage.0.join("gone.run"), OTHER),
         (shop.storage.0.join("Apps"), OTHER),
     ];
+    // Small: openssl looks for a key through all of a file, seconds for a whole app.
+    let no_key = write("none.pub", b"not a key");
     let before = shop.belongings();
     for (file, message) in &cases {
         assert_eq!(shop.install(file), *message, "{file:?}");
@@ -472,7 +474,7 @@ fn result_message_for_each_error() {
     let keys = [
         other.public().to_owned(),
         shop.storage.0.join("no.pub"),
-        good.clone(),
+        no_key,
     ];
     for key in keys {
         shop.set_places(|places| places.key = key);
