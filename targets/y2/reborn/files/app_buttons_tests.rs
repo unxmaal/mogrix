@@ -562,12 +562,9 @@ fn input_hooks_are_applied() {
 #[test]
 fn media_hooks_are_applied() {
     let main_loop = code(include_str!("main_loop.rs"));
-    for hook in [
-        "let effect = if rt.app_action(action) { Effect::None } else { \
-         rt.ui.model_action(&mut rt.model, action) };",
-    ] {
-        assert_eq!(main_loop.matches(hook).count(), 1, "{hook}");
-    }
+    let hook = "let effect = if rt.app_action(action) { Effect::None } else { \
+                rt.ui.model_action(&mut rt.model, action) };";
+    assert_eq!(main_loop.matches(hook).count(), 1, "{hook}");
     let remote = code(include_str!("runtime/remote.rs"));
     // After it is logged, before Reborn does it itself.
     let hook = "); if self.app_remote(button) { return Ok(()); } match action {";
