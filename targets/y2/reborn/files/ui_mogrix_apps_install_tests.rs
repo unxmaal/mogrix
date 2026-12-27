@@ -875,3 +875,33 @@ fn a_file_seen_before_is_not_marked_again() {
     open_apps(&mut ui, &mut m);
     assert_eq!(mark(&ui, &m), top("Chess | Install"));
 }
+
+/// Asks for the second of two files whose names are these bytes.
+fn install_the_second(first: &[u8], second: &[u8]) {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
+    let at = |name| Path::new("/media/sd/Apps").join(OsStr::from_bytes(name));
+    let chess = WaitingRow {
+        path: at(first),
+        ..file("chess", "Chess", "0.9")
+    };
+    let go = WaitingRow {
+        path: at(second),
+        ..file("go", "Go", "1")
+    };
+    let (mut ui, mut m) = on_apps(&[], &[chess, go.clone()]);
+    focus(&mut ui, &mut m, "Go");
+    assert_eq!(press(&mut ui, &mut m), Effect::None, "it asks first");
+    turn(&mut ui, &mut m);
+    assert_eq!(press(&mut ui, &mut m), install(&go));
+}
+
+#[test]
+fn files_whose_names_look_alike_are_told_apart() {
+    // Not UTF-8: both are shown with the same sign.
+    install_the_second(b"caf\xe8.run", b"caf\xe9.run");
+    install_the_second("caf\u{fffd}.run".as_bytes(), b"caf\xe9.run");
+    // The second holds a backslash, an x, an E and a 9.
+    install_the_second(b"caf\xe9.run", b"caf\\xE9.run");
+    install_the_second(b"a\\.run", b"a\\\\.run");
+    install_the_second(b"a\n.run", b"a\\n.run");
+}
