@@ -336,8 +336,8 @@ def test_it_rests_while_it_is_hidden(tmp_path, large):
         assert cpu(sim) - used <= 0.01
         sim.visible(True)
         wait_until("picture", lambda: sim.frames > frames)
-        time.sleep(0.5)
-        assert cpu(sim) - used > 0.1
+        # How long that takes depends on what else the computer does.
+        wait_until("counting", lambda: cpu(sim) - used > 0.1)
         assert after(sim, lambda: sim.wheel(1)).page == 1
 
 
