@@ -1,11 +1,12 @@
 name: session
-version: "0.1.1"
-# Made with: git archive --prefix=y2-session-0.1.0/ HEAD. Name and sum are filled in for each release.
-source: private:y2-session-0.1.1-16d5e7a8.tar.gz
-sha256: f7d108d8383137d92ccd7ac08db5858c09cb55a4eb5192ffc74085ab1549c8a6
+version: "0.1.2"
+# Made with: git archive --prefix=y2-session-VERSION/ COMMIT.
+source: private:y2-session-0.1.2-f8c1dea5.tar.gz
+sha256: d84d2df0b84a5537697209da51e19135e9f2468ec9ad492ab0f8163420505e39
 licenses:
-  - fonts/Jost-OFL.txt
-  - fonts/Noto-OFL.txt
+  - y2-mosaic/LICENSE
+  - y2-mosaic/font/LICENSE-Jost
+  - y2-mosaic/font/LICENSE-DejaVu
   - vendor/ab_glyph/LICENSE
   - vendor/ab_glyph_rasterizer/LICENSE
   - vendor/itoa/LICENSE-APACHE
@@ -56,5 +57,5 @@ app:
   name: Session
   exec: bin/session
   sound: true
-  # Asks the player for the files of the memory card. Player image T does not know this yet.
+  # Asks the player for the files of the memory card. Images up to T do not know this.
   reads: sd
