@@ -262,6 +262,7 @@ impl Session {
         socket: &Path,
         id: &str,
         sound: bool,
+        reads: bool,
         key: Option<&File>,
         document: Option<&Document>,
         now: Instant,
@@ -272,6 +273,7 @@ impl Session {
         let start = wire::Start {
             id: id.to_owned(),
             sound,
+            reads,
             key: key.is_some(),
             document: document.map(|document| document.name.clone()),
         };
@@ -417,6 +419,17 @@ impl Session {
     /// It can also be taken after the end.
     pub fn take_sound(&mut self) -> Option<PipeReader> {
         self.ends.sound.take()
+    }
+
+    /// The socket for the SD card, as `App::take_files` gives it.
+    pub fn take_files(&mut self) -> Option<OwnedFd> {
+        None
+    }
+
+    /// Makes `fd` readable while this file is, until it is closed. It is for the
+    /// caller to read it.
+    pub fn watch(&self, _file: BorrowedFd<'_>) -> io::Result<()> {
+        Ok(())
     }
 
     /// Whether the app can be seen, which it can at first. A change made before

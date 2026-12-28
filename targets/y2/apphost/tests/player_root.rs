@@ -119,6 +119,7 @@ fn start() -> Session {
             Path::new(SOCKET),
             "clock",
             clock.sound,
+            clock.reads,
             key.as_ref(),
             None,
             now,

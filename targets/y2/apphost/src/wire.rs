@@ -78,6 +78,9 @@ pub struct Start {
     /// The name of the document that comes with it, never a path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<String>,
+    /// The app is to read the SD card.
+    #[serde(skip)]
+    pub reads: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +248,7 @@ pub struct Handed {
     pub sound: Option<OwnedFd>,
     pub key: Option<File>,
     pub document: Option<File>,
+    pub files: Option<OwnedFd>,
 }
 
 impl Handed {
@@ -294,6 +298,7 @@ impl Handed {
             sound,
             key,
             document,
+            files: None,
         })
     }
 }

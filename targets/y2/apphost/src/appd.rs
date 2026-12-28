@@ -426,6 +426,7 @@ impl Launcher {
             user,
             max_processes: self.config.max_processes,
             sound: start.sound,
+            reads: start.reads,
             document: document.map(|(file, name)| Document {
                 name,
                 file: Arc::new(file),

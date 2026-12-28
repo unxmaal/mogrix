@@ -40,6 +40,7 @@ fn start(folder: &Path, mode: &str) -> Session {
         user: None,
         max_processes: None,
         sound: false,
+        reads: false,
         document: None,
     };
     Session::start(spec, Instant::now()).unwrap()
@@ -155,6 +156,7 @@ fn one(folder: &Path, way: usize) {
                 user: None,
                 max_processes: None,
                 sound: false,
+                reads: false,
                 document: None,
             };
             assert!(Session::start(spec, Instant::now()).is_err());

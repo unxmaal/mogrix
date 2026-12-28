@@ -56,6 +56,8 @@ struct Kit {
     sound_read: OwnedFd,
     key: File,
     document: File,
+    /// The app's end of the socket for the card, and the host's.
+    card: (OwnedFd, OwnedFd),
     folder: PathBuf,
 }
 
@@ -76,11 +78,12 @@ impl Kit {
             sound_read: sound_read.into(),
             key: File::open(folder.join("key")).unwrap(),
             document: File::open(folder.join("book")).unwrap(),
+            card: sys::socket_pair().unwrap(),
             folder,
         }
     }
 
-    /// All but the document.
+    /// All but the document and the socket for the card.
     fn all(&self) -> [BorrowedFd<'_>; 4] {
         [
             self.app.as_fd(),
@@ -100,9 +103,11 @@ impl Drop for Kit {
 fn start(sound: bool, key: bool) -> Start {
     let id = "clock".to_owned();
     let document = None;
+    let reads = false;
     Start {
         id,
         sound,
+        reads,
         key,
         document,
     }
@@ -114,6 +119,14 @@ fn with_document(sound: bool, key: bool) -> Start {
     Start {
         document,
         ..start(sound, key)
+    }
+}
+
+/// With a document, and a socket for the card.
+fn with_all(sound: bool, key: bool) -> Start {
+    Start {
+        reads: true,
+        ..with_document(sound, key)
     }
 }
 
@@ -156,9 +169,10 @@ fn files_come_through_in_order_and_close_on_exec() {
     let _files = NoLeak::new();
     let kit = Kit::new();
     let (player, launcher) = sys::socket_pair().unwrap();
-    let asked = with_document(true, true);
+    let asked = with_all(true, true);
     let [socket, frame, sound, key] = kit.all();
-    let files = [socket, frame, sound, key, kit.document.as_fd()];
+    let (document, card) = (kit.document.as_fd(), kit.card.0.as_fd());
+    let files = [socket, frame, sound, key, document, card];
     Request::start(asked.clone())
         .send(player.as_fd(), &files)
         .unwrap();
@@ -169,12 +183,14 @@ fn files_come_through_in_order_and_close_on_exec() {
     let sound = handed.sound.unwrap();
     let key = handed.key.unwrap();
     let document = handed.document.unwrap();
+    let card = handed.files.unwrap();
     let got = [
         handed.socket.as_fd(),
         handed.frame.as_fd(),
         sound.as_fd(),
         key.as_fd(),
         document.as_fd(),
+        card.as_fd(),
     ];
     for (sent, got) in files.iter().zip(got) {
         let name = |fd: BorrowedFd<'_>| {
@@ -188,14 +204,16 @@ fn files_come_through_in_order_and_close_on_exec() {
 }
 
 #[test]
-fn sound_key_and_document_are_optional() {
+fn all_but_socket_and_frame_are_optional() {
     let _files = NoLeak::new();
     let kit = Kit::new();
     let [socket, frame, sound, key] = kit.all();
     assert_eq!(ask(&start(false, false), &[socket, frame]), Ok(()));
     assert_eq!(ask(&start(true, false), &[socket, frame, sound]), Ok(()));
     assert_eq!(ask(&start(false, true), &[socket, frame, key]), Ok(()));
-    let document = kit.document.as_fd();
+    let (document, card) = (kit.document.as_fd(), kit.card.0.as_fd());
+    let mut card_alone = start(false, false);
+    card_alone.reads = true;
     for (asked, files) in [
         (with_document(false, false), &[socket, frame, document][..]),
         (
@@ -203,6 +221,8 @@ fn sound_key_and_document_are_optional() {
             &[socket, frame, sound, document],
         ),
         (with_document(false, true), &[socket, frame, key, document]),
+        (with_all(false, false), &[socket, frame, document, card]),
+        (card_alone, &[socket, frame, card]),
     ] {
         assert_eq!(ask(&asked, files), Ok(()));
     }
@@ -221,6 +241,10 @@ fn the_messages_are_as_written_down() {
         (
             Request::start(with_document(false, true)),
             r#"{"version":1,"ask":{"start":{"id":"clock","sound":false,"key":true,"document":"A Book.epub"}}}"#,
+        ),
+        (
+            Request::start(with_all(false, true)),
+            r#"{"version":1,"ask":{"start":{"id":"clock","sound":false,"key":true,"document":"A Book.epub","reads":true}}}"#,
         ),
         (Request::install(), r#"{"version":1,"ask":"install"}"#),
         (
@@ -310,6 +334,8 @@ fn bad_messages_are_refused() {
         ("\"start\"", "\"stop\""),
         ("\"clock\"", "7"),
         ("}}}", ",\"document\":7}}}"),
+        ("}}}", ",\"reads\":\"sd\"}}}"),
+        ("}}}", ",\"reads\":true,\"reads\":true}}}"),
         ("}}}", ",\"document\":\"a\",\"document\":\"a\"}}}"),
         ("}}}", "}}"),
         ("}}}", "}}}{}"),
@@ -345,11 +371,16 @@ fn too_many_or_too_few_files_are_refused() {
     let kit = Kit::new();
     let [socket, frame, sound, key] = kit.all();
     let document = kit.document.as_fd();
-    let many = [socket, frame, sound, key, document, document];
+    let card = kit.card.0.as_fd();
+    let many = [socket, frame, sound, key, document, card, card];
+    let all = with_all(true, true);
+    assert_eq!(ask(&all, &many[..6]), Ok(()));
+    refused(ask(&all, &many), Reason::BadFiles, "more than 6");
+    refused(with_files(&[socket; 200]), Reason::BadFiles, "more than 6");
+    refused(ask(&all, &many[..5]), Reason::BadFiles, "5 files");
     let most = with_document(true, true);
     assert_eq!(ask(&most, &many[..5]), Ok(()));
-    refused(ask(&most, &many), Reason::BadFiles, "more than 5");
-    refused(with_files(&[socket; 200]), Reason::BadFiles, "more than 5");
+    refused(ask(&most, &many[..6]), Reason::BadFiles, "6 files");
     refused(ask(&most, &many[..4]), Reason::BadFiles, "4 files");
     refused(with_files(&many[..5]), Reason::BadFiles, "5 files");
     refused(with_files(&many[..3]), Reason::BadFiles, "3");
@@ -554,6 +585,20 @@ fn a_wrong_document_is_refused() {
             Reason::BadFiles,
             "the document",
         );
+    }
+}
+
+#[test]
+fn a_wrong_socket_for_the_card_is_refused() {
+    let _files = NoLeak::new();
+    let kit = Kit::new();
+    let [socket, frame, sound, key] = kit.all();
+    let document = kit.document.as_fd();
+    let (stream, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+    for wrong in [document, sound, frame, stream.as_fd()] {
+        let files = [socket, frame, sound, key, document, wrong];
+        let asked = ask(&with_all(true, true), &files);
+        refused(asked, Reason::BadFiles, "socket for the card");
     }
 }
 

@@ -50,8 +50,10 @@ pub struct SpawnSpec {
     /// The app is given a pipe to write its sound to, as descriptor 5, which
     /// `MOGRIX_SOUND_FD` names: S16LE, stereo, 44100 Hz, no header.
     pub sound: bool,
-    /// The file the app is handed as its last descriptor: 5, or 6 with sound,
-    /// which `MOGRIX_DOCUMENT_FD` says. `MOGRIX_DOCUMENT_NAME` has its name.
+    /// The app is given a socket to ask for files on the SD card, as its last
+    /// descriptor, which `MOGRIX_FILES_FD` names. `files` tells what is said.
+    pub reads: bool,
+    /// The file the app is handed as descriptor 5, or 6 with sound, which `MOGRIX_DOCUMENT_FD` says. `MOGRIX_DOCUMENT_NAME` has its name.
     pub document: Option<Document>,
 }
 
@@ -145,6 +147,12 @@ impl App {
     /// gives the exit status. If nobody takes it, it is closed with the `App`.
     pub fn take_sound(&mut self) -> Option<PipeReader> {
         self.ends.sound.take()
+    }
+
+    /// The host's end of the socket for the SD card, for `Files::start`. Given
+    /// once, and `None` for an app that does not read the card.
+    pub fn take_files(&mut self) -> Option<OwnedFd> {
+        None
     }
 
     /// The frame memory the app was given.

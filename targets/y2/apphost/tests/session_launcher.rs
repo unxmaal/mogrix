@@ -3,7 +3,9 @@
 mod common;
 
 use common::{is_dead, number_in, until, Folder, Launcher};
+use mogrix_apphost::card::Card;
 use mogrix_apphost::documents;
+use mogrix_apphost::files::Files;
 use mogrix_apphost::keyfile;
 use mogrix_apphost::manifest::Opens;
 use mogrix_apphost::session::{Event, Key, Reason, Session};
@@ -19,10 +21,20 @@ use std::time::{Duration, Instant};
 
 const SECOND: Duration = Duration::from_secs(1);
 const SOUND: &str = r#","sound":true"#;
+const READS: &str = r#","reads":"sd""#;
 const KEYED: &str = r#","key_file":"openai-key""#;
 
 fn ask(folder: &Folder, id: &str, sound: bool, key: Option<&File>) -> Session {
-    Session::ask(&folder.socket(), id, sound, key, None, Instant::now()).unwrap()
+    Session::ask(
+        &folder.socket(),
+        id,
+        sound,
+        false,
+        key,
+        None,
+        Instant::now(),
+    )
+    .unwrap()
 }
 
 /// Polls until the app is over, `after` now.
@@ -175,7 +187,7 @@ fn the_app_reads_the_document_that_was_chosen() {
     let ask = |document: Option<&Document>| {
         let now = Instant::now();
         let mut session =
-            Session::ask(&folder.socket(), "reader", true, None, document, now).unwrap();
+            Session::ask(&folder.socket(), "reader", true, false, None, document, now).unwrap();
         let reason = end(&mut session, Duration::ZERO);
         (reason, session.why().map(str::to_owned))
     };
@@ -198,6 +210,44 @@ fn the_app_reads_the_document_that_was_chosen() {
     let (reason, why) = ask(Some(&other));
     assert_eq!(reason, Reason::Refused(wire::Reason::NotInManifest));
     assert!(why.unwrap().contains("document"));
+}
+
+/// Asks for the card as an app does, and writes the answer down.
+const ASKS: &str = r#"exec python3 -c '
+import os, socket
+s = socket.socket(fileno=int(os.environ["MOGRIX_FILES_FD"]))
+s.send(b"{\"n\":1,\"ask\":\"card\"}")
+answer = s.recv(65536)
+open(os.environ["HOME"] + "/answer", "wb").write(answer)
+'"#;
+
+#[test]
+fn an_app_that_reads_the_card_has_a_socket_for_it() {
+    let folder = Folder::new();
+    folder.install("recorder", &format!("{READS}{SOUND}"), ASKS);
+    let _launcher = Launcher::start(folder.config());
+    let ask = |reads| {
+        let (socket, now) = (folder.socket(), Instant::now());
+        Session::ask(&socket, "recorder", true, reads, None, None, now).unwrap()
+    };
+    let mut session = ask(true);
+    let socket = session.take_files().expect("no socket for the card");
+    assert!(session.take_files().is_none(), "it is given twice");
+    let card = Card {
+        id: "one".to_owned(),
+        root: folder.0.clone(),
+        mount: None,
+    };
+    let _files = Files::start(socket, Some(card)).unwrap();
+    assert_eq!(end(&mut session, Duration::ZERO), Reason::Exited(0));
+    let answer = fs::read_to_string(folder.home("recorder").join("answer")).unwrap();
+    assert_eq!(answer, r#"{"card":"one","n":1}"#);
+
+    let mut session = ask(false);
+    assert!(session.take_files().is_none());
+    let reason = end(&mut session, Duration::ZERO);
+    assert_eq!(reason, Reason::Refused(wire::Reason::NotInManifest));
+    assert!(session.why().unwrap().contains("card"));
 }
 
 #[test]
@@ -264,8 +314,16 @@ fn a_refusal_comes_with_its_reason() {
     config.socket = folder.0.join("run/other.sock");
     let _other = Launcher::start(config.clone());
     for _ in 0..50 {
-        let mut session =
-            Session::ask(&config.socket, "clock", false, None, None, Instant::now()).unwrap();
+        let mut session = Session::ask(
+            &config.socket,
+            "clock",
+            false,
+            false,
+            None,
+            None,
+            Instant::now(),
+        )
+        .unwrap();
         let stranger = Reason::Refused(wire::Reason::NotThePlayer);
         assert_eq!(end(&mut session, Duration::ZERO), stranger);
     }
@@ -274,7 +332,7 @@ fn a_refusal_comes_with_its_reason() {
 #[test]
 fn without_a_launcher_it_says_so_at_once() {
     let folder = Folder::new();
-    let ask = |path: &Path| Session::ask(path, "clock", true, None, None, Instant::now());
+    let ask = |path: &Path| Session::ask(path, "clock", true, false, None, None, Instant::now());
     let error = ask(&folder.socket()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::NotFound);
     // One that was killed has left its socket.
@@ -333,7 +391,7 @@ fn a_launcher_that_is_stuck_or_dies_is_no_launcher() {
     // As many as wait to be accepted are not waited for.
     let mut waiting = Vec::new();
     let error = loop {
-        match Session::ask(&folder.socket(), "clock", true, None, None, now) {
+        match Session::ask(&folder.socket(), "clock", true, false, None, None, now) {
             Ok(session) => waiting.push(session),
             Err(error) => break error,
         }

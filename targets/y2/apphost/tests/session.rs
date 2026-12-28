@@ -4,10 +4,11 @@
 use mogrix_apphost::proto::ProtoError;
 use mogrix_apphost::session::{Event, Fault, Key, Reason, Session};
 use mogrix_apphost::spawn::SpawnSpec;
+use mogrix_apphost::sys;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::sleep;
@@ -99,6 +100,7 @@ fn spec(folder: &Folder, program: &str, args: &[&str]) -> SpawnSpec {
         user: None,
         max_processes: None,
         sound: false,
+        reads: false,
         document: None,
     }
 }
@@ -150,6 +152,25 @@ fn an_app_of_our_own_reads_its_document() {
     let events = to_the_end(&mut session);
     assert_eq!(events, [Event::Ended(Reason::Exited(0))]);
     assert_eq!(folder.read("document"), "Chapter 1");
+}
+
+/// The host waits for `fd` alone, and must hear there of a card that is free.
+#[test]
+fn a_session_can_watch_another_file() {
+    let folder = Folder::new();
+    let silent = spec(&folder, "/bin/sleep", &["20"]);
+    let session = Session::start(silent, Instant::now()).unwrap();
+    let rings = |limit| {
+        let limit = Some(Duration::from_millis(limit));
+        sys::wait_readable(&[Some(session.fd())], limit).unwrap() == [true]
+    };
+    let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    session.watch(theirs.as_fd()).unwrap();
+    assert!(!rings(20));
+    std::io::Write::write_all(&mut ours, b"x").unwrap();
+    assert!(rings(5000), "it is not heard of");
+    drop(theirs);
+    assert!(!rings(20), "one that is closed is still watched");
 }
 
 fn peer(folder: &Folder, body: &str) -> Session {
