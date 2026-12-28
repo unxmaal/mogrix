@@ -83,11 +83,10 @@ def make_run(staged_dir, manifest, key, out) -> RunFile:
     """Write the app in `staged_dir` to `out`, signed with `key`.
 
     `manifest` has id, name, version, arch and exec, and may have `sound`,
-    which must be True, and `key_file`,
-    a plain file name. `key` is the path of a
-    private Ed25519 key, or None for the path in MOGRIX_Y2_KEY. `out` appears
-    whole or not at all: after an error, what was there before is left as it
-    was.
+    which must be True, `key_file`, a plain file name, and `opens`, with a
+    `folder` and a list of `types`. `key` is the path of a private Ed25519
+    key, or None for the path in MOGRIX_Y2_KEY. `out` appears whole or not at
+    all: after an error, what was there before is left as it was.
     """
     fields = _check_fields(manifest)
     key = _check_key(key)
@@ -104,7 +103,7 @@ def make_run(staged_dir, manifest, key, out) -> RunFile:
 
 def _check_fields(manifest) -> dict:
     for field in manifest:
-        if field not in (*_FIELDS, "sound", "key_file"):
+        if field not in (*_FIELDS, "sound", "key_file", "opens"):
             raise BundleError(f"manifest has an unknown field {field!r}")
     for field in _FIELDS:
         if field not in manifest:
@@ -146,6 +145,11 @@ def _check_fields(manifest) -> dict:
                 f"manifest 'key_file' must be a file name {recipes.KEY_FILE}: {value!r}"
             )
         fields["key_file"] = value
+    if "opens" in manifest:
+        value = manifest["opens"]
+        if why := recipes.bad_opens(value):
+            raise BundleError(f"manifest 'opens' {why}")
+        fields["opens"] = {"folder": value["folder"], "types": value["types"]}
 
     # With the longest values that make_run itself could add.
     longest = _manifest_bytes(fields, 10**10, "0" * 64)
@@ -167,6 +171,7 @@ def _manifest_bytes(fields: dict, size: int, sha256: str) -> bytes:
             "exec": fields["exec"],
             **({"sound": True} if "sound" in fields else {}),
             **({"key_file": fields["key_file"]} if "key_file" in fields else {}),
+            **({"opens": fields["opens"]} if "opens" in fields else {}),
             "payload_size": size,
             "payload_sha256": sha256,
         },
@@ -443,6 +448,7 @@ def bundle_app(name: str, target: str = "host", say=print) -> RunFile:
                     "exec": one.app.exec,
                     **({"sound": True} if one.app.sound else {}),
                     **({"key_file": one.app.key_file} if one.app.key_file else {}),
+                    **({"opens": one.app.opens} if one.app.opens else {}),
                 },
                 None,
                 unnamed,

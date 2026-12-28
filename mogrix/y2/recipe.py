@@ -88,13 +88,47 @@ def _is_relative(path: str, parts_refused: tuple[str, ...]) -> bool:
     return bool(path) and not any(p in parts_refused for p in path.split("/"))
 
 
-def _app_twice(text: bytes, field: str) -> bool:
-    """Whether `field` is under 'app' twice. The loaded data keeps only one."""
-    return any(
-        [k.value for k, _ in app.value].count(field) > 1
-        for key, app in yaml.compose(text, yaml.SafeLoader).value
-        if key.value == "app" and isinstance(app, yaml.MappingNode)
-    )
+def bad_opens(value: object) -> str | None:
+    """What is wrong with `opens`, if anything. The installer has the same rules."""
+    if not isinstance(value, dict) or set(value) != {"folder", "types"}:
+        return f"must have the fields folder and types, not {value!r}"
+    folder, types = value["folder"], value["types"]
+    # Cc is what the installer calls a control character; Cs is not text.
+    if (
+        not isinstance(folder, str)
+        or not 1 <= len(folder) <= 64
+        or folder.startswith((".", " "))
+        or folder.endswith(" ")
+        or any(c == "/" or unicodedata.category(c) in ("Cc", "Cs") for c in folder)
+    ):
+        return (
+            "must have a folder with a plain name of 1 to 64 characters, "
+            f"not {folder!r}"
+        )
+    if (
+        not isinstance(types, list)
+        or not 1 <= len(types) <= 16
+        or not all(isinstance(t, str) and re.fullmatch(r"[a-z0-9]{1,8}", t) for t in types)
+        or len(set(types)) != len(types)
+    ):
+        return f"must have 1 to 16 different types [a-z0-9]{{1,8}}, not {types!r}"
+    return None
+
+
+def _app_twice(text: bytes, *path: str) -> bool:
+    """Whether the last field of `path`, which starts below 'app', is there twice.
+
+    The loaded data keeps only one.
+    """
+    folders = [yaml.compose(text, yaml.SafeLoader)]
+    for name in ("app", *path[:-1]):
+        folders = [
+            value
+            for folder in folders
+            for key, value in folder.value
+            if key.value == name and isinstance(value, yaml.MappingNode)
+        ]
+    return any([k.value for k, _ in f.value].count(path[-1]) > 1 for f in folders)
 
 
 def load(name: str) -> Recipe:
@@ -158,11 +192,11 @@ def load(name: str) -> Recipe:
         fields = data["app"]
         if not isinstance(fields, dict):
             fail("'app' must have the fields id, name and exec")
-        optional = ("sound", "key_file")
+        optional = ("sound", "key_file", "opens")
         check_fields(fields, (*_APP_FIELDS, *optional), _APP_FIELDS, "app.")
-        for field in optional:
-            if _app_twice(source, field):
-                fail(f"'app.{field}' is given twice")
+        for path in (*((f,) for f in optional), ("opens", "folder"), ("opens", "types")):
+            if _app_twice(source, *path):
+                fail(f"'app.{'.'.join(path)}' is given twice")
         if "sound" in fields and fields["sound"] is not True:
             fail("'app.sound' must be true or left out")
         key_file = fields.get("key_file")
@@ -170,10 +204,13 @@ def load(name: str) -> Recipe:
             isinstance(key_file, str) and re.fullmatch(KEY_FILE, key_file)
         ):
             fail(f"'app.key_file' must be a file name {KEY_FILE}, not {key_file!r}")
+        if "opens" in fields and (why := bad_opens(fields["opens"])):
+            fail(f"'app.opens' {why}")
         app = App(
             **{f: text(fields[f], f"app.{f}") for f in _APP_FIELDS},
             sound="sound" in fields,
             key_file=key_file,
+            opens=fields.get("opens"),
         )
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", app.id) or app.id in (
             "state", "y2player",
