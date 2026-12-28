@@ -307,7 +307,14 @@ fn devices_and_mounts_below_are_not_the_cards() {
     assert_ne!(fs::metadata("/dev").unwrap().dev(), below);
     assert_eq!(page(&dev, "shm", ""), Err(Trouble::NotFound));
     assert_eq!(dev.open("shm").unwrap_err(), Trouble::NotFound);
-    assert_eq!(dev.open("null").unwrap_err(), Trouble::NotAFile);
+    // In a container each device is a mount of its own.
+    let device = |path| fs::metadata(path).unwrap().dev();
+    let refused = if device("/dev/null") == device("/dev") {
+        Trouble::NotAFile
+    } else {
+        Trouble::NotFound
+    };
+    assert_eq!(dev.open("null").unwrap_err(), refused);
     let found = page(&dev, "", "").unwrap();
     assert!(!names(&found).contains(&"shm"));
     assert!(!names(&found).contains(&"null"));
