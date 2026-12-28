@@ -1028,3 +1028,55 @@ def test_the_pipe_is_closed_at_the_end(tmp_path, home, end):
         # What was played can still be read.
         assert isinstance(sim.played(), list)
     assert (open_files(), threading.active_count()) == before
+
+
+# An app that opens documents is handed one: an open file and its name.
+
+HANDED = """
+hello()
+number = int(os.environ["MOGRIX_DOCUMENT_FD"])
+flags = fcntl.fcntl(number, fcntl.F_GETFL)
+print(number, os.environ["MOGRIX_DOCUMENT_NAME"])
+print(flags & os.O_ACCMODE == os.O_RDONLY, os.lseek(number, 0, os.SEEK_CUR))
+print(os.read(number, 100), os.pread(number, 3, 1))
+links = {n: os.path.realpath(f"/proc/self/fd/{n}") for n in os.listdir("/proc/self/fd")}
+print([n for n, path in links.items() if path.endswith(".txt")], flush=True)
+"""
+
+
+@pytest.mark.parametrize("sound, number", [(None, 5), (False, 5), (True, 6)])
+def test_a_document_is_handed_over(tmp_path, home, sound, number):
+    book = tmp_path / "Война и мир.txt"
+    book.write_text("a book")
+    before = open_files()
+    with HostSim(script(tmp_path, HANDED), home, sound=sound, document=book) as sim:
+        until("the app to exit", lambda: is_dead(sim.pid))
+        sim.close()
+    assert sim.log_path.read_text().splitlines() == [
+        f"{number} Война и мир.txt",
+        "True 0",
+        "b'a book' b' bo'",
+        str([str(number)]),
+    ]
+    assert open_files() == before
+
+
+def test_without_a_document_nothing_is_said_of_one(tmp_path, home):
+    app = script(
+        tmp_path,
+        """
+        hello()
+        print([name for name in os.environ if "DOCUMENT" in name], flush=True)
+        """,
+    )
+    with HostSim(app, home) as sim:
+        until("the app to exit", lambda: is_dead(sim.pid))
+        sim.close()
+    assert sim.log_path.read_text().splitlines() == ["[]"]
+
+
+def test_a_document_that_is_not_there_is_an_error(tmp_path, home):
+    before = open_files(), threading.active_count()
+    with pytest.raises(OSError, match="no-such-book"):
+        HostSim(script(tmp_path, "hello()"), home, document=tmp_path / "no-such-book")
+    assert (open_files(), threading.active_count()) == before

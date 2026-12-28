@@ -156,7 +156,9 @@ class HostSim:
     #: How long after a sound an app can still be heard.
     HEARD = 30.0
 
-    def __init__(self, argv, home, env=None, auto_release=True, sound=None):
+    def __init__(
+        self, argv, home, env=None, auto_release=True, sound=None, document=None,
+    ):
         """Start `argv`, whose first item is the program's path.
 
         `home` is the app's `HOME`, and `home/app.log` receives its output.
@@ -167,6 +169,8 @@ class HostSim:
         With False it has none, and `quiet` and the media keys are not sent to
         it, as the player does. None, when nothing is said, gives no pipe and
         sends them all the same.
+
+        `document` is the path of a file that the app is to open.
         """
         self.sound = sound
         argv = [os.fspath(item) for item in argv]
