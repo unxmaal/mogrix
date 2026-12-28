@@ -7,6 +7,7 @@
 //! ```text
 //! {"version":1,"ask":{"start":{"id":"clock","sound":true,"key":false}}}
 //! {"version":1,"ask":{"start":{"id":"reader","sound":false,"key":false,"document":"A.epub"}}}
+//! {"version":1,"ask":{"start":{"id":"tape","sound":false,"key":false,"reads":true}}}
 //! {"version":1,"ask":"install"}
 //! {"version":1,"ask":{"remove":{"id":"clock","state":false}}}
 //! {"version":1,"ask":"last_outcome"}
@@ -67,8 +68,9 @@ pub struct Remove {
 
 /// Starts an app. With it come, in this order: the app's end of a
 /// `SOCK_SEQPACKET` socket pair, the frame memory, the write end of the sound
-/// pipe if `sound`, the key file open for reading if `key`, and the document open
-/// for reading alone if `document`.
+/// pipe if `sound`, the key file open for reading if `key`, the document open for
+/// reading alone if `document`, and the app's end of another such socket pair if
+/// `reads`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Start {
@@ -79,7 +81,7 @@ pub struct Start {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<String>,
     /// The app is to read the SD card.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads: bool,
 }
 
@@ -149,8 +151,8 @@ pub enum Reason {
     Busy,
     /// No such app is installed whole, or there is nothing to remove.
     NoSuchApp,
-    /// Sound, a key or a document that the app's manifest does not have, or no
-    /// sound for one that has it.
+    /// Sound, a key, a document or the SD card, which the app's manifest does not
+    /// have, or no sound or card for one that has it.
     NotInManifest,
     /// Processes of an earlier app cannot be ended.
     Leftovers,
@@ -248,6 +250,7 @@ pub struct Handed {
     pub sound: Option<OwnedFd>,
     pub key: Option<File>,
     pub document: Option<File>,
+    /// The socket for the SD card.
     pub files: Option<OwnedFd>,
 }
 
@@ -256,7 +259,8 @@ impl Handed {
         let wanted = 2
             + usize::from(start.sound)
             + usize::from(start.key)
-            + usize::from(start.document.is_some());
+            + usize::from(start.document.is_some())
+            + usize::from(start.reads);
         let mut files = counted(files, wanted)?;
         let mut next = || files.next().ok_or_else(|| miscounted(0, wanted));
         let socket = next()?;
@@ -265,6 +269,7 @@ impl Handed {
         let key = start.key.then(&mut next).transpose()?.map(File::from);
         let document = start.document.is_some().then(&mut next).transpose()?;
         let document = document.map(File::from);
+        let card = start.reads.then(&mut next).transpose()?;
 
         must(
             sys::is_pair_end(socket.as_fd()),
@@ -292,13 +297,19 @@ impl Handed {
                 "the document is not a regular file open for reading alone",
             )?;
         }
+        if let Some(card) = &card {
+            must(
+                sys::is_pair_end(card.as_fd()),
+                "the socket for the card is not an end of a packet socket pair",
+            )?;
+        }
         Ok(Handed {
             socket,
             frame,
             sound,
             key,
             document,
-            files: None,
+            files: card,
         })
     }
 }

@@ -253,7 +253,7 @@ impl Session {
     }
 
     /// Asks the launcher at `socket` to start the app `id`, which has `sound` or
-    /// not, and to hand it the key that `key` is open at, and the document. An
+    /// not and `reads` the SD card or not, and to hand it the key that `key` is open at, and the document. An
     /// error says that there is no launcher.
     ///
     /// The launcher has 5 seconds from `now` to answer, and the app has 5 more
@@ -269,7 +269,7 @@ impl Session {
     ) -> io::Result<Session> {
         // The app's ends are closed here on return. Until the launcher has taken
         // them, the system keeps those that were sent.
-        let (ends, given) = HostEnds::new(sound)?;
+        let (ends, given) = HostEnds::new(sound, reads)?;
         let start = wire::Start {
             id: id.to_owned(),
             sound,
@@ -281,6 +281,7 @@ impl Session {
         files.extend(given.sound.as_ref().map(AsFd::as_fd));
         files.extend(key.map(AsFd::as_fd));
         files.extend(document.map(|document| document.file.as_fd()));
+        files.extend(given.files.as_ref().map(AsFd::as_fd));
         let life = Life::Launcher {
             connection: Connection::ask(socket, &Request::start(start), &files)?,
             started: false,
@@ -423,13 +424,13 @@ impl Session {
 
     /// The socket for the SD card, as `App::take_files` gives it.
     pub fn take_files(&mut self) -> Option<OwnedFd> {
-        None
+        self.ends.files.take()
     }
 
     /// Makes `fd` readable while this file is, until it is closed. It is for the
     /// caller to read it.
-    pub fn watch(&self, _file: BorrowedFd<'_>) -> io::Result<()> {
-        Ok(())
+    pub fn watch(&self, file: BorrowedFd<'_>) -> io::Result<()> {
+        self.watch.add(file)
     }
 
     /// Whether the app can be seen, which it can at first. A change made before

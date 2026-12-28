@@ -394,6 +394,10 @@ impl Launcher {
             let why = "sound is asked for by only one of request and manifest";
             return Err(Refused::new(Reason::NotInManifest, why));
         }
+        if app.manifest.reads != start.reads {
+            let why = "the card is asked for by only one of request and manifest";
+            return Err(Refused::new(Reason::NotInManifest, why));
+        }
         let key = match (handed.key.take(), &app.manifest.key_file) {
             (Some(_), None) => {
                 let why = "the app takes no key";
@@ -436,6 +440,7 @@ impl Launcher {
             socket: handed.socket.as_fd(),
             frame: handed.frame.as_fd(),
             sound: handed.sound.as_ref().map(AsFd::as_fd),
+            files: handed.files.as_ref().map(AsFd::as_fd),
         };
         let process = spawn::start(&spec, &ends).map_err(failed)?;
         // On failure, dropping `process` kills and reaps the app.
