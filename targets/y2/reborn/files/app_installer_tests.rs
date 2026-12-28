@@ -1222,3 +1222,95 @@ fn an_unchecked_file_is_looked_at_again() {
     assert_eq!(rows(&shop), ["Clock | Update", "Clock | 1"]);
     assert!(!looks_at(&mut shop, after + AGAIN), "all is checked");
 }
+
+/// Passes with the clock this far ahead, and lets what they began end.
+/// Returns how many jobs that were for the installer.
+fn ahead(shop: &mut Shop, seconds: &[u64]) -> usize {
+    let (start, ended) = (Instant::now(), shop.gate.ended());
+    for &n in seconds {
+        let p = &mut shop.player;
+        let now = start + Duration::from_secs(n);
+        p.apps
+            .pass(&mut p.ui, &mut p.model, now, None, &shop.log);
+        sleep(100 * MS);
+    }
+    shop.gate.ended() - ended
+}
+
+#[test]
+fn a_file_that_comes_while_apps_is_open_is_shown() {
+    let mut shop = Shop::with_clock();
+    shop.player.model.screen = Screen::Apps;
+    shop.look();
+    assert_eq!(rows(&shop), ["Clock | 1"]);
+    let newer = shop.clock("2");
+    assert_eq!(ahead(&mut shop, &[0, 4]), 0, "too soon");
+    ahead(&mut shop, &[6]);
+    shop.until("the file", |s| rows(s) == ["Clock | Update", "Clock | 1"]);
+
+    // Also one that is as long as the one before it.
+    let mut bytes = fs::read(&newer).unwrap();
+    bytes[8200] ^= 1;
+    fs::write(&newer, bytes).unwrap();
+    ahead(&mut shop, &[20]);
+    shop.until("the change", |s| {
+        rows(s) == ["clock-2.run | Can't be installed", "Clock | 1"]
+    });
+    fs::remove_file(&newer).unwrap();
+    ahead(&mut shop, &[40]);
+    shop.until("the end", |s| rows(s) == ["Clock | 1"]);
+}
+
+#[test]
+fn storage_that_comes_while_apps_is_open_is_read() {
+    let mut shop = Shop::with_clock();
+    shop.clock("2");
+    let (there, away) = (shop.storage.0.join("Apps"), shop.storage.0.join("away"));
+    fs::rename(&there, &away).unwrap();
+    shop.player.model.screen = Screen::Apps;
+    shop.look();
+    assert_eq!(rows(&shop), ["Clock | 1"]);
+    fs::rename(&away, &there).unwrap();
+    ahead(&mut shop, &[0, 6]);
+    shop.until("the file", |s| rows(s) == ["Clock | Update", "Clock | 1"]);
+}
+
+#[test]
+fn files_that_stay_the_same_are_not_checked_again() {
+    let mut shop = Shop::with_clock();
+    shop.clock("2");
+    let key = shop.storage.0.join("player.pub");
+    fs::copy(shop.key.public(), &key).unwrap();
+    let at = key.clone();
+    shop.set_places(|places| places.key = at);
+    shop.player.model.screen = Screen::Apps;
+    shop.look();
+    let good = ["Clock | Update", "Clock | 1"];
+    assert_eq!(rows(&shop), good);
+    // A check would now fail.
+    fs::remove_file(&key).unwrap();
+    assert!(ahead(&mut shop, &[0, 6, 12, 18]) > 0, "nobody looked");
+    ahead(&mut shop, &[19]);
+    assert_eq!(rows(&shop), good);
+    // A visit checks them all.
+    shop.look();
+    assert_eq!(rows(&shop)[0], "clock-1.run | Not checked yet");
+}
+
+#[test]
+fn nobody_looks_for_new_files_in_the_dark_or_elsewhere() {
+    let mut shop = Shop::with_clock();
+    shop.look();
+    shop.clock("2");
+    for screen in [Screen::Home, Screen::Settings, Screen::NowPlaying] {
+        shop.player.model.screen = screen;
+        assert_eq!(ahead(&mut shop, &[0, 6, 12]), 0, "{screen:?}");
+    }
+    shop.player.model.screen = Screen::Apps;
+    shop.player.model.screen_off = true;
+    assert_eq!(ahead(&mut shop, &[0, 6, 12]), 0, "in the dark");
+    // The light shows it at once.
+    shop.player.model.screen_off = false;
+    ahead(&mut shop, &[13]);
+    shop.until("the file", |s| rows(s) == ["Clock | Update", "Clock | 1"]);
+}
