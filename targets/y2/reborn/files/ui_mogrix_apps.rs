@@ -7,7 +7,10 @@ use crate::{
     *,
 };
 use reborn_graphics::{Quad, Tex};
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 /// One installed app, as the Apps screen lists it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,6 +46,19 @@ pub struct DocumentRow {
     pub storage: &'static str,
 }
 
+/// The files that one app can be started with, as they were last found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Documents {
+    /// The filter of the Apps screen that lists them.
+    list: String,
+    /// Where they are to be copied.
+    folder: String,
+    /// `None` until they have been looked for.
+    rows: Option<Vec<Item>>,
+    /// Those of `rows`, in the same order.
+    paths: Vec<PathBuf>,
+}
+
 /// What the owner is being asked, on the Apps screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Question {
@@ -68,6 +84,7 @@ pub struct AppsView {
     pub has_frame: bool,
     /// Home or Apps was just entered: the list should be read again.
     pub refresh_wanted: bool,
+    documents: Documents,
     /// Until then Select does nothing: what it was meant for has just gone.
     pub(crate) settling: Option<Instant>,
     /// The keys of the waiting files already found: none of these is new.
@@ -84,6 +101,10 @@ const QUESTION: &str = "app_question";
 const FILE: &str = "run:";
 /// Of the row of a document, before its path.
 const DOCUMENT: &str = "doc:";
+/// In the filter of an app's list of documents, between its id and its name.
+const NAME: char = '\u{1f}';
+/// How many rows on each side of the one in focus are more than any page shows.
+const NEAR: usize = 12;
 /// How long Select does nothing after what it was meant for has gone: longer than it takes to
 /// see that and hold back.
 const SETTLE: Duration = Duration::from_millis(600);
@@ -128,7 +149,7 @@ pub(crate) fn page(ui: &Ui, m: &AppModel) -> pages::Page {
     if m.navigation.filter.is_empty() {
         apps_page(ui)
     } else {
-        pages::Page::default()
+        documents_page(&ui.apps, m)
     }
 }
 
@@ -152,9 +173,70 @@ fn apps_page(ui: &Ui) -> pages::Page {
     pages::Page::rows(rows)
 }
 
-/// The title of the Apps screen with this filter.
-pub(crate) fn title(_filter: &str) -> &str {
-    "Apps"
+/// The documents of the app whose list this is, or what there is instead. A list can have a
+/// thousand rows, so only those that can be on the screen have their words.
+fn documents_page(apps: &AppsView, m: &AppModel) -> pages::Page {
+    let found = apps.of(&m.navigation.filter);
+    let folder = found.map_or("", |d| &d.folder);
+    let Some(rows) = found.and_then(|d| d.rows.as_ref()) else {
+        let place = format!("In the \"{folder}\" folder.");
+        return pages::Page::hero("Looking for Files…", place);
+    };
+    if rows.is_empty() {
+        return pages::Page::hero(
+            "Nothing to Open",
+            format!("Copy files to the \"{folder}\" folder in Internal Storage or on the SD card."),
+        );
+    }
+    let focus = m.navigation.focus.min(rows.len() - 1);
+    let row = |(at, row): (usize, &Item)| {
+        if at.abs_diff(focus) <= NEAR {
+            row.clone()
+        } else {
+            Item::new("", "")
+        }
+    };
+    pages::Page::rows(rows.iter().enumerate().map(row).collect())
+}
+
+/// The title of the Apps screen with this filter: the app's name over its documents.
+pub(crate) fn title(filter: &str) -> &str {
+    filter.split_once(NAME).map_or("Apps", |(_, name)| name)
+}
+
+/// A name without its ending, and the ending.
+fn stem(name: &str) -> (&str, &str) {
+    let end = Path::new(name).extension().map_or(0, |end| end.len() + 1);
+    let (stem, end) = name.split_at(name.len() - end);
+    (stem, end.trim_start_matches('.'))
+}
+
+/// A row for each file: its name without the ending. Rows that would read alike say in what
+/// they differ, the ending or the storage or both.
+fn document_rows(files: &[DocumentRow]) -> Vec<Item> {
+    let mut alike: HashMap<&str, Vec<&DocumentRow>> = HashMap::new();
+    for file in files {
+        alike.entry(stem(&file.name).0).or_default().push(file);
+    }
+    let row = |file: &DocumentRow| {
+        let (label, end) = stem(&file.name);
+        let ends_so = |f: &DocumentRow| stem(&f.name).1.eq_ignore_ascii_case(end);
+        let others = alike.get(label).into_iter().flatten();
+        let (same, other): (Vec<&DocumentRow>, Vec<_>) = others
+            .filter(|f| f.path != file.path)
+            .partition(|f| ends_so(f));
+        let ending = (!other.is_empty()).then_some(end);
+        let storage = (!same.is_empty()).then_some(file.storage);
+        let detail: Vec<&str> = ending.into_iter().chain(storage).collect();
+        let key = format!("{DOCUMENT}{:?}", file.path);
+        pages::row(label, &key, detail.join(" · "))
+    };
+    files.iter().map(row).collect()
+}
+
+/// The id of the app whose documents the Apps screen lists with this filter.
+fn owner(filter: &str) -> &str {
+    filter.split_once(NAME).map_or(filter, |(id, _)| id)
 }
 
 /// Names that are not UTF-8 can be shown alike, so the path is written with its bytes escaped.
@@ -371,14 +453,25 @@ impl AppsView {
         !self.list.is_empty() || !self.waiting.is_empty()
     }
 
-    /// The rows of the list of documents on the screen.
-    pub(crate) fn document_rows(&self, _m: &AppModel) -> Option<&[Item]> {
-        None
+    /// The documents of the list with this filter, if they are the ones at hand.
+    fn of(&self, filter: &str) -> Option<&Documents> {
+        Some(&self.documents).filter(|d| d.list == filter)
+    }
+
+    /// The rows of the list of documents on the screen, for who needs only some of them.
+    pub(crate) fn document_rows(&self, m: &AppModel) -> Option<&[Item]> {
+        let filter = &m.navigation.filter;
+        let listed = m.screen == Screen::Apps && !filter.is_empty();
+        listed.then(|| {
+            let rows = self.of(filter).and_then(|d| d.rows.as_deref());
+            rows.unwrap_or_default()
+        })
     }
 
     /// The id of the app whose documents are on the screen.
-    pub fn listed_app<'a>(&self, _m: &'a AppModel) -> Option<&'a str> {
-        None
+    pub fn listed_app<'a>(&self, m: &'a AppModel) -> Option<&'a str> {
+        let filter = m.navigation.filter.as_str();
+        (m.screen == Screen::Apps && !filter.is_empty()).then(|| owner(filter))
     }
 
     fn app(&self, id: &str) -> Option<&AppRow> {
@@ -588,7 +681,7 @@ impl Ui {
             return Some(Effect::Apps(launch));
         }
         if key.starts_with(DOCUMENT) {
-            return Some(Effect::None);
+            return Some(self.open_document(m, key));
         }
         if !key.starts_with(FILE) {
             return None;
@@ -654,16 +747,75 @@ impl Ui {
         Effect::None
     }
 
-    /// Shows the documents that this app can be started with.
-    pub fn show_documents(&mut self, _m: &mut AppModel, _id: &str, _name: &str, _folder: &str) {}
-
-    /// The documents of this app as just found. True if anything changed.
-    pub fn set_documents(&mut self, _m: &mut AppModel, _id: &str, _files: &[DocumentRow]) -> bool {
-        false
+    /// Shows the documents that this app can be started with, and has them looked for.
+    pub fn show_documents(&mut self, m: &mut AppModel, id: &str, name: &str, folder: &str) {
+        let list = format!("{id}{NAME}{name}");
+        let documents = &mut self.apps.documents;
+        if documents.list != list || documents.folder != folder {
+            *documents = Documents {
+                list: list.clone(),
+                folder: folder.to_owned(),
+                ..Documents::default()
+            };
+        }
+        self.apps.refresh_wanted = true;
+        Self::go(m, Screen::Apps, list);
     }
 
-    /// The app whose documents are on the screen has gone.
-    pub fn leave_documents(&mut self, _m: &mut AppModel) {}
+    /// The documents of this app as just found. True if anything changed. The same one stays in
+    /// focus. If it has gone, a press that was meant for it does nothing.
+    pub fn set_documents(&mut self, m: &mut AppModel, id: &str, files: &[DocumentRow]) -> bool {
+        let documents = &mut self.apps.documents;
+        let rows = document_rows(files);
+        if owner(&documents.list) != id || documents.rows.as_ref() == Some(&rows) {
+            return false;
+        }
+        let before = documents.rows.take().unwrap_or_default();
+        let place = |at: usize| {
+            let Some(row) = before.get(at) else {
+                return (at, true);
+            };
+            let same = rows.iter().position(|r| r.key == row.key);
+            let last = rows.len().saturating_sub(1);
+            (same.unwrap_or(at.min(last)), same.is_some())
+        };
+        let nav = &mut m.navigation;
+        for frame in nav.history.iter_mut().chain(&mut nav.remembered) {
+            if frame.screen == Screen::Apps && frame.filter == documents.list {
+                frame.focus = place(frame.focus).0;
+            }
+        }
+        if m.screen == Screen::Apps && nav.filter == documents.list {
+            let (focus, same) = place(nav.focus);
+            nav.focus = focus;
+            if !same {
+                self.apps.settling = Some(Instant::now() + SETTLE);
+            }
+        }
+        documents.paths = files.iter().map(|f| f.path.clone()).collect();
+        documents.rows = Some(rows);
+        true
+    }
+
+    /// The app whose documents are on the screen has gone, or opens none any more.
+    pub fn leave_documents(&mut self, m: &mut AppModel) {
+        Self::close_modal(m);
+        Self::back(m);
+    }
+
+    fn open_document(&self, m: &AppModel, key: &str) -> Effect {
+        let documents = &self.apps.documents;
+        let mut rows = documents.rows.iter().flatten();
+        let at = rows.position(|row| row.key == key);
+        let path = at.and_then(|at| documents.paths.get(at));
+        match (self.apps.listed_app(m), path) {
+            (Some(id), Some(path)) => Effect::Apps(reborn_core::AppsRequest::Open {
+                id: id.to_owned(),
+                document: path.clone(),
+            }),
+            _ => Effect::None,
+        }
+    }
 
     /// An app takes the screen.
     pub fn show_app(&mut self, m: &mut AppModel, name: &str) {
