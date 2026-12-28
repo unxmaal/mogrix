@@ -33,8 +33,10 @@ pub struct Opens {
 impl Opens {
     /// Whether a file of this name may be handed to the app: 1 to 255 bytes, no
     /// slash or control character, and one of `types` at its end, in any case.
-    pub fn accepts(&self, _name: &str) -> bool {
-        todo!()
+    pub fn accepts(&self, name: &str) -> bool {
+        let end = name.rsplit_once('.').map(|(_, end)| end);
+        plain_file_name(name)
+            && end.is_some_and(|end| self.types.iter().any(|t| t.eq_ignore_ascii_case(end)))
     }
 }
 
@@ -147,6 +149,32 @@ struct KeyFileOnce {
     _key_file: Option<serde::de::IgnoredAny>,
 }
 
+/// The same for `opens`.
+#[derive(serde::Deserialize)]
+struct OpensOnce {
+    #[serde(rename = "opens")]
+    _opens: Option<serde::de::IgnoredAny>,
+}
+
+/// The same for what is in `opens`, which must be an object.
+#[derive(serde::Deserialize)]
+struct InOpens<T> {
+    #[serde(rename = "opens")]
+    _opens: T,
+}
+
+#[derive(serde::Deserialize)]
+struct FolderOnce {
+    #[serde(rename = "folder")]
+    _folder: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(serde::Deserialize)]
+struct TypesOnce {
+    #[serde(rename = "types")]
+    _types: Option<serde::de::IgnoredAny>,
+}
+
 /// The architecture this installer runs on: armv7hf on the player, x86_64 in host tests.
 #[cfg(target_arch = "x86_64")]
 const ARCH: &str = "x86_64";
@@ -171,7 +199,11 @@ impl Manifest {
         if serde_json::from_slice::<KeyFileOnce>(bytes).is_err() {
             return Err(ManifestError::RepeatedField("key_file"));
         }
-        let known = |key: &str| matches!(key, "sound" | "key_file") || REQUIRED.contains(&key);
+        if serde_json::from_slice::<OpensOnce>(bytes).is_err() {
+            return Err(ManifestError::RepeatedField("opens"));
+        }
+        let known =
+            |key: &str| matches!(key, "sound" | "key_file" | "opens") || REQUIRED.contains(&key);
         if let Some(key) = obj.keys().find(|k| !known(k)) {
             return Err(ManifestError::UnknownField(key.clone()));
         }
@@ -243,6 +275,20 @@ impl Manifest {
             Some(_) => return Err(ManifestError::WrongType("key_file")),
         };
 
+        let opens = match obj.get("opens") {
+            None => None,
+            Some(serde_json::Value::Object(opens)) => {
+                if serde_json::from_slice::<InOpens<FolderOnce>>(bytes).is_err() {
+                    return Err(ManifestError::RepeatedField("opens.folder"));
+                }
+                if serde_json::from_slice::<InOpens<TypesOnce>>(bytes).is_err() {
+                    return Err(ManifestError::RepeatedField("opens.types"));
+                }
+                Some(opens_of(opens)?)
+            }
+            Some(_) => return Err(ManifestError::WrongType("opens")),
+        };
+
         Ok(Manifest {
             schema: 1,
             id: id.to_string(),
@@ -256,9 +302,43 @@ impl Manifest {
             payload_sha256: sha.to_string(),
             sound,
             key_file,
-            opens: None,
+            opens,
         })
     }
+}
+
+fn opens_of(obj: &serde_json::Map<String, serde_json::Value>) -> Result<Opens, ManifestError> {
+    if let Some(key) = obj
+        .keys()
+        .find(|k| !matches!(k.as_str(), "folder" | "types"))
+    {
+        return Err(ManifestError::UnknownField(format!("opens.{key}")));
+    }
+    let folder = obj
+        .get("folder")
+        .ok_or(ManifestError::MissingField("opens.folder"))?
+        .as_str()
+        .ok_or(ManifestError::WrongType("opens.folder"))?;
+    if !valid_folder(folder) {
+        return Err(ManifestError::BadOpensFolder);
+    }
+    let types: Vec<String> = obj
+        .get("types")
+        .ok_or(ManifestError::MissingField("opens.types"))?
+        .as_array()
+        .and_then(|types| types.iter().map(|t| Some(t.as_str()?.to_owned())).collect())
+        .ok_or(ManifestError::WrongType("opens.types"))?;
+    let different: std::collections::BTreeSet<_> = types.iter().collect();
+    if !(1..=16).contains(&types.len())
+        || different.len() != types.len()
+        || !types.iter().all(|t| valid_type(t))
+    {
+        return Err(ManifestError::BadOpensTypes);
+    }
+    Ok(Opens {
+        folder: folder.to_owned(),
+        types,
+    })
 }
 
 fn str_of<'a>(
@@ -299,6 +379,28 @@ fn valid_key_file(s: &str) -> bool {
     s.len() <= 64
         && s.bytes().next().is_some_and(plain)
         && s.bytes().all(|b| plain(b) || matches!(b, b'_' | b'-'))
+}
+
+/// One plain name of 1 to 64 characters, not hidden, without a space at an end.
+fn valid_folder(s: &str) -> bool {
+    (1..=64).contains(&s.chars().count())
+        && !s.starts_with(['.', ' '])
+        && !s.ends_with(' ')
+        && !s.chars().any(|c| c == '/' || c.is_control())
+}
+
+/// `[a-z0-9]{1,8}`
+fn valid_type(s: &str) -> bool {
+    (1..=8).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// The name of a file in some folder, of at most 255 bytes, that can be shown.
+pub(crate) fn plain_file_name(s: &str) -> bool {
+    (1..=255).contains(&s.len())
+        && !matches!(s, "." | "..")
+        && !s.chars().any(|c| c == '/' || c.is_control())
 }
 
 /// `[0-9A-Za-z.+-]{1,32}`
