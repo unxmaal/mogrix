@@ -67,7 +67,8 @@ const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
 const RECHECK_AFTER: Duration = Duration::from_secs(5);
 /// The most such looks in a row. A visit to Home or Apps counts anew.
 const RECHECKS: u32 = 3;
-/// How often the open Apps screen looks for files that have come or gone.
+/// How often the open Apps screen, or Home without Apps, looks for files that
+/// have come or gone.
 const GLANCE_EVERY: Duration = Duration::from_secs(5);
 /// Nobody is there to start an app.
 const NO_START: &str = "Apps can't start right now";
@@ -1012,15 +1013,17 @@ impl AppManager {
             (self.recheck, self.rechecks) = (None, 0);
             redraw |= self.list_documents(ui, m);
         }
-        self.look_again_if_due(m, now);
+        self.look_again_if_due(ui, m, now);
         redraw
     }
 
-    /// Looks by itself for files that have come or gone, as over USB, and for
-    /// one that could not be checked, only while the Apps screen is there to show it. In the dark it waits for the light. No
-    /// pass is asked for: the lit loop makes them anyway.
-    fn look_again_if_due(&mut self, m: &AppModel, now: Instant) {
-        if m.screen != Screen::Apps {
+    /// Looks by itself for files that have come or gone, as over USB, and for one
+    /// that could not be checked, only while the Apps screen is there to show it.
+    /// Home needs only the first file, which brings its Apps row. In the dark it
+    /// waits for the light. No pass is asked for: the lit loop makes them anyway.
+    fn look_again_if_due(&mut self, ui: &Ui, m: &AppModel, now: Instant) {
+        let home = m.screen == Screen::Home && !ui.apps.any();
+        if m.screen != Screen::Apps && !home {
             // The next visit looks.
             (self.recheck, self.glance) = (None, None);
             return;
