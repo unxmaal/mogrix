@@ -66,7 +66,7 @@ impl Origin {
     /// Whether its card has been pulled or lent to the computer since. One that is
     /// back already is another mount.
     fn gone(&self, m: &AppModel) -> bool {
-        false
+        self.place == Place::Card && (self.card.is_none() || self.card.as_ref() != card(m))
     }
 
     /// Why the app of this name closes with it.
@@ -330,7 +330,8 @@ impl AppManager {
             return true;
         };
         let storage = self.installer.storage();
-        let storage: Vec<PathBuf> = storage.to_vec();
+        let there = |s: &&PathBuf| Place::of(s, storage) == Place::Internal || card(m).is_some();
+        let storage: Vec<PathBuf> = storage.iter().filter(there).cloned().collect();
         let request = (id.to_owned(), storage, opens);
         // Without a thread the list stays as it was. Each visit tries again.
         let _ = self.documents.ask(|slots| slots.list.ask(Some(request)));
@@ -425,7 +426,12 @@ impl AppManager {
 
 /// The storage that this task unmounts.
 fn unmounts(task: PlatformTask) -> Option<Place> {
-    None
+    match task {
+        PlatformTask::SdRepair => Some(Place::Card),
+        PlatformTask::InternalStorageSetup => Some(Place::Internal),
+        // `SdDisk` only allows it. The card goes later, and is then no source.
+        _ => None,
+    }
 }
 
 impl Runtime {
