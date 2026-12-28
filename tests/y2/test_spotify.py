@@ -167,8 +167,8 @@ def settled(sim: HostSim) -> bytes:
 
 
 def title(frame: bytes) -> bytes:
-    """The rows that hold the large heading of a message."""
-    return frame[112 * _ROW : 160 * _ROW]
+    """The orange bar that holds the heading of a message."""
+    return frame[86 * _ROW : 138 * _ROW]
 
 
 def until(what, ready, seconds=10.0):
