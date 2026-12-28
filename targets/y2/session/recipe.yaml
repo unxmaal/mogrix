@@ -1,8 +1,8 @@
 name: session
-version: "0.1.5"
+version: "0.1.6"
 # Made with: git archive --prefix=y2-session-VERSION/ COMMIT.
-source: private:y2-session-0.1.5-bf0ee1ec.tar.gz
-sha256: 87c2181750aeccf3f407d4ad7784357e9dc62f051687ad3bc6a78c84a22ab4e4
+source: private:y2-session-0.1.6-3ecb5187.tar.gz
+sha256: 5e75bce7fbe12f05cc339db2795cadbc25eeb7acf2c4e1f57391022922cc8e53
 licenses:
   - y2-mosaic/LICENSE
   - y2-mosaic/font/LICENSE-Jost
