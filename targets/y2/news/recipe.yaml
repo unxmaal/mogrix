@@ -1,7 +1,7 @@
 name: news
 version: "0.1.0"
-source: private:y2-news-0.1.0-d48af177.tar.gz
-sha256: aafc31550909660e5abcb43d6c7e835e824a5a41c07be03cb21ccd20cacce7aa
+source: private:y2-news-0.1.0-de03556c.tar.gz
+sha256: 1ba37d8d14cb409311cbf84c65f4f0af4959184e0c63aeddca307e599cf347d5
 # The app's own, its fonts', and those of the crates that are compiled into it.
 licenses:
   - LICENSE
