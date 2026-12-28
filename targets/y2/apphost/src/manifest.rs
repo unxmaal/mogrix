@@ -17,6 +17,25 @@ pub struct Manifest {
     pub sound: bool,
     /// The file the app wants to be handed from the storage before each start.
     pub key_file: Option<String>,
+    /// The documents the app can be handed, one at a start.
+    pub opens: Option<Opens>,
+}
+
+/// Which files an app can be handed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opens {
+    /// The folder they are in, at the top of a storage.
+    pub folder: String,
+    /// What their names end in, after a dot, in lower case.
+    pub types: Vec<String>,
+}
+
+impl Opens {
+    /// Whether a file of this name may be handed to the app: 1 to 255 bytes, no
+    /// slash or control character, and one of `types` at its end, in any case.
+    pub fn accepts(&self, _name: &str) -> bool {
+        todo!()
+    }
 }
 
 /// Why a manifest was refused.
@@ -58,6 +77,10 @@ pub enum ManifestError {
     BadSha256,
     /// `key_file` does not match `[a-z0-9][a-z0-9_-]{0,63}`.
     BadKeyFile,
+    /// `opens.folder` is not a plain name of 1 to 64 characters.
+    BadOpensFolder,
+    /// `opens.types` is not 1 to 16 different `[a-z0-9]{1,8}`.
+    BadOpensTypes,
 }
 
 impl std::fmt::Display for ManifestError {
@@ -86,6 +109,8 @@ impl std::fmt::Display for ManifestError {
             BuildMismatch => f.write_str("the app's build does not match its hash"),
             BadSha256 => f.write_str("the app's hash is not valid"),
             BadKeyFile => f.write_str("the app's key file name is not valid"),
+            BadOpensFolder => f.write_str("the app's document folder is not valid"),
+            BadOpensTypes => f.write_str("the app's document types are not valid"),
         }
     }
 }
@@ -231,6 +256,7 @@ impl Manifest {
             payload_sha256: sha.to_string(),
             sound,
             key_file,
+            opens: None,
         })
     }
 }
