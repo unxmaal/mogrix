@@ -1315,3 +1315,22 @@ fn nobody_looks_for_new_files_in_the_dark_or_elsewhere() {
     ahead(&mut shop, &[13]);
     shop.until("the file", |s| rows(s) == ["Clock | Update", "Clock | 1"]);
 }
+
+#[test]
+fn the_first_app_file_brings_the_apps_row_to_an_open_home() {
+    let mut shop = Shop::new();
+    shop.player.model.screen = Screen::Home;
+    shop.look();
+    assert!(!shop.player.ui.apps.any());
+    let file = shop.clock("1");
+    ahead(&mut shop, &[0, 6]);
+    shop.until("the file", |s| s.player.ui.apps.any());
+    let home = |s: &Shop| {
+        let rows = s.player.ui.rows(&s.player.model, &[]).into_iter();
+        rows.filter(|r| r.label == "Apps").count()
+    };
+    assert_eq!(home(&shop), 1);
+    // With the row there, Home has no more to find.
+    fs::remove_file(&file).unwrap();
+    assert_eq!(ahead(&mut shop, &[20, 40]), 0);
+}

@@ -449,7 +449,7 @@ pub(crate) fn tile_text(
 
 impl AppsView {
     /// Whether the Apps screen has anything to show.
-    pub(crate) fn any(&self) -> bool {
+    pub fn any(&self) -> bool {
         !self.list.is_empty() || !self.waiting.is_empty()
     }
 
