@@ -158,7 +158,7 @@ struct Slots {
 struct Desk {
     slots: Mutex<Slots>,
     asked: Condvar,
-    /// Origin by a test, it is a storage that hangs.
+    /// Held by a test, it is a storage that hangs.
     #[cfg(test)]
     storage: Mutex<()>,
 }
@@ -289,7 +289,7 @@ impl Finder {
         self.desk.slots().open.ask(None);
     }
 
-    /// For tests: the storage hangs for as long as the guard of this is origin.
+    /// For tests: the storage hangs for as long as the guard of this is held.
     #[cfg(test)]
     pub(crate) fn storage(&self) -> StorageKey {
         StorageKey(Arc::clone(&self.desk))
