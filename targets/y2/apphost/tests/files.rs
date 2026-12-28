@@ -393,6 +393,27 @@ fn an_app_with_no_file_need_not_let_go() {
     until("a free card", || app.files.is_free());
 }
 
+/// Apps rely on it: they need not ask again and again whether there is one.
+#[test]
+fn every_card_that_comes_is_told_of() {
+    // There is none as the app starts.
+    let mut app = App::with(|_| None);
+    assert_eq!(app.ask(json!({"ask": "card"})), json!({"card": null}));
+    app.silent();
+    for (n, goes) in [Files::card_going, Files::card_gone, Files::card_going]
+        .into_iter()
+        .enumerate()
+    {
+        let id = format!("card {n}");
+        app.files.card_here(app.card(&id));
+        app.told("card_here");
+        assert_eq!(app.ask(json!({"ask": "card"})), json!({ "card": id }));
+        goes(&app.files);
+        app.told(["card_going", "card_gone"][n % 2]);
+    }
+    app.silent();
+}
+
 #[test]
 fn a_card_that_was_pulled_is_another_time() {
     let mut app = App::new();

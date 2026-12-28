@@ -376,19 +376,21 @@ fn a_socket_for_the_card_is_handed_over_last() {
     let folder = Folder::new();
     folder.install_testapp("plain", READS, "report");
     folder.install_testapp("all", &format!("{SOUND}{KEY}{OPENS}{READS}"), "report");
+    folder.install_testapp("sound", &format!("{SOUND}{READS}"), "report");
     folder.install_testapp("without", "", "report");
     let _launcher = Launcher::start(folder.config());
     let book = write_document(&folder, "Chapter 1");
     let key = write_key(&folder, b"secret");
     let document = Some(("a.txt", &book));
-    for (id, all, reads, number) in [
-        ("plain", false, true, 5),
-        ("all", true, true, 7),
-        ("without", false, false, 4),
+    for (id, sound, all, reads, number) in [
+        ("plain", false, false, true, 5),
+        ("sound", true, false, true, 6),
+        ("all", true, true, true, 7),
+        ("without", false, false, false, 4),
     ] {
         let peer = connect(&folder.socket());
         let document = document.filter(|_| all);
-        let player = Player::ask_all(peer, id, all, reads, all.then_some(&key), document);
+        let player = Player::ask_all(peer, id, sound, reads, all.then_some(&key), document);
         player.expect_started();
         assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(0))), "{id}");
         let report = fs::read_to_string(folder.home(id).join("report")).unwrap();

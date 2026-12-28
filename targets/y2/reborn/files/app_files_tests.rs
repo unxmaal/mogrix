@@ -188,6 +188,26 @@ fn an_app_stays_when_the_card_is_pulled() {
     until_seen(&mut reborn, "held 0", 1);
 }
 
+/// Apps rely on it, also those that were started without a card.
+#[test]
+fn every_card_that_comes_is_told_of() {
+    let mut reborn = Reborn::new();
+    reborn.install(false, READS);
+    wants_card(&reborn);
+    reborn.launch();
+    until_seen(&mut reborn, "card none", 1);
+    assert_eq!(times(&reborn, "card_here"), 0);
+    for (n, goes) in [lend_card, take_card, lend_card].into_iter().enumerate() {
+        put_card(&mut reborn, &format!("uuid:{n}"));
+        until_seen(&mut reborn, "card_here", n + 1);
+        until_seen(&mut reborn, "held 1", n + 1);
+        goes(&mut reborn);
+        let told = |r: &Reborn| times(r, "card_going") + times(r, "card_gone");
+        reborn.until("the news", |r| told(r) == n + 1);
+    }
+    assert_eq!(times(&reborn, "card_going"), 2);
+}
+
 #[test]
 fn an_app_with_nothing_open_need_not_let_go() {
     let mut reborn = Reborn::new();
