@@ -1043,3 +1043,59 @@ impl ReadSet {
         self.fd.as_fd()
     }
 }
+
+/// The place of `path`, which must lie below `folder` in the same mount and be
+/// reached through no link. If the last part is itself one, the place is that
+/// link. A place can be asked about and is not open: a pipe or a device does not
+/// notice.
+pub fn place_below(folder: BorrowedFd<'_>, path: &CStr) -> io::Result<OwnedFd> {
+    // SAFETY: an all-zero open_how is a valid value.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC) as u64;
+    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_XDEV;
+    // SAFETY: the path ends with NUL, and the size is that of `how`.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            folder.as_raw_fd(),
+            path.as_ptr(),
+            &raw const how,
+            size_of::<libc::open_how>(),
+        )
+    };
+    let raw = check(libc::c_int::try_from(result).map_err(|_| io::ErrorKind::InvalidData)?)?;
+    // SAFETY: openat2 returned a new descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+/// What `about` tells of a file or folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct About {
+    /// The kind alone, such as `S_IFREG`.
+    pub kind: libc::mode_t,
+    pub size: u64,
+    /// In seconds since 1970.
+    pub modified: i64,
+    /// The number of its mount, as in `/proc/self/mountinfo`.
+    pub mount: u64,
+}
+
+/// Tells of what has this name in a folder, or with an empty name of the open
+/// file or place itself. A link is not followed.
+pub fn about(folder: BorrowedFd<'_>, name: &CStr) -> io::Result<About> {
+    // SAFETY: an all-zero statx is a valid value for the call to overwrite.
+    let mut found: libc::statx = unsafe { std::mem::zeroed() };
+    let flags = libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW | libc::AT_NO_AUTOMOUNT;
+    let wanted = libc::STATX_BASIC_STATS | libc::STATX_MNT_ID;
+    // SAFETY: the name ends with NUL, and `found` is valid for writing.
+    check(unsafe { libc::statx(folder.as_raw_fd(), name.as_ptr(), flags, wanted, &mut found) })?;
+    if found.stx_mask & libc::STATX_MNT_ID == 0 {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok(About {
+        kind: libc::mode_t::from(found.stx_mode) & libc::S_IFMT,
+        size: found.stx_size,
+        modified: found.stx_mtime.tv_sec,
+        mount: found.stx_mnt_id,
+    })
+}
