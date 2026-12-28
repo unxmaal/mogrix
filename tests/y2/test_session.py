@@ -49,7 +49,8 @@ CRATES = {
     "ttf-parser": ["LICENSE-APACHE", "LICENSE-MIT"],
     "zmij": ["LICENSE-MIT"],
 }
-LICENCES = {"fonts/Jost-OFL.txt", "fonts/Noto-OFL.txt"} | {
+LOOK = ["LICENSE", "font/LICENSE-Jost", "font/LICENSE-DejaVu"]
+LICENCES = {f"y2-mosaic/{name}" for name in LOOK} | {
     f"vendor/{crate}/{name}" for crate, names in CRATES.items() for name in names
 }
 
