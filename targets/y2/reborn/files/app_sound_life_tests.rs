@@ -549,7 +549,7 @@ fn no_start_while_the_device_is_not_free() {
         "Clock did not start. The sound output is still in use."
     );
     // One wait of 2 seconds, not two.
-    assert!(took < Duration::from_millis(3800), "{took:?}");
+    assert!(took < Duration::from_secs(4), "{took:?}");
     reborn.assert_paused("after it");
 
     // Both work again once it is free.

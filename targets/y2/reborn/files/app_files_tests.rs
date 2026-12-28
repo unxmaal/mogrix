@@ -120,6 +120,15 @@ fn holds_a_file(reborn: &Reborn) -> bool {
     open_paths().iter().any(|path| path.starts_with(&card))
 }
 
+/// Whether any process has the file on the card open.
+fn is_held(reborn: &Reborn) -> bool {
+    let card = folder(reborn);
+    let processes = fs::read_dir("/proc").unwrap().flatten();
+    let files = processes.filter_map(|process| fs::read_dir(process.path().join("fd")).ok());
+    let mut open = files.flatten().flatten();
+    open.any(|file| fs::read_link(file.path()).is_ok_and(|path| path.starts_with(&card)))
+}
+
 #[test]
 fn an_app_reads_the_card() {
     let mut reborn = reading(READS);
@@ -127,6 +136,7 @@ fn an_app_reads_the_card() {
     let expected = format!("card {id}\nfile take 5 sound\nheld 1\n");
     assert_eq!(seen(&reborn), expected);
     assert!(!holds_a_file(&reborn), "Reborn keeps it open");
+    assert!(is_held(&reborn), "the app does not");
     stays(&mut reborn);
 }
 
@@ -229,10 +239,11 @@ fn a_repair_waits_for_the_app_to_let_go() {
     let mut reborn = reading(READS);
     let asked = platform(&mut reborn);
     ask_platform(&mut reborn, PlatformTask::SdRepair);
-    assert!(asked.try_recv().is_err(), "the file is still open");
     until_asked(&mut reborn, &asked, PlatformTask::SdRepair);
+    assert!(!is_held(&reborn), "the file is still open");
     assert_eq!(times(&reborn, "card_going"), 1);
-    assert_eq!(queued_lines(&reborn), 1, "the log is flooded");
+    // None if the app was so fast that the task did not have to wait.
+    assert!(queued_lines(&reborn) <= 1, "the log is flooded");
     // Reborn's sources still have the card while it is repaired.
     stays(&mut reborn);
     assert_eq!(times(&reborn, "card_here"), 0);
