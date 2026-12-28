@@ -49,7 +49,7 @@ fn mounted(reborn: &mut Reborn, id: &str, mount: u64) {
         kind: MediaSource::SdCard("CARD".into()),
         root: folder(reborn),
         online: true,
-        mount: "/dev/mmcblk0p1".into(),
+        mount: "card".into(),
         mount_id: Some(mount),
     });
     reborn.rt.model.apply(Event::SourceChanged(sources));
