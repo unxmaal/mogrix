@@ -347,3 +347,213 @@ fn an_answer_wakes_the_main_loop() {
     assert_eq!(labels(&reborn), ["Dune"]);
     assert!(!ready(&reborn), "it would never rest again");
 }
+
+/// The platform as Reborn sees it: what it is asked to do.
+fn platform(reborn: &mut Reborn) -> Receiver<PlatformTask> {
+    let (commands, asked) = sync_channel(1);
+    let (_, replies) = sync_channel(1);
+    reborn.rt.platform = Some(Client { commands, replies });
+    asked
+}
+
+fn ask_platform(reborn: &mut Reborn, task: PlatformTask) {
+    reborn.rt.effect(Effect::Platform(task)).unwrap();
+}
+
+/// Passes with Reborn's own part for the platform, until it is asked to do this.
+fn until_asked(reborn: &mut Reborn, asked: &Receiver<PlatformTask>, task: PlatformTask) {
+    let end = Instant::now() + LIMIT;
+    loop {
+        // As the main loop has them.
+        reborn.rt.platform_tick();
+        if let Ok(found) = asked.try_recv() {
+            assert_eq!(found, task);
+            return;
+        }
+        assert!(Instant::now() < end, "the task never comes");
+        reborn.pass();
+        sleep(MS);
+    }
+}
+
+fn queued_lines(reborn: &Reborn) -> usize {
+    let events = reborn.rt.log.events(1000, None, None, None);
+    events.iter().filter(|e| e.event == "task_queued").count()
+}
+
+#[test]
+fn a_task_that_unmounts_a_storage_waits_for_its_document() {
+    for (storage, task, said) in [
+        (
+            CARD,
+            PlatformTask::SdRepair,
+            "Clock closed: its file was on the SD card",
+        ),
+        (
+            INTERNAL,
+            PlatformTask::InternalStorageSetup,
+            "Clock closed: its file was in Internal Storage",
+        ),
+    ] {
+        let mut reborn = reads_from(storage, READER);
+        let asked = platform(&mut reborn);
+        ask_platform(&mut reborn, task);
+        assert!(asked.try_recv().is_err(), "the document is still open");
+        assert!(reborn.rt.apps.app_open());
+        until_asked(&mut reborn, &asked, task);
+        assert!(!reborn.rt.apps.app_open(), "the app is still there");
+        assert!(reborn.told("CLOSE"), "it could not save");
+        assert_eq!(reborn.rt.ui.notice, said);
+        assert!(!holds_a_document(&reborn));
+        assert_eq!(reborn.rt.queued_platform, None);
+        assert_eq!(reborn.rt.model.platform.busy, Some(task));
+        assert_eq!(queued_lines(&reborn), 1, "the log is flooded");
+
+        // Nobody looks into the storage until the task is over.
+        put(&reborn, INTERNAL, "Atlas.epub");
+        assert!(listed(&reborn));
+        reborn.a_while();
+        assert_eq!(labels(&reborn), ["Dune"]);
+        reborn.rt.model.platform.busy = None;
+        until_labels(&mut reborn, &["Atlas", "Dune"]);
+    }
+}
+
+#[test]
+fn an_app_that_does_not_close_is_killed_for_the_task() {
+    let mut reborn = reads_from(CARD, FROZEN);
+    let asked = platform(&mut reborn);
+    let start = Instant::now();
+    ask_platform(&mut reborn, PlatformTask::SdRepair);
+    until_asked(&mut reborn, &asked, PlatformTask::SdRepair);
+    let took = start.elapsed();
+    assert!(!reborn.rt.apps.app_open());
+    let limit = Duration::from_secs(2);
+    assert!(took >= limit && took < 2 * limit, "it took {took:?}");
+}
+
+#[test]
+fn a_task_does_not_wait_for_other_documents() {
+    for (storage, task) in [
+        (INTERNAL, PlatformTask::SdRepair),
+        (CARD, PlatformTask::InternalStorageSetup),
+        // It only allows the card to be lent later.
+        (CARD, PlatformTask::SdDisk(true)),
+    ] {
+        let mut reborn = reads_from(storage, READER);
+        let asked = platform(&mut reborn);
+        ask_platform(&mut reborn, task);
+        assert_eq!(asked.try_recv(), Ok(task));
+        reborn.a_while();
+        assert!(reborn.rt.apps.app_open(), "{task:?} closed it");
+        assert!(!reborn.told("CLOSE"));
+    }
+}
+
+/// Clock has sound and waits to be let in, with a book from here.
+fn waits_with(storage: &str) -> Reborn {
+    let mut reborn = with_books(Reborn::playing(), &[(storage, "Dune.epub")]);
+    install(&reborn, true, true, READER);
+    open_list(&mut reborn, &["Dune"]);
+    select(&mut reborn, "Dune");
+    let end = Instant::now() + LIMIT;
+    while reborn.rt.apps.waiting.is_none() {
+        assert!(Instant::now() < end, "it never asks");
+        // Without Reborn's part it is not answered.
+        reborn.rt.apps_pass();
+        sleep(MS);
+    }
+    assert!(holds_a_document(&reborn), "it waits without its document");
+    reborn
+}
+
+#[test]
+fn an_app_that_waits_to_start_gives_way_at_once() {
+    let mut reborn = waits_with(CARD);
+    let asked = platform(&mut reborn);
+    ask_platform(&mut reborn, PlatformTask::SdRepair);
+    assert_eq!(asked.try_recv(), Ok(PlatformTask::SdRepair));
+    assert!(!holds_a_document(&reborn));
+    let said = "Clock closed: its file was on the SD card";
+    assert_eq!(reborn.rt.ui.notice, said);
+    reborn.a_while();
+    assert!(!reborn.rt.apps.app_open());
+
+    let mut reborn = waits_with(CARD);
+    take_card(&mut reborn);
+    reborn.rt.apps_pass();
+    assert!(!holds_a_document(&reborn));
+    assert_eq!(reborn.rt.ui.notice, said);
+    reborn.a_while();
+    assert!(!reborn.rt.apps.app_open());
+}
+
+#[test]
+fn an_app_closes_when_the_card_with_its_document_goes() {
+    let mut reborn = reads_from(CARD, READER);
+    take_card(&mut reborn);
+    reborn.until_over();
+    assert!(reborn.told("CLOSE"), "it could not save");
+    let said = "Clock closed: its file was on the SD card";
+    assert_eq!(reborn.rt.ui.notice, said);
+    assert!(!holds_a_document(&reborn));
+    // What is on the card is not listed, though the folder is still there.
+    assert!(path(&reborn, CARD, "Dune.epub").exists());
+    until_labels(&mut reborn, &[]);
+
+    // It is back.
+    put_card(&mut reborn, 41);
+    until_labels(&mut reborn, &["Dune"]);
+    reading(&mut reborn, "Dune", "Dune.epub");
+    // Taken out and put in again between two looks: the old mount has gone.
+    put_card(&mut reborn, 42);
+    reborn.until_over();
+    assert_eq!(reborn.rt.ui.notice, said);
+}
+
+#[test]
+fn other_apps_stay_open_when_the_card_goes() {
+    let mut without = with_books(Reborn::new(), &[]);
+    install(&without, false, false, NO_DOCUMENT);
+    request(&mut without, AppsRequest::Launch("clock".into()));
+    without.until("a picture", |r| r.rt.ui.apps.has_frame);
+    for mut reborn in [reads_from(INTERNAL, READER), without] {
+        take_card(&mut reborn);
+        for_a_while(&mut reborn, Duration::from_millis(300));
+        assert!(reborn.rt.apps.app_open());
+        assert!(!reborn.told("CLOSE"));
+        assert_eq!(reborn.rt.model.screen, Screen::AppRunning);
+    }
+}
+
+#[test]
+fn a_document_picked_as_its_card_goes_is_not_opened() {
+    let mut reborn = with_books(Reborn::new(), &[(CARD, "Dune.epub")]);
+    install(&reborn, true, false, READER);
+    open_list(&mut reborn, &["Dune"]);
+    let storage = reborn.rt.apps.documents.storage();
+    let hanging = storage.hang();
+    select(&mut reborn, "Dune");
+    take_card(&mut reborn);
+    reborn.a_while();
+    drop(hanging);
+    until_labels(&mut reborn, &[]);
+    assert!(!reborn.rt.apps.app_open());
+    assert!(!holds_a_document(&reborn));
+}
+
+#[test]
+fn a_card_that_is_torn_out_stops_nothing_else() {
+    let mut reborn = reads_from(CARD, READER);
+    fs::remove_dir_all(reborn.folder.0.join(CARD)).unwrap();
+    reborn.a_while();
+    take_card(&mut reborn);
+    reborn.until_over();
+    until_labels(&mut reborn, &[]);
+    // Its installer and its list go on.
+    put(&reborn, INTERNAL, "Emma.epub");
+    let rt = &mut reborn.rt;
+    rt.ui.model_action(&mut rt.model, Action::Back);
+    open_list(&mut reborn, &["Emma"]);
+    reading(&mut reborn, "Emma", "Emma.epub");
+}
