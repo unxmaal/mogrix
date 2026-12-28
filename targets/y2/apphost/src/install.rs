@@ -20,11 +20,11 @@ use std::path::{Path, PathBuf};
 /// The space that must stay free after an install.
 pub const RESERVE: u64 = 96 << 20;
 
-const LOCK: &str = ".lock";
-const STATES: &str = "state";
+pub(crate) const LOCK: &str = ".lock";
+pub(crate) const STATES: &str = "state";
 const CURRENT: &str = "current";
 const MANIFEST: &str = "app.json";
-const TMP: &str = ".tmp-";
+pub(crate) const TMP: &str = ".tmp-";
 const PREVIOUS: &str = ".prev_";
 const NEW_LINK: &str = ".new_link";
 
@@ -55,7 +55,7 @@ pub type Hook<'a> = dyn FnMut(Step) -> io::Result<()> + 'a;
 
 /// Where and for whom to install.
 pub struct Target<'a> {
-    /// `/data/apps` on the player.
+    /// `/data/mogrix/apps` on the player.
     pub root: &'a Path,
     /// Who owns the state folders.
     pub user: User,
@@ -349,7 +349,7 @@ fn absent<T>(e: io::Error) -> io::Result<Option<T>> {
 }
 
 /// Whether there is anything at `path`, a link that leads nowhere included.
-fn exists(path: &Path) -> io::Result<bool> {
+pub(crate) fn exists(path: &Path) -> io::Result<bool> {
     Ok(fs::symlink_metadata(path)
         .map(Some)
         .or_else(absent)?
@@ -358,7 +358,7 @@ fn exists(path: &Path) -> io::Result<bool> {
 
 /// Removes what is at `path`, without following links. Says whether there was
 /// anything.
-fn delete(path: &Path) -> io::Result<bool> {
+pub(crate) fn delete(path: &Path) -> io::Result<bool> {
     let Some(found) = fs::symlink_metadata(path).map(Some).or_else(absent)? else {
         return Ok(false);
     };
@@ -387,7 +387,7 @@ fn remove_leftovers(root: &Path) -> io::Result<()> {
 }
 
 /// Syncs a file or a folder.
-fn sync(path: &Path) -> io::Result<()> {
+pub(crate) fn sync(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
@@ -418,7 +418,7 @@ fn must_be_folder(path: &Path) -> Result<(), InstallError> {
 
 /// Makes a folder that all may enter, or takes the one that is there, and sets
 /// its mode whatever the umask was.
-fn make_folder(path: &Path) -> Result<(), InstallError> {
+pub(crate) fn make_folder(path: &Path) -> Result<(), InstallError> {
     match DirBuilder::new().create(path) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => must_be_folder(path)?,

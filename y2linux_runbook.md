@@ -236,12 +236,14 @@ While the Quick Menu or any other Reborn dialog, alert, pairing question or keyb
 ## 2.6 Installed layout
 
 ```text
-/data/apps/<id>/<version>-<build>/{app.json,bin/,lib/,share/,licenses/}
-/data/apps/<id>/current -> <version>-<build>
-/data/apps/state/<id>/
+/data/mogrix/apps/<id>/<version>-<build>/{app.json,bin/,lib/,share/,licenses/}
+/data/mogrix/apps/<id>/current -> <version>-<build>
+/data/mogrix/apps/state/<id>/
 ```
 
-`app.json` is the manifest, written by the installer; a payload that has its own is refused. Names in `<id>/` that start with a dot are the installer's own. Installing goes: lock, check, unpack to `/data/apps/.tmp-<id>`, sync, rename, switch `current` atomically, then keep only the current and previous release. It is refused if less than 96 MiB would stay free.
+Images up to T had `/data/apps`, which the player's own system uses too. `S89mogrix-appd` moves what is ours from there before anything looks for it (`mogrix-app adopt /data/apps`).
+
+`app.json` is the manifest, written by the installer; a payload that has its own is refused. Names in `<id>/` that start with a dot are the installer's own. Installing goes: lock, check, unpack to `/data/mogrix/apps/.tmp-<id>`, sync, rename, switch `current` atomically, then keep only the current and previous release. It is refused if less than 96 MiB would stay free.
 
 ---
 

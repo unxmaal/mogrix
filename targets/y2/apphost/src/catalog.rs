@@ -65,9 +65,8 @@ fn one(root: &Path, name: &OsStr) -> Option<Installed> {
     if !is_real_dir(&app) {
         return None;
     }
-    let target = fs::read_link(app.join(CURRENT)).ok()?;
-    let release = plain_name(target.as_os_str())?;
-    let folder = app.join(release);
+    let release = release(&app)?;
+    let folder = app.join(&release);
     if !is_real_dir(&folder) {
         return None;
     }
@@ -81,6 +80,12 @@ fn one(root: &Path, name: &OsStr) -> Option<Installed> {
         folder,
         program,
     })
+}
+
+/// The name of the release that is current in an app's folder.
+pub(crate) fn release(app: &Path) -> Option<String> {
+    let target = fs::read_link(app.join(CURRENT)).ok()?;
+    plain_name(target.as_os_str()).map(str::to_owned)
 }
 
 /// Whether `path` is a folder itself, not a link to one.

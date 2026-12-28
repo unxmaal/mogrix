@@ -79,7 +79,7 @@ impl Config {
             group: Some(991),
             // Root while the player still is.
             players: vec![991, 0],
-            apps: "/data/apps".into(),
+            apps: "/data/mogrix/apps".into(),
             app_user: Some(User { uid: 990, gid: 990 }),
             max_processes: Some(64),
             key: "/usr/share/mogrix/app-key.pub".into(),

@@ -6,6 +6,9 @@ folder=/run/mogrix
 pidfile=/run/y2/apps-supervisor.pid
 supervisor=/usr/libexec/y2/platform-supervise
 launcher=/usr/sbin/mogrix-appd
+installer=/usr/bin/mogrix-app
+# Where apps were in earlier images. The player's own system has apps there too.
+before=/data/apps
 
 # Sets pid. False if the number in the file is no longer the supervisor's.
 supervised() {
@@ -24,6 +27,9 @@ start() {
     # The socket's folder: root makes files in it, and the player gets through.
     umask 027
     mkdir -p "$folder" && chown 0:991 "$folder" && chmod 0750 "$folder" || return 1
+    # Before anything looks for the apps. What cannot be moved now waits for the
+    # next start.
+    [ ! -d "$before" ] || "$installer" adopt "$before" || :
     start-stop-daemon -S -b -m -p "$pidfile" -x "$supervisor" -- apps mogrix-appd
 }
 

@@ -27,6 +27,8 @@ const COPY: &str = ".package";
 /// The outcome that no player has been told of, in the same folder: the next
 /// player may come after a restart of the whole system.
 const OUTCOME: &str = ".outcome";
+/// What can be left in the folder of all apps.
+pub(crate) const LEFT: [&str; 2] = [COPY, OUTCOME];
 
 /// The apps that must be left as they are, and those that must not start. Its
 /// lock is never kept while anything else is done.

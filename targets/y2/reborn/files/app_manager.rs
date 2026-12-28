@@ -315,7 +315,7 @@ impl AppManager {
         } else {
             let (user, key) = (Some(fsys::app_user()), app_installer::KEY.into());
             let storage = STORAGE.map(PathBuf::from).to_vec();
-            ("/data/apps".into(), user, key, storage)
+            ("/data/mogrix/apps".into(), user, key, storage)
         };
         let mut apps = Self::new(root.clone(), user);
         let mut places = Places::new(root, key, storage);

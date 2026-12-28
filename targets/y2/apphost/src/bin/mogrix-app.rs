@@ -4,6 +4,7 @@
 //! error. 2 when the command line is wrong, with one line on standard error, or
 //! with the help when there is no command at all.
 
+use mogrix_apphost::adopt;
 use mogrix_apphost::bundle::Bundle;
 use mogrix_apphost::catalog;
 use mogrix_apphost::fsys;
@@ -14,7 +15,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const DEFAULT_ROOT: &str = "/data/apps";
+const DEFAULT_ROOT: &str = "/data/mogrix/apps";
 const DEFAULT_KEY: &str = "/usr/share/mogrix/app-key.pub";
 
 const HELP: &str = "\
@@ -26,9 +27,11 @@ Commands:
   remove ID [--with-state]
                         remove the app ID; --with-state also removes its
                         saved data
+  adopt FOLDER          move the apps there to the folder that holds the
+                        apps
 
 Options:
-  --root DIR            the folder that holds the apps (default /data/apps)
+  --root DIR            the folder that holds the apps (default /data/mogrix/apps)
   --key FILE            the public key the apps are signed with
                         (default /usr/share/mogrix/app-key.pub)
   -h, --help            show this help
@@ -41,6 +44,7 @@ name starts with a dash.
 enum Command {
     Install(OsString),
     List,
+    Adopt(OsString),
     Remove { id: OsString, with_state: bool },
 }
 
@@ -113,6 +117,12 @@ fn parse(args: Vec<OsString>) -> Result<Parsed, String> {
         Some("remove") => {
             let id = one_word(rest, "remove needs an app id")?;
             Command::Remove { id, with_state }
+        }
+        Some("adopt") => {
+            if with_state {
+                return Err("--with-state is only for remove".into());
+            }
+            Command::Adopt(one_word(rest, "adopt needs a folder")?)
         }
         _ => return Err(format!("unknown command {name:?}")),
     };
@@ -240,6 +250,13 @@ fn remove_app(root: &Path, id: &OsStr, with_state: bool) -> ExitCode {
     }
 }
 
+fn adopt_apps(root: &Path, old: &Path) -> ExitCode {
+    match adopt::adopt(old, root, fsys::app_user(), &mut || Ok(())) {
+        Err(e) => complain(&format!("not all apps could be moved: {e}"), 1),
+        Ok(()) => ExitCode::SUCCESS,
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match parse(args) {
@@ -253,6 +270,7 @@ fn main() -> ExitCode {
             Command::Install(file) => install_app(&run.root, &run.key, &file),
             Command::List => list_apps(&run.root),
             Command::Remove { id, with_state } => remove_app(&run.root, &id, with_state),
+            Command::Adopt(folder) => adopt_apps(&run.root, Path::new(&folder)),
         },
     }
 }
