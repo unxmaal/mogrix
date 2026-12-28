@@ -1,8 +1,8 @@
 name: session
-version: "0.1.0"
+version: "0.1.1"
 # Made with: git archive --prefix=y2-session-0.1.0/ HEAD. Name and sum are filled in for each release.
-source: private:y2-session-0.1.0-3dbf4859.tar.gz
-sha256: e9edd516521db368a8b0485a1bf33e7c7b2e930de59c116cf66d78b4c5263cc1
+source: private:y2-session-0.1.1-16d5e7a8.tar.gz
+sha256: f7d108d8383137d92ccd7ac08db5858c09cb55a4eb5192ffc74085ab1549c8a6
 licenses:
   - fonts/Jost-OFL.txt
   - fonts/Noto-OFL.txt
