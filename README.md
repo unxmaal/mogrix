@@ -32,6 +32,8 @@ Mogrix is a complete IRIX cross-compilation system that transforms C/C++ softwar
 
 - **Rust Crate Patching** - `mogrix patch-crates` applies YAML-declared transformations to Rust crates in the cargo registry for IRIX cross-compilation. Generic rules apply to all crates; crate-specific rules provide targeted overrides with strict pattern validation.
 
+- **Y2Linux Apps** - A second target, apart from IRIX: `mogrix y2` ports Linux apps to the Innioasis Y2 music player and packs them as `.run` files that install on the player itself. See [Porting to Y2Linux](rules/methods/y2linux-porting.md).
+
 ## Installation
 
 ```bash

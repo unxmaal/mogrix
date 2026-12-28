@@ -92,6 +92,7 @@ Two API facts the hook will not tell you:
 | Orchestrate batch builds | `rules/methods/task-tracking.md` |
 | Debug linker issues | `rules/methods/linker-selection.md` |
 | Understand IRIX quirks | `rules/methods/irix-quirks.md` |
+| Port an app to Y2Linux (Innioasis Y2, not IRIX) | `rules/methods/y2linux-porting.md` |
 
 Package-specific rules: `rules/packages/<package>.yaml`
 Cross-package rules: `rules/generic.yaml`
