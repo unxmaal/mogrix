@@ -1,0 +1,64 @@
+name: news
+version: "0.1.0"
+source: private:y2-news-0.1.0-d48af177.tar.gz
+sha256: aafc31550909660e5abcb43d6c7e835e824a5a41c07be03cb21ccd20cacce7aa
+# The app's own, its fonts', and those of the crates that are compiled into it.
+licenses:
+  - LICENSE
+  - font/LICENSE-DejaVu
+  - font/LICENSE-Noto
+  - vendor/ab_glyph/LICENSE
+  - vendor/ab_glyph_rasterizer/LICENSE
+  - vendor/cfg-if/LICENSE-APACHE
+  - vendor/cfg-if/LICENSE-MIT
+  - vendor/encoding_rs/COPYRIGHT
+  - vendor/encoding_rs/LICENSE-APACHE
+  - vendor/encoding_rs/LICENSE-MIT
+  - vendor/encoding_rs/LICENSE-WHATWG
+  - vendor/itoa/LICENSE-APACHE
+  - vendor/itoa/LICENSE-MIT
+  - vendor/libc/LICENSE-APACHE
+  - vendor/libc/LICENSE-MIT
+  - vendor/memchr/COPYING
+  - vendor/memchr/LICENSE-MIT
+  - vendor/memchr/UNLICENSE
+  - vendor/owned_ttf_parser/LICENSE
+  - vendor/ryu/LICENSE-APACHE
+  - vendor/ryu/LICENSE-BOOST
+  - vendor/scopeguard/LICENSE-APACHE
+  - vendor/scopeguard/LICENSE-MIT
+  - vendor/serde_core/LICENSE-APACHE
+  - vendor/serde_core/LICENSE-MIT
+  - vendor/serde_json/LICENSE-APACHE
+  - vendor/serde_json/LICENSE-MIT
+  - vendor/ttf-parser/LICENSE-APACHE
+  - vendor/ttf-parser/LICENSE-MIT
+steps:
+  - |
+    # Rust asks for libgcc_s.so.1, which the player lacks. This stands before
+    # the compiler's own and links what is needed into the program.
+    mkdir -p out
+    if [ "$TARGET" = arm ]; then
+      echo 'GROUP ( libgcc_eh.a libgcc.a )' > out/libgcc_s.so
+    fi
+    case "$TARGET" in
+      host) triple=x86_64-unknown-linux-gnu
+            export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$CC" ;;
+      arm) triple=armv7-unknown-linux-gnueabihf
+           export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="$CC" ;;
+      *) echo "no Rust target for $TARGET" >&2; exit 1 ;;
+    esac
+    # A step has a HOME of its own, so Rust is looked for in the user's.
+    user=$(getent passwd "$(id -u)" | cut -d: -f6)
+    export PATH="$user/.cargo/bin:$PATH" RUSTUP_HOME="$user/.rustup"
+    export RUSTUP_AUTO_INSTALL=0
+    export CARGO_HOME="$PWD/cargo-home" CARGO_TARGET_DIR="$PWD/target"
+    export RUSTFLAGS="--remap-path-prefix=$PWD=. -C link-arg=-L$PWD/out"
+    cargo +1.99.0 build --release --locked --offline -j "$JOBS" --target "$triple"
+    mkdir -p "$PREFIX/bin"
+    cp "target/$triple/release/y2-news" "$PREFIX/bin/"
+app:
+  id: news
+  name: News
+  exec: bin/y2-news
+  key_file: news_feeds
