@@ -787,6 +787,8 @@ impl AppManager {
                 };
                 self.launched(ui, m, &id, &change, log);
             }
+            // Not listed yet, so never asked for.
+            AppsRequest::Open { .. } => {}
             AppsRequest::Close => self.close(now),
             AppsRequest::Install(file) => {
                 if let Err(why) = self.installer.install(file.clone()) {

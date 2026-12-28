@@ -7,7 +7,10 @@ pub enum AppsRequest {
     /// Read the installed apps again.
     Refresh,
     /// Start the app with this id.
+    /// If it opens documents, they are listed instead.
     Launch(String),
+    /// Start this app with one of the documents listed for it.
+    Open { id: String, document: PathBuf },
     /// Close the running app.
     Close,
     /// Install this `.run` file.
