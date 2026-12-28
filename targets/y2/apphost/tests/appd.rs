@@ -401,7 +401,9 @@ fn a_socket_for_the_card_is_handed_over_last() {
             assert_eq!(lines(&format!("env MOGRIX_FILES_FD={number}")), 1);
             assert_eq!(lines(&format!("fd {number} socket:")), 1, "{report}");
             // Nobody but the app had the other end.
-            assert!(sys::hung_up(files.as_fd()).unwrap());
+            until("the socket's end", || {
+                sys::hung_up(files.as_fd()).unwrap().then_some(())
+            });
         }
     }
 }

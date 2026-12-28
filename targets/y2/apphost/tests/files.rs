@@ -116,6 +116,8 @@ impl App {
 
     /// The host has none of the card's files open but `own`, which are the test's.
     fn held(&self, own: usize) {
+        // It sends a file and closes its own copy before anybody else can ask.
+        self.files.is_free();
         let open = fs::read_dir("/proc/self/fd").unwrap().flatten();
         let held = open
             .filter_map(|fd| fs::read_link(fd.path()).ok())

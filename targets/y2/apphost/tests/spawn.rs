@@ -818,7 +818,11 @@ fn a_socket_for_the_card_is_the_last_file() {
         let files = app.take_files().expect("no socket for the card");
         assert!(app.take_files().is_none());
         finish_with_0(&mut app, &folder);
-        assert!(mogrix_apphost::sys::hung_up(files.as_fd()).unwrap());
+        // Another test that is just starting a program may have a copy for a moment.
+        until("the socket's end", || {
+            let over = mogrix_apphost::sys::hung_up(files.as_fd()).unwrap();
+            over.then_some(())
+        });
         let report = folder.read("report");
         let report: Vec<String> = report.lines().map(str::to_owned).collect();
         let open = files_of(&report);

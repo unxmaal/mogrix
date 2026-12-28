@@ -235,7 +235,8 @@ fn a_session_can_watch_another_file() {
     std::io::Write::write_all(&mut ours, b"x").unwrap();
     assert!(rings(5000), "it is not heard of");
     drop(theirs);
-    assert!(!rings(20), "one that is closed is still watched");
+    // Another test that is just starting a program may have a copy for a moment.
+    until("rest", || (!rings(0)).then_some(()));
 }
 
 fn peer(folder: &Folder, body: &str) -> Session {
