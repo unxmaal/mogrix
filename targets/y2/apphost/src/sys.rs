@@ -716,7 +716,7 @@ pub fn access(fd: BorrowedFd<'_>) -> io::Result<Option<libc::c_int>> {
 }
 
 /// The most files taken with one message.
-pub const MAX_FILES: usize = 4;
+pub const MAX_FILES: usize = 5;
 
 /// A message that came with files.
 #[derive(Debug)]

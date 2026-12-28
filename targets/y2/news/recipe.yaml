@@ -1,11 +1,13 @@
 name: news
-version: "0.1.0"
-source: private:y2-news-0.1.0-d48af177.tar.gz
-sha256: aafc31550909660e5abcb43d6c7e835e824a5a41c07be03cb21ccd20cacce7aa
+# The archive says 0.1.0. An update is offered only if the version differs.
+version: "0.1.1"
+source: private:y2-news-0.1.0-cb78a8b6.tar.gz
+sha256: 38651e5ba23b1f1a1b5aab782f0bb13460f51e2bf0cf8c4a6ce7e9fa85a97869
 # The app's own, its fonts', and those of the crates that are compiled into it.
 licenses:
   - LICENSE
   - font/LICENSE-DejaVu
+  - font/LICENSE-Jost
   - font/LICENSE-Noto
   - vendor/ab_glyph/LICENSE
   - vendor/ab_glyph_rasterizer/LICENSE

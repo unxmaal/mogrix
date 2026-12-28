@@ -79,6 +79,7 @@ pub struct Builder {
     arch: String,
     exec: String,
     key_file: Option<String>,
+    opens: Option<serde_json::Value>,
     sound: bool,
     files: Vec<(String, Vec<u8>)>,
     stub: Vec<u8>,
@@ -103,6 +104,7 @@ impl Default for Builder {
             arch: arch.into(),
             exec: "bin/testapp".into(),
             key_file: None,
+            opens: None,
             sound: false,
             files: Vec::new(),
             stub: STUB.into(),
@@ -154,6 +156,12 @@ impl Builder {
     /// Names the key file the app wants.
     pub fn key_file(mut self, name: &str) -> Builder {
         self.key_file = Some(name.into());
+        self
+    }
+
+    /// The app can be handed documents of these types from this folder.
+    pub fn opens(mut self, folder: &str, types: &[&str]) -> Builder {
+        self.opens = Some(serde_json::json!({ "folder": folder, "types": types }));
         self
     }
 
@@ -224,6 +232,9 @@ impl Builder {
         });
         if let Some(name) = &self.key_file {
             manifest["key_file"] = name.as_str().into();
+        }
+        if let (Some(opens), Some(manifest)) = (&self.opens, manifest.as_object_mut()) {
+            manifest.insert("opens".to_owned(), opens.clone());
         }
         if self.sound {
             manifest["sound"] = true.into();

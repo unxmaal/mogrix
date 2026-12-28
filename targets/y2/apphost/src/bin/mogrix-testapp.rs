@@ -10,7 +10,8 @@
 //! named by `MOGRIX_SOUND_FD` until Select, then zeros until Select again.
 //!
 //! `report` writes what it was started with to `$HOME/report`, puts 1, 2, 3 at
-//! the start of buffer 0, sends HELLO and exits 0.
+//! the start of buffer 0, sends HELLO and exits 0. If it was handed a document,
+//! what is still to be read of it goes to `$HOME/document`.
 //!
 //! Every mode but `freeze` appends each host message to `$HOME/messages`. All
 //! but `freeze` and `crash` exit 0 on CLOSE; all but `freeze`, `crash` and
@@ -200,7 +201,12 @@ fn report() -> io::Result<()> {
     // Before anything here opens another file.
     let text = describe_process()?;
     let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is not set"))?;
-    fs::write(Path::new(&home).join("report"), text)?;
+    let home = Path::new(&home);
+    if std::env::var_os("MOGRIX_DOCUMENT_FD").is_some() {
+        let mut document = File::from(inherited_fd("MOGRIX_DOCUMENT_FD")?);
+        io::copy(&mut document, &mut File::create(home.join("document"))?)?;
+    }
+    fs::write(home.join("report"), text)?;
     let socket = AppSocket::new(inherited_fd("MOGRIX_HOST_FD")?);
     let mut memory = SharedMemory::open(inherited_fd("MOGRIX_FB_FD")?, 2 * BUFFER_BYTES)?;
     memory.copy_in(0, &[1, 2, 3])?;

@@ -85,18 +85,26 @@ fn an_app_runs_as_990_with_its_key() {
          exec {} report",
         program.display()
     );
-    folder.install("app", r#","sound":true,"key_file":"token""#, &script);
+    let more = r#","sound":true,"key_file":"token","opens":{"folder":"Books","types":["txt"]}"#;
+    folder.install("app", more, &script);
     let key = folder.0.join("key");
     fs::write(&key, "secret").unwrap();
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    // The app could not open this one itself.
+    let book = folder.0.join("book");
+    fs::write(&book, "Chapter 1").unwrap();
+    fs::set_permissions(&book, fs::Permissions::from_mode(0o600)).unwrap();
+    let book = File::open(book).unwrap();
     let _launcher = Launcher::start(config(&folder));
     let key = File::open(key).unwrap();
-    let player = Player::ask(&folder.socket(), "app", true, Some(&key));
+    let peer = connect(&folder.socket());
+    let player = Player::ask_with(peer, "app", true, Some(&key), Some(("a.txt", &book)));
     player.expect_started();
     assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(0))));
 
     let home = folder.home("app");
     assert_eq!(fs::read(home.join("seen")).unwrap(), b"secret");
+    assert_eq!(fs::read(home.join("document")).unwrap(), b"Chapter 1");
     for (name, mode) in [("", 0o700), ("token", 0o600)] {
         let found = fs::metadata(home.join(name)).unwrap();
         assert_eq!((found.uid(), found.gid()), (APP, APP), "{name}");

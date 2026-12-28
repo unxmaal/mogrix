@@ -66,6 +66,7 @@ fn alone(name: &str, test: fn()) {
         user: None,
         max_processes: None,
         sound: false,
+        document: None,
     };
     let mut child = {
         let _starting = starting();
@@ -426,6 +427,14 @@ fn journey() {
     // Removed with what it saved.
     reborn.remove(DELETE);
     assert!(!reborn.saved().exists());
+}
+
+/// The files that this process has open.
+pub(super) fn open_paths() -> Vec<PathBuf> {
+    let open = fs::read_dir("/proc/self/fd").unwrap().flatten();
+    // One that is closed meanwhile has no path any more.
+    open.filter_map(|fd| fs::read_link(fd.path()).ok())
+        .collect()
 }
 
 /// What this process holds, and what is in its temporary folder.

@@ -6,6 +6,7 @@
 //!
 //! `mogrix-appd` starts the apps, as Reborn is not root. Reborn starts them
 //! itself only while it still is root and there is no such launcher.
+use crate::app_documents::{Finder, Handed, Origin};
 use crate::app_guest::{AppGuest, Desk, Shared};
 use crate::app_input::{AppInput, Routed};
 use crate::app_installer::{self, Failure, Installer, LastJob, News, Places};
@@ -18,10 +19,11 @@ use mogrix_apphost::fsys;
 use mogrix_apphost::inbox::{Trust, Waiting, STORAGE};
 use mogrix_apphost::keyfile;
 use mogrix_apphost::session::{Event, Key, Reason, Session};
-use mogrix_apphost::spawn::{SpawnSpec, User};
+use mogrix_apphost::spawn::{Document, SpawnSpec, User};
 use mogrix_apphost::wire;
 use reborn_core::{
     Action, AppModel, AppsRequest, AudioOutput, BluetoothPcm, Effect, NormalizedInput, Screen,
+    Source,
 };
 use reborn_observability::{Level, Observer};
 use reborn_platform::avrcp::RemoteAction;
@@ -132,9 +134,9 @@ impl From<io::Error> for Trouble {
 }
 
 /// The app has a session until its end has been reported.
-struct Running {
+pub(crate) struct Running {
     id: String,
-    name: String,
+    pub(crate) name: String,
     /// The sound of an app that has some. Before the session, so that it stops
     /// first.
     desk: Option<Shared>,
@@ -154,7 +156,11 @@ struct Running {
     /// It has had a media button since then.
     media: bool,
     /// The app has been asked to exit: it gets no more keys.
-    closing: bool,
+    pub(crate) closing: bool,
+    /// Where its document is, if it was started with one.
+    pub(crate) origin: Option<Origin>,
+    /// What to say when it has closed in good order.
+    pub(crate) farewell: Option<String>,
 }
 
 impl Running {
@@ -233,7 +239,7 @@ impl Running {
     }
 
     /// Asks the app to save and exit, with no button down.
-    fn close(&mut self, now: Instant) {
+    pub(crate) fn close(&mut self, now: Instant) {
         for key in std::mem::take(&mut self.held) {
             self.session.send_key(key, false, now);
         }
@@ -246,8 +252,10 @@ impl Running {
 }
 
 /// An app with sound that has asked for the output and has not been answered.
-struct Asking {
-    app: Installed,
+pub(crate) struct Asking {
+    pub(crate) app: Installed,
+    /// What it is to be started with.
+    pub(crate) document: Option<Handed>,
     desk: Shared,
     /// Music played when it was launched.
     played: bool,
@@ -255,17 +263,23 @@ struct Asking {
 
 /// At most one app at a time.
 pub(crate) struct AppManager {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     /// Who apps run as on the player. `None` in tests and headless.
     user: Option<User>,
-    running: Option<Running>,
+    pub(crate) running: Option<Running>,
     /// The buttons that went down in an app.
     input: AppInput,
-    installer: Installer,
+    pub(crate) installer: Installer,
+    pub(crate) documents: Finder,
+    /// The card as last seen in Reborn's sources.
+    pub(crate) card: Option<Source>,
     /// What our party is told of the running app.
     stage: Rc<Stage>,
     /// The installed apps are to be read again.
-    refresh: bool,
+    pub(crate) refresh: bool,
+    /// Storage is to be looked in again. That waits while one is `unmounting`.
+    pub(crate) look: bool,
+    unmounting: bool,
     /// When to look again for a file that could not be checked, and how often
     /// that has been done.
     recheck: Option<Instant>,
@@ -275,7 +289,7 @@ pub(crate) struct AppManager {
     /// The app that did not get its key, and why, for the log.
     key_trouble: Option<(String, String)>,
     /// The app that waits to be let in.
-    waiting: Option<Asking>,
+    pub(crate) waiting: Option<Asking>,
     /// `rt.listening.sound` is to be told that our guest leaves, and whether the music
     /// may go on. It is owed once for each guest that was let in or waited.
     leave: Option<bool>,
@@ -310,12 +324,16 @@ impl AppManager {
         let key = app_installer::KEY.into();
         AppManager {
             installer: Installer::new(Places::new(root.clone(), key, Vec::new())),
+            documents: Finder::default(),
+            card: None,
             root,
             user,
             running: None,
             input: AppInput::default(),
             stage: Rc::default(),
             refresh: true,
+            look: false,
+            unmounting: false,
             recheck: None,
             rechecks: 0,
             why: None,
@@ -344,7 +362,7 @@ impl AppManager {
     #[cfg(test)]
     pub(crate) fn launch(&mut self, id: &str, now: Instant) -> Change {
         match self.find(id) {
-            Ok(app) => self.run(app, None, now),
+            Ok(app) => self.run(app, None, None, now),
             Err(refused) => refused,
         }
     }
@@ -382,15 +400,20 @@ impl AppManager {
     }
 
     /// The app that `find` gave is not started after all.
-    fn give_back(&mut self) {
+    pub(crate) fn give_back(&mut self) {
         self.installer.app_ended();
     }
 
     /// The guest of an app that has sound and is to be let in first.
-    fn ask(&mut self, app: Installed, played: bool) -> AppGuest {
+    fn ask(&mut self, app: Installed, document: Option<Handed>, played: bool) -> AppGuest {
         let desk = Desk::shared(app.manifest.name.clone(), Rc::clone(&self.stage));
         let guest = AppGuest(Rc::clone(&desk));
-        self.waiting = Some(Asking { app, desk, played });
+        self.waiting = Some(Asking {
+            app,
+            document,
+            desk,
+            played,
+        });
         guest
     }
 
@@ -410,9 +433,16 @@ impl AppManager {
     }
 
     /// `guest`: the desk of the guest that Reborn let in for this app.
-    fn run(&mut self, app: Installed, guest: Option<Shared>, now: Instant) -> Change {
+    fn run(
+        &mut self,
+        app: Installed,
+        document: Option<Handed>,
+        guest: Option<Shared>,
+        now: Instant,
+    ) -> Change {
+        let (document, origin) = document.map(|d| (d.document, d.origin)).unzip();
         let (id, name) = (app.manifest.id.clone(), app.manifest.name.clone());
-        match self.start(app, now) {
+        match self.start(app, document, now) {
             Ok((session, player)) => {
                 let desk = player.map(|player| {
                     let new = || Desk::shared(name.clone(), Rc::clone(&self.stage));
@@ -435,6 +465,8 @@ impl AppManager {
                     idle: false,
                     media: false,
                     closing: false,
+                    origin,
+                    farewell: None,
                 });
                 Change::Started(name)
             }
@@ -451,17 +483,20 @@ impl AppManager {
         }
     }
 
+    /// The document is the app's alone once this returns: a file that stays open
+    /// here would keep its card from being unmounted.
     fn start(
         &mut self,
         app: Installed,
+        document: Option<Document>,
         now: Instant,
     ) -> Result<(Session, Option<AppPlayer>), Trouble> {
         let mut session = match self.way() {
             Some(Way::Launcher(socket)) => {
                 let socket = socket.to_owned();
-                self.ask_launcher(&socket, &app, now)?
+                self.ask_launcher(&socket, &app, document.as_ref(), now)?
             }
-            Some(Way::Direct) => self.start_child(app, now)?,
+            Some(Way::Direct) => self.start_child(app, document, now)?,
             None => return Err(Trouble::NoLauncher(io::ErrorKind::NotFound.into())),
         };
         let sound = session.take_sound().map(AppSound::start).transpose()?;
@@ -474,6 +509,7 @@ impl AppManager {
         &mut self,
         socket: &Path,
         app: &Installed,
+        document: Option<&Document>,
         now: Instant,
     ) -> Result<Session, Trouble> {
         let manifest = &app.manifest;
@@ -486,14 +522,34 @@ impl AppManager {
             self.key_trouble = Some((manifest.id.clone(), error.to_string()));
             None
         });
-        Session::ask(socket, &manifest.id, manifest.sound, key.as_ref(), now)
-            .map_err(Trouble::NoLauncher)
+        Session::ask(
+            socket,
+            &manifest.id,
+            manifest.sound,
+            key.as_ref(),
+            document,
+            now,
+        )
+        .map_err(Trouble::NoLauncher)
     }
 
-    fn start_child(&mut self, app: Installed, now: Instant) -> io::Result<Session> {
+    fn start_child(
+        &mut self,
+        app: Installed,
+        document: Option<Document>,
+        now: Instant,
+    ) -> io::Result<Session> {
+        // The launcher asks this itself.
+        let opens = app.manifest.opens.as_ref();
+        let fits = |d: &Document| opens.is_some_and(|opens| opens.accepts(&d.name));
+        if !document.as_ref().is_none_or(fits) {
+            let why = "the app does not open this document";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
         let id = app.manifest.id.clone();
         let key_file = app.manifest.key_file.clone();
-        let spec = self.spec(app)?;
+        let mut spec = self.spec(app)?;
+        spec.document = document;
         if let Some(name) = key_file {
             // Before the start, so that the app finds it. It starts without one
             // too. At most 8 KiB is copied, so the main loop can do it.
@@ -516,6 +572,7 @@ impl AppManager {
             user: self.user,
             max_processes: self.user.map(|_| PROCESS_LIMIT),
             sound: app.manifest.sound,
+            document: None,
         })
     }
 
@@ -729,7 +786,8 @@ impl AppManager {
                             .trim_end()
                             .into()
                     });
-                    changes.push(Change::Ended(message(&running.name, reason)));
+                    let said = message(&running.name, reason).or(running.farewell.take());
+                    changes.push(Change::Ended(said));
                 }
             }
         }
@@ -774,11 +832,15 @@ impl AppManager {
                 // Reborn goes through `launch_app`, which asks for the output.
                 // This is the tests' way, without a `Runtime`.
                 let change = match self.find(&id) {
-                    Ok(app) => self.run(app, None, now),
+                    Ok(app) if app.manifest.opens.is_some() => {
+                        return self.show_documents(ui, m, &app);
+                    }
+                    Ok(app) => self.run(app, None, None, now),
                     Err(refused) => refused,
                 };
                 self.launched(ui, m, &id, &change, log);
             }
+            AppsRequest::Open { id, document } => self.pick_document(ui, m, id, &document, log),
             AppsRequest::Close => self.close(now),
             AppsRequest::Install(file) => {
                 if let Err(why) = self.installer.install(file.clone()) {
@@ -892,7 +954,7 @@ impl AppManager {
         mut paint: Option<Paint>,
         log: &Observer,
     ) -> bool {
-        let mut redraw = false;
+        let mut redraw = self.documents_pass(ui, m, now);
         let hidden = m.screen_off || dialog_open(ui, m);
         if self
             .running
@@ -926,8 +988,13 @@ impl AppManager {
         // After an end, which asks for it too.
         if std::mem::take(&mut ui.apps.refresh_wanted) | std::mem::take(&mut self.refresh) {
             redraw |= ui.set_apps(m, self.rows());
+            self.look = true;
+        }
+        if self.look && !self.unmounting {
+            self.look = false;
             self.installer.look();
             (self.recheck, self.rechecks) = (None, 0);
+            redraw |= self.list_documents(ui, m);
         }
         self.look_again_if_due(m, now);
         redraw
@@ -940,7 +1007,7 @@ impl AppManager {
         if m.screen != Screen::Apps {
             // The next visit looks.
             self.recheck = None;
-        } else if !m.screen_off && self.recheck.is_some_and(|due| now >= due) {
+        } else if !m.screen_off && !self.unmounting && self.recheck.is_some_and(|due| now >= due) {
             self.recheck = None;
             self.rechecks += 1;
             self.installer.look();
@@ -1089,7 +1156,7 @@ impl AppManager {
         now: Instant,
     ) -> (Duration, Option<BorrowedFd<'_>>) {
         let Some(running) = &self.running else {
-            return (interval, None);
+            return (interval, self.documents.fd());
         };
         let starting = running.desk.as_ref().is_some_and(|desk| {
             let desk = desk.borrow();
@@ -1187,7 +1254,7 @@ fn close_until(mut session: Session, until: Instant) -> Option<Reason> {
 impl Runtime {
     pub(crate) fn apps_request(&mut self, request: AppsRequest) {
         if let AppsRequest::Launch(id) = request {
-            self.launch_app(&id);
+            self.launch_app(&id, None);
         } else {
             let (ui, m) = (&mut self.ui, &mut self.model);
             self.apps.request(ui, m, request, Instant::now(), &self.log);
@@ -1197,14 +1264,18 @@ impl Runtime {
 
     /// An app that has sound first asks for the output, and starts in the pass
     /// after it was let in. A refusal that is known before that leaves the music
-    /// alone.
-    fn launch_app(&mut self, id: &str) {
+    /// alone. One that opens documents is started with one, or they are listed.
+    pub(crate) fn launch_app(&mut self, id: &str, document: Option<Handed>) {
         let change = match self.apps.find(id) {
             Err(refused) => refused,
-            Ok(app) if !app.manifest.sound => self.apps.run(app, None, Instant::now()),
+            Ok(app) if document.is_none() && app.manifest.opens.is_some() => {
+                let (ui, m) = (&mut self.ui, &mut self.model);
+                return self.apps.show_documents(ui, m, &app);
+            }
+            Ok(app) if !app.manifest.sound => self.apps.run(app, document, None, Instant::now()),
             Ok(app) => {
                 let name = app.manifest.name.clone();
-                let guest = self.apps.ask(app, self.music_active());
+                let guest = self.apps.ask(app, document, self.music_active());
                 match self.listening.sound.enter(Box::new(guest)) {
                     Ok(()) => return,
                     Err(why) => self.apps.turned_away(&name, why),
@@ -1226,9 +1297,10 @@ impl Runtime {
         let manifest = &waiting.app.manifest;
         let (id, name) = (manifest.id.clone(), manifest.name.clone());
         let change = match answer {
-            Ok(()) => self
-                .apps
-                .run(waiting.app, Some(waiting.desk), Instant::now()),
+            Ok(()) => {
+                let (document, desk) = (waiting.document, Some(waiting.desk));
+                self.apps.run(waiting.app, document, desk, Instant::now())
+            }
             Err(why) => self.apps.turned_away(&name, why),
         };
         let (ui, m) = (&mut self.ui, &mut self.model);
@@ -1240,7 +1312,7 @@ impl Runtime {
     }
 
     /// Tells `rt.listening.sound` that our guest is gone, when it is.
-    fn settle_guest(&mut self) {
+    pub(crate) fn settle_guest(&mut self) {
         if let Some(resume) = self.apps.leave.take() {
             self.listening.sound.leave(resume);
         }
@@ -1272,7 +1344,9 @@ impl Runtime {
     }
 
     pub(crate) fn apps_pass(&mut self) {
+        self.start_picked();
         self.start_admitted_app();
+        self.apps.unmounting = self.storage_goes();
         let (ui, m, now) = (&mut self.ui, &mut self.model, Instant::now());
         let mut paint = self.graphics.as_mut().map(|graphics| {
             |picture: Option<&[u8]>| match picture {
@@ -1522,6 +1596,10 @@ mod tests;
 #[cfg(test)]
 #[path = "app_keyfile_tests.rs"]
 mod keyfile_tests;
+
+#[cfg(test)]
+#[path = "app_documents_tests.rs"]
+mod documents_tests;
 
 #[cfg(test)]
 #[path = "app_loop_tests.rs"]

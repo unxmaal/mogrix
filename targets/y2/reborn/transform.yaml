@@ -30,6 +30,8 @@ add_files:
   - from: files/ui_mogrix_apps_list_tests.rs
     to: crates/reborn-ui/src/ui_mogrix_apps_list_tests.rs
   # Drawing a running app (task R6).
+  - from: files/ui_mogrix_apps_documents_tests.rs
+    to: crates/reborn-ui/src/ui_mogrix_apps_documents_tests.rs
   - from: files/ui_mogrix_apps_draw_tests.rs
     to: crates/reborn-ui/src/ui_mogrix_apps_draw_tests.rs
   # Close App in the Quick Menu (task R7).
@@ -75,6 +77,11 @@ add_files:
   # The key file that an app names (task R31).
   - from: files/app_keyfile_tests.rs
     to: app/reborn/src/app_keyfile_tests.rs
+  # The documents that an app can be started with.
+  - from: files/app_documents.rs
+    to: app/reborn/src/app_documents.rs
+  - from: files/app_documents_tests.rs
+    to: app/reborn/src/app_documents_tests.rs
   # Apps that the launcher starts (IAK5).
   - from: files/app_launcher_tests.rs
     to: app/reborn/src/app_launcher_tests.rs
@@ -196,7 +203,7 @@ text_replacements:
               Screen::ErrorReports => "Error Reports".into(),
     replace: |2
               Screen::ErrorReports => "Error Reports".into(),
-              Screen::Apps => "Apps".into(),
+              Screen::Apps => crate::ui_mogrix_apps::title(filter).into(),
               Screen::AppRunning => String::new(),
     expected_count: 1
   - file: app/reborn/src/runtime/effects.rs
@@ -220,7 +227,7 @@ text_replacements:
       pub use reborn_core::Effect;
     replace: |
       pub use reborn_core::Effect;
-      pub use ui_mogrix_apps::{AppRow, AppsView, WaitingRow};
+      pub use ui_mogrix_apps::{AppRow, AppsView, DocumentRow, WaitingRow};
     expected_count: 1
   - file: crates/reborn-ui/src/lib.rs
     match: |2
@@ -305,7 +312,7 @@ text_replacements:
               Screen::Music => Page::rows(music(ui, m, tracks)),
     replace: |2
               Screen::Music => Page::rows(music(ui, m, tracks)),
-              Screen::Apps => crate::ui_mogrix_apps::page(ui),
+              Screen::Apps => crate::ui_mogrix_apps::page(ui, m),
     expected_count: 1
   - file: crates/reborn-ui/src/actions.rs
     match: |2
@@ -349,6 +356,46 @@ text_replacements:
           fn hero(title: impl Into<String>, body: impl Into<String>) -> Self {
     replace: |2
           pub(crate) fn hero(title: impl Into<String>, body: impl Into<String>) -> Self {
+    expected_count: 1
+
+  # An app's documents: up to a thousand rows, which as those of Videos are not made anew for
+  # each count, row and page.
+  - file: crates/reborn-ui/src/rows.rs
+    match: |2
+                  _ => pages::page(self, m, tracks).rows,
+    replace: |2
+                  _ => match self.apps.document_rows(m) {
+                      Some(rows) => rows.to_vec(),
+                      None => pages::page(self, m, tracks).rows,
+                  },
+    expected_count: 1
+  - file: crates/reborn-ui/src/rows.rs
+    match: |2
+                  self.with_video_rows(tracks, <[Item]>::len)
+    replace: |2
+                  self.with_video_rows(tracks, <[Item]>::len)
+              } else if let Some(rows) = self.apps.document_rows(m) {
+                  rows.len()
+    expected_count: 1
+  - file: crates/reborn-ui/src/rows.rs
+    match: |2
+                  self.with_video_rows(tracks, |rows| rows.get(index).cloned())
+    replace: |2
+                  self.with_video_rows(tracks, |rows| rows.get(index).cloned())
+              } else if let Some(rows) = self.apps.document_rows(m) {
+                  rows.get(index).cloned()
+    expected_count: 1
+  - file: crates/reborn-ui/src/rows.rs
+    match: |2
+              } else {
+                  self.rows(m, tracks)
+                      .into_iter()
+    replace: |2
+              } else if let Some(rows) = self.apps.document_rows(m) {
+                  rows.iter().skip(offset).take(count).cloned().collect()
+              } else {
+                  self.rows(m, tracks)
+                      .into_iter()
     expected_count: 1
 
   # Drawing a running app (task R6): its picture under the dialogs, with no slide in or out.
@@ -1088,12 +1135,26 @@ text_replacements:
                   return self.effect_inner(Effect::ScreenSleep);
               }
     expected_count: 1
+  # What unmounts a storage waits until no app has a document there. After the refusals, and
+  # before the card is taken from anybody else.
+  - file: app/reborn/src/runtime/effects/platform.rs
+    match: |2
+                  return Err(UNPLUG_FIRST.into());
+              }
+    replace: |2
+                  return Err(UNPLUG_FIRST.into());
+              }
+              if self.app_makes_way(task) {
+                  return Ok(());
+              }
+    expected_count: 1
   # And the module.
   - file: app/reborn/src/main.rs
     match: |
       mod app_input;
       mod app_installer;
     replace: |
+      mod app_documents;
       mod app_guest;
       mod app_input;
       mod app_installer;

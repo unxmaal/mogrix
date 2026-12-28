@@ -115,7 +115,15 @@ fn start() -> Session {
     let key = keyfile::find(&[STORAGE.into()], &name).unwrap();
     until("the launcher", || {
         let now = Instant::now();
-        Session::ask(Path::new(SOCKET), "clock", clock.sound, key.as_ref(), now).ok()
+        Session::ask(
+            Path::new(SOCKET),
+            "clock",
+            clock.sound,
+            key.as_ref(),
+            None,
+            now,
+        )
+        .ok()
     })
 }
 

@@ -169,6 +169,9 @@ impl Shop {
             log: Observer::new(&logs.0).unwrap(),
             logs,
         };
+        // Passes here go by the real clock. An app that is started by the
+        // player's own has no time left to say HELLO.
+        shop.player.start -= Duration::from_secs(6);
         fs::create_dir(shop.storage.0.join("Apps")).unwrap();
         shop.set_places(|_| {});
         shop.look();
@@ -237,6 +240,11 @@ impl Shop {
         p.apps
             .request(&mut p.ui, &mut p.model, request, start, &self.log);
         assert!(start.elapsed() < AT_ONCE, "a request held up the main loop");
+    }
+
+    fn launch(&mut self, id: &str) -> Change {
+        self.player.start = Instant::now();
+        self.player.launch(id)
     }
 
     fn ask(&mut self, file: &Path) {
@@ -565,7 +573,7 @@ fn cannot_update_a_running_app() {
     let newer = shop.clock("2");
     let other = shop.put("other.run", &Shop::app("other", "Other", "1"));
     let before = shop.belongings();
-    assert_eq!(shop.player.launch("clock"), Change::Started("Clock".into()));
+    assert_eq!(shop.launch("clock"), Change::Started("Clock".into()));
     shop.player.first_frame();
     assert_eq!(shop.install(&newer), RUNNING);
     assert_eq!(shop.version("clock"), "1");
@@ -589,7 +597,7 @@ fn cannot_update_a_running_app() {
     fs::rename(&state, shop.root().join("state/kept")).unwrap();
     fs::write(&state, "in the way").unwrap();
     let refused = Change::Refused("Clock did not start".into());
-    assert_eq!(shop.player.launch("clock"), refused);
+    assert_eq!(shop.launch("clock"), refused);
     fs::remove_file(&state).unwrap();
     assert_eq!(shop.install(&newer), "Clock installed");
 }
@@ -604,12 +612,12 @@ fn an_app_does_not_start_while_it_is_updated() {
         shop.ask(&newer);
         shop.gate.wait_there();
         let refused = Change::Refused("Clock is being updated".into());
-        assert_eq!(shop.player.launch("clock"), refused);
+        assert_eq!(shop.launch("clock"), refused);
         assert_eq!(shop.player.model.screen, Screen::Apps);
         assert!(!shop.player.apps.app_open());
         // Another one does, and the update goes on under it.
         let started = Change::Started("Other".into());
-        assert_eq!(shop.player.launch("other"), started);
+        assert_eq!(shop.launch("other"), started);
         shop.gate.open();
         shop.until("the result", |s| s.player.ui.apps.installing.is_none());
         assert_eq!(shop.player.ui.notice, "Clock installed");
@@ -622,7 +630,7 @@ fn an_app_does_not_start_while_it_is_updated() {
         shop.until("the end", |s| !s.player.apps.app_open());
     }
     let started = Change::Started("Clock".into());
-    assert_eq!(shop.player.launch("clock"), started);
+    assert_eq!(shop.launch("clock"), started);
     shop.player.first_frame();
     assert_eq!(shop.version("clock"), "2");
 }
@@ -633,7 +641,7 @@ fn list_refreshes_after_install() {
     let first = shop.clock("1");
     // Asking for an app that is not there does not keep it from coming.
     let refused = Change::Refused("That app is not installed".into());
-    assert_eq!(shop.player.launch("clock"), refused);
+    assert_eq!(shop.launch("clock"), refused);
     assert_eq!(shop.listed(), [""; 0]);
     assert_eq!(shop.install(&first), "Clock installed");
     // In the same pass that says so, with no visit to Home or Apps.
@@ -721,7 +729,7 @@ fn never_runs_the_stub() {
     assert_eq!(shop.player.ui.apps.waiting.len(), 2);
     assert_eq!(shop.install(&bad), NOT_SIGNED);
     assert_eq!(shop.install(&good), "Clock installed");
-    assert_eq!(shop.player.launch("clock"), Change::Started("Clock".into()));
+    assert_eq!(shop.launch("clock"), Change::Started("Clock".into()));
     shop.player.first_frame();
     assert!(!ran.exists());
 }
@@ -871,7 +879,7 @@ fn a_dead_worker_is_reported_and_replaced() {
     assert_eq!(shop.install(&newer), OTHER);
     assert_eq!(shop.belongings(), before);
     // It no longer claims the app.
-    assert_eq!(shop.player.launch("clock"), Change::Started("Clock".into()));
+    assert_eq!(shop.launch("clock"), Change::Started("Clock".into()));
     shop.request(AppsRequest::Close);
     shop.until("the end", |s| !s.player.apps.app_open());
     assert_eq!(shop.install(&newer), "Clock installed");
@@ -983,7 +991,7 @@ fn remove_does_not_block_the_loop() {
 fn a_running_or_updating_app_is_not_removed() {
     let mut shop = Shop::with_clock();
     let newer = shop.clock("2");
-    assert_eq!(shop.player.launch(CLOCK), Change::Started("Clock".into()));
+    assert_eq!(shop.launch(CLOCK), Change::Started("Clock".into()));
     shop.player.first_frame();
     assert_eq!(shop.remove(CLOCK, true), RUNNING);
     assert_eq!(shop.player.model.screen, Screen::AppRunning);
@@ -1022,16 +1030,16 @@ fn an_app_being_removed_does_not_start() {
     shop.ask_to_remove(CLOCK, false);
     shop.gate.wait_there();
     let refused = Change::Refused("Clock is being removed".into());
-    assert_eq!(shop.player.launch(CLOCK), refused);
+    assert_eq!(shop.launch(CLOCK), refused);
     assert_eq!(shop.player.model.screen, Screen::Apps);
     // Another one does, and the removal goes on under it.
-    assert_eq!(shop.player.launch("other"), Change::Started("Other".into()));
+    assert_eq!(shop.launch("other"), Change::Started("Other".into()));
     shop.gate.open();
     shop.until("the removal", |s| s.player.ui.apps.removing.is_none());
     assert_eq!(shop.player.ui.notice, "Clock removed");
     assert_eq!(shop.player.model.screen, Screen::AppRunning);
     let refused = Change::Refused("Another app is still closing".into());
-    assert_eq!(shop.player.launch(CLOCK), refused);
+    assert_eq!(shop.launch(CLOCK), refused);
     assert_eq!(shop.left(), (false, true));
 }
 
@@ -1100,7 +1108,7 @@ fn a_remove_whose_worker_dies_is_reported() {
     shop.gate.way().dies_at = Some(passed(Step::Locked));
     assert_eq!(shop.remove(CLOCK, true), NOT_REMOVED);
     assert_eq!(shop.version(CLOCK), "1");
-    assert_eq!(shop.player.launch(CLOCK), Change::Started("Clock".into()));
+    assert_eq!(shop.launch(CLOCK), Change::Started("Clock".into()));
 }
 
 #[test]

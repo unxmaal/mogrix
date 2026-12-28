@@ -99,6 +99,7 @@ fn spec(folder: &Folder, program: &str, args: &[&str]) -> SpawnSpec {
         user: None,
         max_processes: None,
         sound: false,
+        document: None,
     }
 }
 
@@ -134,6 +135,21 @@ note('pid', str(os.getpid()))
 fn testapp(folder: &Folder, mode: &str) -> Session {
     let spec = spec(folder, env!("CARGO_BIN_EXE_mogrix-testapp"), &[mode]);
     Session::start(spec, Instant::now()).unwrap()
+}
+
+#[test]
+fn an_app_of_our_own_reads_its_document() {
+    let folder = Folder::new();
+    fs::write(folder.0.join("book"), "Chapter 1").unwrap();
+    let mut spec = spec(&folder, env!("CARGO_BIN_EXE_mogrix-testapp"), &["report"]);
+    spec.document = Some(mogrix_apphost::spawn::Document {
+        name: "A Book.txt".to_owned(),
+        file: std::sync::Arc::new(fs::File::open(folder.0.join("book")).unwrap()),
+    });
+    let mut session = Session::start(spec, Instant::now()).unwrap();
+    let events = to_the_end(&mut session);
+    assert_eq!(events, [Event::Ended(Reason::Exited(0))]);
+    assert_eq!(folder.read("document"), "Chapter 1");
 }
 
 fn peer(folder: &Folder, body: &str) -> Session {

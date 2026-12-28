@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from mogrix.y2.bundle import BundleError, make_run
+from tests.y2.test_recipe import BAD_OPENS, GOOD_OPENS
 
 STUB = (
     b"#!/bin/sh\n"
@@ -175,6 +176,16 @@ def test_bundle_key_file_must_be_a_plain_name(staged, key, tmp_path):
     for value in ["k", "0" + "a_-" * 21]:
         data = build(staged, key, tmp_path, key_file=value).path.read_bytes()
         assert manifest_of(data)["key_file"] == value
+
+
+def test_bundle_opens_has_the_rules_of_the_recipe(staged, key, tmp_path):
+    for value in BAD_OPENS:
+        with pytest.raises(BundleError, match="manifest 'opens' must"):
+            build(staged, key, tmp_path, opens=value)
+        assert not (tmp_path / "game.run").exists()
+    for value in GOOD_OPENS:
+        data = build(staged, key, tmp_path, opens=value).path.read_bytes()
+        assert manifest_of(data)["opens"] == value
 
 
 # The payload
