@@ -11,7 +11,7 @@ interface:
 
 With `sound=True` the app has sound, as lane N of the runbook says: a pipe as
 descriptor 5, which is read at the speed of playback. `played` and `wait_sound`
-give what was read.
+give what was read. With `document=path` the app is handed that file to read.
 
 One thread does all the work: it starts the app, answers its messages, copies
 its output to the log and reaps it. It lives exactly as long as the app, which
@@ -75,25 +75,24 @@ _MESSAGE = struct.Struct("<HHi")
 
 # Run by `python -I -S -c`. Arguments: the socket, the frame memory, a pipe for
 # the error if the program cannot be started, the parent, the sound pipe or -1,
-# the environment as JSON, and the program with its arguments.
+# the document or -1, the environment as JSON, and the program with its arguments.
 _LAUNCHER = """
 import ctypes, fcntl, json, os, resource, signal, sys
 
-sock, memory, status, parent, sound = (int(value) for value in sys.argv[1:6])
+sock, memory, status, parent, *extra = (int(value) for value in sys.argv[1:7])
 status = fcntl.fcntl(status, fcntl.F_DUPFD_CLOEXEC, 10)
 try:
-    env = json.loads(sys.argv[6])
-    command = sys.argv[7:]
+    env = json.loads(sys.argv[7])
+    command = sys.argv[8:]
     sock = fcntl.fcntl(sock, fcntl.F_DUPFD_CLOEXEC, 10)
     memory = fcntl.fcntl(memory, fcntl.F_DUPFD_CLOEXEC, 10)
-    if sound >= 0:
-        sound = fcntl.fcntl(sound, fcntl.F_DUPFD_CLOEXEC, 10)
+    extra = [fcntl.fcntl(n, fcntl.F_DUPFD_CLOEXEC, 10) for n in extra if n >= 0]
     os.dup2(sock, 3)
     os.dup2(memory, 4)
     kept = 5
-    if sound >= 0:
-        os.dup2(sound, 5)
-        kept = 6
+    for number in extra:  # the sound pipe, then the document
+        os.dup2(number, kept)
+        kept += 1
     for name in os.listdir("/proc/self/fd"):
         number = int(name)
         if number >= kept and number != status:
@@ -170,7 +169,9 @@ class HostSim:
         it, as the player does. None, when nothing is said, gives no pipe and
         sends them all the same.
 
-        `document` is the path of a file that the app is to open.
+        `document` is the path of a file that the app is to open. The app has
+        it as a descriptor to read from, after the sound pipe if there is one,
+        and is told its number and the file's name.
         """
         self.sound = sound
         argv = [os.fspath(item) for item in argv]
@@ -198,7 +199,12 @@ class HostSim:
             "SDL_VIDEODRIVER": "mogrix",
             "SDL_RENDER_DRIVER": "software",
             "SDL_AUDIODRIVER": "dummy",
-        } | ({"MOGRIX_SOUND_FD": "5"} if sound else {}) | env
+        } | ({"MOGRIX_SOUND_FD": "5"} if sound else {})
+        self._document = document
+        if document is not None:
+            self._env["MOGRIX_DOCUMENT_FD"] = "6" if sound else "5"
+            self._env["MOGRIX_DOCUMENT_NAME"] = Path(document).name
+        self._env |= env
 
         # Guards everything below, and is notified of every change.
         self._changed = threading.Condition()
@@ -580,7 +586,7 @@ class HostSim:
             return ends
 
         process = host = None
-        sound = app_sound = -1
+        sound = app_sound = document = -1
         try:
             memfd = os.memfd_create("mogrix-fb", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
             opened.append(memfd)
@@ -601,20 +607,23 @@ class HostSim:
                     if got != _SOUND_PIPE:
                         raise OSError(f"the sound pipe has {got} bytes, not {_SOUND_PIPE}")
                     os.set_blocking(sound, False)
+                if self._document is not None:
+                    document = os.open(self._document, os.O_RDONLY | os.O_CLOEXEC)
+                    opened.append(document)
                 passed = (theirs.fileno(), memfd, app_status)
-                passed_on = (*passed, app_sound) if self.sound else passed
+                extra = (app_sound, document)
                 process = subprocess.Popen(
                     [sys.executable, "-I", "-S", "-c", _LAUNCHER]
-                    + [str(number) for number in (*passed, os.getpid(), app_sound)]
+                    + [str(number) for number in (*passed, os.getpid(), *extra)]
                     + [json.dumps(self._env), *argv],
                     stdin=subprocess.DEVNULL,
                     stdout=app_output,
                     stderr=app_output,
-                    pass_fds=passed_on,
+                    pass_fds=(*passed, *(n for n in extra if n >= 0)),
                     process_group=0,
                 )
             # Kept open here, the sound pipe would never end.
-            for number in (app_output, app_status, app_sound):
+            for number in (app_output, app_status, *extra):
                 if number < 0:
                     continue
                 os.close(number)
