@@ -855,6 +855,28 @@ pub fn stop_sending(socket: BorrowedFd<'_>) -> io::Result<()> {
     Ok(())
 }
 
+/// Ends both directions of a socket, whoever else has it open.
+pub fn shut_down(socket: BorrowedFd<'_>) -> io::Result<()> {
+    // SAFETY: shutdown takes integers.
+    check(unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_RDWR) })?;
+    Ok(())
+}
+
+/// Waits until a socket has room for a message, is closed, or `limit` is over.
+pub fn wait_writable(socket: BorrowedFd<'_>, limit: Duration) -> io::Result<()> {
+    let mut polled = libc::pollfd {
+        fd: socket.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    let limit = libc::c_int::try_from(limit.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: one valid entry.
+    match check(unsafe { libc::poll(&mut polled, 1, limit) }) {
+        Err(error) if error.kind() != io::ErrorKind::Interrupted => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// A file that can be read once the process has ended.
 pub fn process_fd(pid: libc::pid_t) -> io::Result<OwnedFd> {
     // SAFETY: pidfd_open takes two integers.
