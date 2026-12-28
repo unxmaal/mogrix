@@ -182,7 +182,7 @@ def test_bold_and_italic_text_look_different(tmp_path):
 
     def ink(frame):
         page = frame[: (HEIGHT - FOOTER) * WIDTH * 4]
-        return sum(255 - value for value in page[::4])
+        return sum(abs(value - page[0]) for value in page[::4])
 
     plain, bold, italic = pictures
     assert ink(bold) > ink(plain) * 1.15

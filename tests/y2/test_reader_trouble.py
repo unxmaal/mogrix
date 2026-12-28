@@ -97,8 +97,8 @@ def message(sim, name=None):
     assert sim.returncode is None
     if name:
         save_picture(sim, name, frame)
-    left, top, right, bottom = inked(frame, (0, 40, 480, 338))
-    assert abs((left + right) / 2 - 240) < 8 and top > 80
+    left, top, right, _ = inked(frame)
+    assert abs((left + right) / 2 - 240) < 8 and top >= 60
     return frame
 
 

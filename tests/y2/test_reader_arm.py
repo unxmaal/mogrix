@@ -61,6 +61,7 @@ def test_the_bundle_holds_what_it_needs_and_no_more(bundle):
     fonts = {f"share/reader/fonts/{name}.ttf" for name in FONTS}
     fonts |= {f"share/reader/fonts/bold/{name}.ttf" for name in FONTS}
     libraries = {name for name in found if name.startswith("lib/")}
+    fonts |= {f"share/reader/look/Jost-{name}.ttf" for name in ("Bold", "Medium")}
     assert set(found) - texts - libraries == {PROGRAM} | fonts
     assert all("SDL2" in name for name in libraries)
     # MuPDF with all its fonts made this 54 MB.
@@ -76,7 +77,8 @@ def test_all_licences_are_in_the_bundle(bundle):
     )
     for words in (
         "GNU AFFERO GENERAL PUBLIC LICENSE", "SIL OPEN FONT LICENSE",
-        "The Inter Project Authors", "The FreeType Project",
+        "The Inter Project Authors", "The Jost Project Authors",
+        "The FreeType Project",
         "HarfBuzz", "Independent JPEG Group", "Jean-loup Gailly", "OpenJPEG",
         "jbig2dec", "Grigori Goronzy", "Kalle Kaukonen",
         "Florian Loitsch", "Micha Mettke",

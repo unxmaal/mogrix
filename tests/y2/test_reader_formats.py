@@ -23,11 +23,13 @@ from tests.y2.readerhelpers import (
     inked,
     launch,
     mobi,
+    page_of,
     pdf,
     same,
     save_picture,
     shown,
     wait_page,
+    wait_picture,
     words,
 )
 
@@ -71,7 +73,7 @@ def test_plain_text_keeps_lines_that_are_meant(tmp_path):
     book = tmp_path / "Poem.txt"
     book.write_text("Short line one\nShort line two\nAnd three\n" * 3)
     _, frame = first_page(tmp_path, book)
-    left, top, right, bottom = inked(frame)
+    _, top, right, bottom = inked(frame)
     assert bottom - top > 8 * 25 - 10 and right < WIDTH / 2
 
 
@@ -150,7 +152,7 @@ def test_a_pdf_fills_the_width_and_scrolls_before_it_turns(tmp_path):
         first = wait_page(sim)
         frame = sim.wait_stable(quiet=0.3)
         save_picture(sim, "pdf", frame)
-        left, _, right, _ = inked(frame)
+        left, _, _right, _ = inked(frame)
         assert left < 30
         pages = [first.page]
         while pages[-1] < 2:
@@ -164,7 +166,7 @@ def test_a_pdf_fills_the_width_and_scrolls_before_it_turns(tmp_path):
         count = pages.count(1)
         back = [after(sim, lambda: sim.wheel(-1)).page for _ in range(2 * count)]
         assert back == [1] * count + [0] * count
-        assert same(sim.wait_stable(quiet=0.3), frame)
+        assert same(page_of(sim.wait_stable(quiet=0.3)), page_of(frame))
 
 
 def test_a_pdf_opens_at_the_last_place(tmp_path):
@@ -177,7 +179,7 @@ def test_a_pdf_opens_at_the_last_place(tmp_path):
         sim.close()
     with launch(home, book) as sim:
         wait_page(sim)
-        assert same(sim.wait_stable(quiet=0.3), frame)
+        assert same(page_of(sim.wait_stable(quiet=0.3)), page_of(frame))
 
 
 def test_a_pdf_takes_the_colors_too(tmp_path):
@@ -266,18 +268,16 @@ def test_scripts_that_have_letters(tmp_path):
 
 
 def test_a_title_that_is_too_long_is_cut(tmp_path):
-    book = epub(tmp_path / ("A Very Long Title " * 8 + ".epub"))
+    """Only a message shows the title, in the bar at its top."""
+    book = tmp_path / ("A Very Long Title " * 8 + ".epub")
+    book.write_bytes(b"nothing of a book" * 9)
     with launch(tmp_path / "home", book) as sim:
-        wait_page(sim)
+        wait_picture(sim)
         frame = sim.wait_stable(quiet=0.5)
         save_picture(sim, "long-title", frame)
-    strip = frame[PAGE:]
-    # There is a gap between it and the page number.
-    columns = {
-        at // 4 % WIDTH for at in range(0, len(strip), 4) if strip[at] < 160
-    }
-    gaps = [b - a for a, b in zip(sorted(columns), sorted(columns)[1:])]
-    assert max(gaps) >= 14
+    bar = [frame[(y * WIDTH + 38) * 4 :][: 404 * 4] for y in range(72, 116)]
+    columns = [x for row in bar for x in range(404) if row[x * 4] < 60]
+    assert 10 <= min(columns) < 20 and 340 < max(columns) < 392
 
 
 def test_a_file_without_a_known_ending(tmp_path):

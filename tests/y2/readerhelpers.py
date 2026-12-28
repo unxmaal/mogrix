@@ -32,7 +32,7 @@ from tests.y2.puzhelpers import (  # noqa: F401 (some are for the tests)
     wait_until,
 )
 
-WIDTH, HEIGHT, FOOTER = 480, 360, 22
+WIDTH, HEIGHT, FOOTER = 480, 360, 24
 #: Seconds to wait for one thing the program does.
 LIMIT = 5.0
 #: Longer than the time after which a held Select opens the settings.
@@ -277,6 +277,11 @@ def inked(frame: bytes, box=(0, 0, WIDTH, HEIGHT - FOOTER)) -> tuple | None:
     if not rows:
         return None
     return min(columns), min(rows), max(columns) + 1, max(rows) + 1
+
+
+def page_of(frame: bytes) -> bytes:
+    """The part of the picture above the line that shows how far one is."""
+    return frame[: (HEIGHT - FOOTER) * WIDTH * 4]
 
 
 def save_picture(sim: HostSim, name: str, frame=None) -> Path:
