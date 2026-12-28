@@ -134,6 +134,25 @@ def test_recipe_sound_reaches_the_manifest(tmp_path, monkeypatch):
         assert manifest.get("sound", "absent") == (True if asked else "absent")
 
 
+def test_a_bundle_can_go_to_another_folder(tmp_path, monkeypatch):
+    """A test's bundle has the name of the real one: it must not replace it."""
+    keys = bundle.bundle_for_test(tmp_path / "keys")
+    monkeypatch.setenv("MOGRIX_Y2_KEY", str(keys.private_key))
+    steps = [
+        'mkdir -p "$PREFIX/bin"',
+        'echo "int main(void) { return 0; }" > demo.c',
+        '$CC $CFLAGS $LDFLAGS -o "$PREFIX/bin/demo" demo.c',
+    ]
+    app = {"id": "demo", "name": "Demo", "exec": "bin/demo"}
+    make(tmp_path, "demo", {"COPYING": "licence\n"}, steps, app=app)
+    build.build("demo", "host", say=lambda text: None)
+    real = bundle.bundle_app("demo", say=lambda text: None).path
+    before = real.read_bytes()
+    other = bundle.bundle_app("demo", say=lambda text: None, folder=tmp_path / "new")
+    assert other.path == tmp_path / "new" / real.name
+    assert real.read_bytes() == before
+
+
 @pytest.mark.parametrize(
     "lines, why",
     [

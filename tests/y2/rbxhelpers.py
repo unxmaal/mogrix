@@ -160,16 +160,13 @@ def bundle_installs_and_starts(
     assert INSTALLER.is_file(), f"build the installer first: {INSTALLER}"
     keys = bundle_for_test(tmp_path / "keys")
     monkeypatch.setenv("MOGRIX_Y2_KEY", str(keys.private_key))
-    made = bundle_app(one.name, "host", say=lambda text: None)
+    made = bundle_app(one.name, "host", say=lambda text: None, folder=tmp_path / "out")
     root = tmp_path / "apps"
-    try:
-        done = subprocess.run(
-            [str(INSTALLER), "--root", str(root),
-             "--key", str(keys.public_key), "install", str(made.path)],
-            capture_output=True, text=True, timeout=60,
-        )
-    finally:
-        made.path.unlink()  # signed with a key that is thrown away
+    done = subprocess.run(
+        [str(INSTALLER), "--root", str(root),
+         "--key", str(keys.public_key), "install", str(made.path)],
+        capture_output=True, text=True, timeout=60,
+    )
     assert done.returncode == 0, done.stderr
 
     app = root / f"rockbox-{game}" / "current"
