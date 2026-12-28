@@ -41,3 +41,9 @@ app:
   id: reader
   name: Reader
   exec: bin/sdl_reader
+  # The player lists the files with these endings, and each of them opens.
+  # Not here: azw, as those from the shop are nearly all copy protected, and
+  # pdb and xml, which are mostly other things than books.
+  opens:
+    folder: Books
+    types: [epub, fb2, mobi, pdf, prc, text, txt]
