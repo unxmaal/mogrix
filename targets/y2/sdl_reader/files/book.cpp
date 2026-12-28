@@ -20,8 +20,11 @@ constexpr size_t kStore = 32u << 20;
 /* What MuPDF may hold in all. A book that needs more gets a message, and does
    not take the player down with it. */
 constexpr size_t kMemory = 160u << 20;
+constexpr int64_t kLongestText = 32 << 20;
 /* The most blank margin that is cut off a PDF's page, each side. */
 constexpr float kTrim = 0.15f;
+/* How much of the height of the screen a click moves a PDF. */
+constexpr float kStep = 0.5f;
 
 const char kLost[] = "This book can't be read any more.\n\n"
                      "Is the memory card still in the player? "
@@ -122,6 +125,7 @@ struct Book::Work
     void hold();
     void turn(int pages);
     void turnFlowing(int pages);
+    void turnScrolling(int clicks);
     void go(double part);
     void find(const Place& place);
     void note();
@@ -148,22 +152,41 @@ void Book::Work::drop()
 void Book::Work::open()
 {
     fz_stream* stream = nullptr;
+    fz_buffer* text = nullptr;
+    fz_archive* parts = nullptr;
+    const bool plain = kind == "txt" || kind == "text";
 
     drop();
     fz_empty_store(ctx);
     fz_set_user_css(ctx, look.css.c_str());
     fz_var(stream);
+    fz_var(text);
+    fz_var(parts);
     fz_try(ctx)
     {
         stream = openDescriptor(ctx, fd, size, &broken);
-        doc = fz_open_document_with_stream(ctx, kind.c_str(), stream);
+        if (plain)
+        {
+            text = fz_read_all(ctx, stream, static_cast<size_t>(size) + 1);
+            parts = openText(ctx, text);
+            fz_drop_buffer(ctx, text);
+            text = nullptr;
+            doc = fz_open_document_with_stream_and_dir(
+                ctx, "application/epub+zip", nullptr, parts);
+        }
+        else
+            doc = fz_open_document_with_stream(ctx, kind.c_str(), stream);
         locked = fz_needs_password(ctx, doc);
         if (locked)
             fz_throw(ctx, FZ_ERROR_UNSUPPORTED, "it needs a password");
         flows = fz_is_document_reflowable(ctx, doc);
     }
     fz_always(ctx)
+    {
+        fz_drop_archive(ctx, parts);
+        fz_drop_buffer(ctx, text);
         fz_drop_stream(ctx, stream);
+    }
     fz_catch(ctx)
         fz_rethrow(ctx);
     layOut();
@@ -277,9 +300,45 @@ void Book::Work::turnFlowing(int pages)
     }
 }
 
+void Book::Work::turnScrolling(int clicks)
+{
+    const float step = height * kStep;
+    for (; clicks > 0; --clicks)
+    {
+        hold();
+        const float last = std::max(0.0f, tall - height);
+        if (top < last - 1)
+            top = std::min(last, top + step);
+        else if (page + 1 < count(0))
+        {
+            ++page;
+            top = 0;
+        }
+        else
+            break;
+    }
+    for (; clicks < 0; ++clicks)
+    {
+        hold();
+        if (top > 1)
+            top = std::max(0.0f, top - step);
+        else if (page > 0)
+        {
+            --page;
+            hold();
+            top = std::max(0.0f, tall - height);
+        }
+        else
+            break;
+    }
+}
+
 void Book::Work::turn(int pages)
 {
-    turnFlowing(pages);
+    if (flows)
+        turnFlowing(pages);
+    else
+        turnScrolling(pages);
     note();
 }
 
@@ -430,6 +489,8 @@ void Book::Work::draw(Picture& picture, bool wantStart)
         device = fz_new_draw_device(ctx, matrix, pixmap);
         fz_run_page(ctx, held, device, fz_identity, nullptr);
         fz_close_device(ctx, device);
+        if (!flows && (look.paper != 0xffffff || look.ink != 0))
+            fz_tint_pixmap(ctx, pixmap, look.ink, look.paper);
         if (wantStart)
         {
             const char* found;
@@ -559,6 +620,8 @@ void Book::run()
     work.width = m_width;
     work.height = m_height;
     work.kind = ending(m_name);
+    if (work.kind.compare(0, 3, "txt") == 0 && work.size > kLongestText)
+        return fail(kLarge);
     work.ctx = fz_new_context(&kAllocator, nullptr, kStore);
     if (!work.ctx)
         return fail(kLarge);

@@ -132,3 +132,12 @@ text_replacements:
       		return fz_make_location(i, p);
       	}
     expected_count: 1
+  # A picture as high as a page, below the space that stands above each
+  # paragraph, went to the page after the next and left two blank ones: it did
+  # not fit under the space, and by a rounding error not on the page either.
+  - file: source/html/html-layout.c
+    match: |2
+      			max_h = ld->page_h;
+    replace: |2
+      			max_h = ld->page_h - 1.1f * top->s.layout.em;
+    expected_count: 1
