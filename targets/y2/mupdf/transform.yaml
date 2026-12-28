@@ -132,6 +132,24 @@ text_replacements:
       		return fz_make_location(i, p);
       	}
     expected_count: 1
+  # A book with a copy protection is refused as such. Its text was read as if
+  # it were none, or its chapters were said to be missing.
+  - file: source/html/mobi.c
+    match: |2
+      		skip_bytes(ctx, rec, 2); // encryption
+    replace: |2
+      		if (fz_read_uint16(ctx, rec) != 0)
+      			fz_throw(ctx, FZ_ERROR_UNSUPPORTED, "the book is encrypted");
+    expected_count: 1
+  - file: source/html/epub-doc.c
+    match: |2
+      	if (fz_tree_lookup(ctx, arch->info, name))
+      		return NULL;
+    replace: |2
+      	if (fz_tree_lookup(ctx, arch->info, name))
+      		fz_throw(ctx, FZ_ERROR_UNSUPPORTED, "the book is encrypted");
+    expected_count: 2
+    all: true
   # A picture as high as a page, below the space that stands above each
   # paragraph, went to the page after the next and left two blank ones: it did
   # not fit under the space, and by a rounding error not on the page either.

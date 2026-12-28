@@ -708,6 +708,9 @@ void Book::run()
                         : locked    ? kLocked
                                     : kDamaged);
         }
+        if (work.broken) /* an error that MuPDF passed over */
+            return fail(kLost);
+
         const bool counted = work.counted();
         {
             std::lock_guard<std::mutex> lock(m_lock);

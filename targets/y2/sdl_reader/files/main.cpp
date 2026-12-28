@@ -113,6 +113,7 @@ private:
     int64_t m_size = 0;
     Book* m_book = nullptr; /* never destroyed: its thread uses it */
     bool m_shown = false;         /* there is a page in m_page */
+    std::string m_trouble;
     bool m_tell = false;
 
     bool m_visible = true, m_dirty = true;
@@ -299,6 +300,10 @@ void Reader::handle(const SDL_Event& event)
         m_visible = !hidden;
         m_held = false;
         m_dirty = true;
+        if (m_book)
+            m_book->rest(hidden);
+        if (hidden && m_unsaved)
+            save();
     }
     else if (event.type == m_news)
     {
@@ -308,10 +313,13 @@ void Reader::handle(const SDL_Event& event)
         {
             SDL_UpdateTexture(m_page, nullptr, picture->rgba.data(), picture->width * 4);
             m_shown = true;
+            m_trouble = picture->trouble;
         }
         m_dirty = true;
         if (m_gui.isFontMenuOpen())
         {
+            if (m_book->state() == Book::State::Failed)
+                m_gui.closeFontMenu();
             m_gui.setPosition(static_cast<int>(progress.part * 100 + 0.5),
                               std::max(0, progress.pages));
         }
@@ -440,6 +448,8 @@ void Reader::draw()
         else if (!m_book)
             drawMessage("Reader", "No book is open.\n\nPick a book in Apps, "
                                   "and it opens here.", theme);
+        else if (m_book->state() == Book::State::Failed)
+            drawMessage(m_title, m_book->failure(), theme);
         else if (!m_shown)
         {
             if (SDL_GetTicks() - m_startedAt >= kSlowMs)
@@ -447,8 +457,13 @@ void Reader::draw()
         }
         else
         {
-            const SDL_Rect to = {0, 0, kWidth, kHeight - kFooter};
-            SDL_RenderCopy(m_renderer, m_page, nullptr, &to);
+            if (m_trouble.empty())
+            {
+                const SDL_Rect to = {0, 0, kWidth, kHeight - kFooter};
+                SDL_RenderCopy(m_renderer, m_page, nullptr, &to);
+            }
+            else
+                drawMessage("", m_trouble, theme);
             drawFooter(theme);
         }
     }
