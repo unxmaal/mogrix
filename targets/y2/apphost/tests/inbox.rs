@@ -2,7 +2,7 @@
 
 use mogrix_apphost::bundle::{Bundle, BundleError};
 use mogrix_apphost::inbox::{
-    waiting, waiting_with, Trust, Waiting, MAX_ENTRIES, MAX_WAITING, STORAGE,
+    seen, waiting, waiting_with, Trust, Waiting, MAX_ENTRIES, MAX_WAITING, STORAGE,
 };
 use mogrix_apphost::testkit::{Builder, TestKey};
 use std::ffi::OsStr;
@@ -449,4 +449,29 @@ fn a_check_that_fails_is_unchecked_not_untrusted() {
     changed[SIGNATURE] ^= 1;
     t.put("internal/Apps/a.run", &changed);
     assert_eq!(t.waiting()[0].trust, Trust::Untrusted);
+}
+
+#[test]
+fn what_is_seen_changes_only_with_the_files() {
+    let t = Test::new();
+    let (internal, sd) = (t.internal(), t.sd());
+    let look = || seen(&[&internal, &sd]);
+    assert_eq!(look(), []);
+    let file = t.put("internal/Apps/a.run", b"one");
+    let first = look();
+    assert_eq!(first.len(), 1);
+    assert_eq!(look(), first);
+    // What `waiting` does not take is not seen either.
+    t.put("internal/Apps/b.txt", b"two");
+    t.put("internal/Apps/.c.run", b"two");
+    assert_eq!(look(), first);
+    // The same length.
+    std::thread::sleep(Duration::from_millis(50)); // Longer than a tick of the file system.
+    fs::write(&file, b"two").unwrap();
+    let second = look();
+    assert_ne!(second, first);
+    t.put("sd/Apps/a.run", b"one");
+    assert_eq!(look().len(), 2);
+    fs::remove_dir_all(&sd).unwrap();
+    assert_eq!(look(), second);
 }

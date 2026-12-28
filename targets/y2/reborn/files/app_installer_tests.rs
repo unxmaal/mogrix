@@ -1230,8 +1230,7 @@ fn ahead(shop: &mut Shop, seconds: &[u64]) -> usize {
     for &n in seconds {
         let p = &mut shop.player;
         let now = start + Duration::from_secs(n);
-        p.apps
-            .pass(&mut p.ui, &mut p.model, now, None, &shop.log);
+        p.apps.pass(&mut p.ui, &mut p.model, now, None, &shop.log);
         sleep(100 * MS);
     }
     shop.gate.ended() - ended
@@ -1254,7 +1253,7 @@ fn a_file_that_comes_while_apps_is_open_is_shown() {
     fs::write(&newer, bytes).unwrap();
     ahead(&mut shop, &[20]);
     shop.until("the change", |s| {
-        rows(s) == ["clock-2.run | Can't be installed", "Clock | 1"]
+        rows(s) == ["clock-2.run | Not signed", "Clock | 1"]
     });
     fs::remove_file(&newer).unwrap();
     ahead(&mut shop, &[40]);
@@ -1289,8 +1288,10 @@ fn files_that_stay_the_same_are_not_checked_again() {
     assert_eq!(rows(&shop), good);
     // A check would now fail.
     fs::remove_file(&key).unwrap();
-    assert!(ahead(&mut shop, &[0, 6, 12, 18]) > 0, "nobody looked");
-    ahead(&mut shop, &[19]);
+    let ended = shop.gate.ended();
+    ahead(&mut shop, &[0, 6]);
+    shop.gate.wait("a glance", |way| way.ended > ended);
+    ahead(&mut shop, &[7]);
     assert_eq!(rows(&shop), good);
     // A visit checks them all.
     shop.look();

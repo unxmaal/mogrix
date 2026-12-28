@@ -5,6 +5,7 @@ use crate::manifest::Manifest;
 use std::ffi::OsStr;
 use std::fs::{self, DirEntry};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// The storage folders of the player, as a computer sees them over USB: its
@@ -87,6 +88,34 @@ fn hides_text(c: char) -> bool {
 /// them, are looked at.
 pub fn waiting(roots: &[&Path], key: &Path) -> Vec<Waiting> {
     waiting_with(roots, |path| Bundle::header(path, key))
+}
+
+/// One file as `seen` gives it. It differs once the file is another one or was written to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    path: PathBuf,
+    /// The device, the number, the length, and when it was written and changed.
+    facts: [i128; 5],
+}
+
+/// The files that `waiting` would check, without opening them: as long as this
+/// stays the same, so does what `waiting` says.
+pub fn seen(roots: &[&Path]) -> Vec<Seen> {
+    let files = roots.iter().flat_map(|root| runs(root)).take(MAX_CHECKED);
+    files
+        .filter_map(|path| {
+            let about = fs::symlink_metadata(&path).ok()?;
+            let time = |s: i64, ns: i64| i128::from(s) * 1_000_000_000 + i128::from(ns);
+            let facts = [
+                about.dev().into(),
+                about.ino().into(),
+                about.len().into(),
+                time(about.mtime(), about.mtime_nsec()),
+                time(about.ctime(), about.ctime_nsec()),
+            ];
+            Some(Seen { path, facts })
+        })
+        .collect()
 }
 
 /// `waiting` with another reading of a file's header, for tests.

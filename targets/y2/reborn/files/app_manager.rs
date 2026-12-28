@@ -67,6 +67,8 @@ const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
 const RECHECK_AFTER: Duration = Duration::from_secs(5);
 /// The most such looks in a row. A visit to Home or Apps counts anew.
 const RECHECKS: u32 = 3;
+/// How often the open Apps screen looks for files that have come or gone.
+const GLANCE_EVERY: Duration = Duration::from_secs(5);
 /// Nobody is there to start an app.
 const NO_START: &str = "Apps can't start right now";
 const STILL_CLOSING: &str = "Another app is still closing";
@@ -289,6 +291,8 @@ pub(crate) struct AppManager {
     /// that has been done.
     recheck: Option<Instant>,
     rechecks: u32,
+    /// When the open Apps screen looks for new files again.
+    glance: Option<Instant>,
     /// Why the last app did not start, or ended badly or unused, for the log.
     why: Option<String>,
     /// The app that did not get its key, and why, for the log.
@@ -342,6 +346,7 @@ impl AppManager {
             repairing: false,
             recheck: None,
             rechecks: 0,
+            glance: None,
             why: None,
             key_trouble: None,
             waiting: None,
@@ -907,7 +912,8 @@ impl AppManager {
         let mut redraw = false;
         for news in self.installer.news() {
             match news {
-                News::Waiting(files) => {
+                News::Glanced(None) => {}
+                News::Waiting(files) | News::Glanced(Some(files)) => {
                     let unchecked = files.iter().any(|file| file.trust == Trust::Unchecked);
                     let again = unchecked && self.rechecks < RECHECKS;
                     self.recheck = again.then(|| now + RECHECK_AFTER);
@@ -1010,17 +1016,28 @@ impl AppManager {
         redraw
     }
 
-    /// Looks by itself for a file that could not be checked, only while the
-    /// Apps screen is there to show it. In the dark it waits for the light. No
+    /// Looks by itself for files that have come or gone, as over USB, and for
+    /// one that could not be checked, only while the Apps screen is there to show it. In the dark it waits for the light. No
     /// pass is asked for: the lit loop makes them anyway.
     fn look_again_if_due(&mut self, m: &AppModel, now: Instant) {
         if m.screen != Screen::Apps {
             // The next visit looks.
-            self.recheck = None;
-        } else if !m.screen_off && !self.unmounting && self.recheck.is_some_and(|due| now >= due) {
+            (self.recheck, self.glance) = (None, None);
+            return;
+        }
+        // After the dark the light shows them at once.
+        let wait = [GLANCE_EVERY, Duration::ZERO][usize::from(m.screen_off)];
+        let glance = *self.glance.get_or_insert(now + wait);
+        if m.screen_off || self.unmounting {
+            return;
+        }
+        if self.recheck.is_some_and(|due| now >= due) {
             self.recheck = None;
             self.rechecks += 1;
             self.installer.look();
+        } else if now >= glance {
+            self.glance = Some(now + GLANCE_EVERY);
+            self.installer.glance();
         }
     }
 

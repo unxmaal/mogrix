@@ -9,7 +9,7 @@ use crate::app_manager::{way, Way};
 use mogrix_apphost::bundle::{open_regular, Bundle, BundleError};
 use mogrix_apphost::client::{Connection, Heard};
 use mogrix_apphost::fsys;
-use mogrix_apphost::inbox::{waiting, Waiting};
+use mogrix_apphost::inbox::{seen, waiting, Seen, Waiting};
 use mogrix_apphost::install::{install, remove, InstallError, Step, Target};
 use mogrix_apphost::sys;
 use mogrix_apphost::unpack::UnpackError;
@@ -193,6 +193,8 @@ const NOT_INSTALLED: &str = "Couldn't install the app";
 pub(crate) enum News {
     /// These files wait to be installed.
     Waiting(Vec<Waiting>),
+    /// After a glance: the files, if any of them was not as at the last look.
+    Glanced(Option<Vec<Waiting>>),
     Installed {
         name: String,
         /// Why old files are still there.
@@ -214,6 +216,8 @@ pub(crate) enum News {
 
 enum Job {
     Look,
+    /// A look only if a file has come, gone or changed since the last one.
+    Glance,
     Install {
         file: PathBuf,
         _under_way: UnderWay,
@@ -309,6 +313,7 @@ pub(crate) struct Installer {
     looking: bool,
     /// Something may have changed since the look under way began.
     look_again: bool,
+    glancing: bool,
     /// An install or a removal is being done. The worker says when it is over,
     /// without waiting for its news to be read.
     under_way: Arc<AtomicBool>,
@@ -324,6 +329,7 @@ impl Installer {
             removing: None,
             looking: false,
             look_again: false,
+            glancing: false,
             under_way: Arc::default(),
         }
     }
@@ -363,6 +369,15 @@ impl Installer {
             self.look_again = true;
         } else {
             self.looking = self.send(Job::Look).is_ok();
+        }
+    }
+
+    /// Looks for files that have come, gone or changed. That checks none that stayed the
+    /// same, so it costs little. Not while anything else is being done.
+    pub(crate) fn glance(&mut self) {
+        let free = self.free().is_ok() && !self.looking && !self.glancing;
+        if free && !self.places.storage.is_empty() {
+            self.glancing = self.send(Job::Glance).is_ok();
         }
     }
 
@@ -424,6 +439,7 @@ impl Installer {
                 Ok(news) => {
                     match &news {
                         News::Waiting(_) => self.looking = false,
+                        News::Glanced(_) => self.glancing = false,
                         News::Installed { .. } | News::Failed { .. } => self.installing = None,
                         News::Removed(_) | News::NotRemoved { .. } => self.removing = None,
                         News::Earlier(_) => {}
@@ -434,6 +450,7 @@ impl Installer {
                 Err(TryRecvError::Disconnected) => {
                     self.worker = None;
                     self.looking = false;
+                    self.glancing = false;
                     if let Some(file) = self.installing.take() {
                         let why = Failure::Worker("it died".to_owned());
                         all.push(News::Failed { file, why });
@@ -512,6 +529,7 @@ impl Installer {
                 // The music and the screen come first. `openssl` inherits this.
                 reborn_platform::lower_thread_priority();
                 let mut heard = false;
+                let mut last = Vec::new();
                 for job in todo {
                     #[cfg(test)]
                     places.at(Moment::Start);
@@ -523,7 +541,7 @@ impl Installer {
                             let _ = done.send(News::Earlier(outcome));
                         }
                     }
-                    let news = work(job, &places, &shared);
+                    let news = work(job, &places, &shared, &mut last);
                     let sent = done.send(news);
                     #[cfg(test)]
                     places.at(Moment::End);
@@ -536,11 +554,21 @@ impl Installer {
     }
 }
 
-fn work(job: Job, places: &Places, shared: &Shared) -> News {
+/// `last`: the files as they were at the last look.
+fn work(job: Job, places: &Places, shared: &Shared, last: &mut Vec<Seen>) -> News {
     match job {
-        Job::Look => {
+        Job::Look | Job::Glance => {
             let storage: Vec<&Path> = places.storage.iter().map(PathBuf::as_path).collect();
-            News::Waiting(waiting(&storage, &places.key))
+            // Before the look: what changes meanwhile is found by the next one.
+            let now = seen(&storage);
+            let changed = now != *last;
+            *last = now;
+            let files = || waiting(&storage, &places.key);
+            if matches!(job, Job::Look) {
+                News::Waiting(files())
+            } else {
+                News::Glanced(changed.then(files))
+            }
         }
         Job::Install { file, .. } => match install_file(&file, places, shared) {
             Ok((name, left_over)) => News::Installed { name, left_over },
@@ -728,7 +756,7 @@ impl LastJob {
         let last = self
             .news
             .try_iter()
-            .find(|news| !matches!(news, News::Waiting(_) | News::Earlier(_)));
+            .find(|news| !matches!(news, News::Waiting(_) | News::Glanced(_) | News::Earlier(_)));
         let (level, event, message) = match last {
             Some(News::Installed { .. }) => (
                 Level::Info,
