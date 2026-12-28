@@ -1,4 +1,4 @@
-use mogrix_apphost::manifest::{Manifest, ManifestError};
+use mogrix_apphost::manifest::{Manifest, ManifestError, Opens};
 use serde_json::{json, Value};
 
 const REQUIRED: [&str; 10] = [
@@ -400,5 +400,214 @@ fn key_file_is_given_once() {
             ManifestError::RepeatedField("key_file"),
             "{twice}"
         );
+    }
+}
+
+fn opens(folder: &str, types: &[&str]) -> Opens {
+    Opens {
+        folder: folder.to_owned(),
+        types: types.iter().map(|&t| t.to_owned()).collect(),
+    }
+}
+
+#[test]
+fn opens_is_optional() {
+    let m = Manifest::parse(&bytes(&good())).expect("no opens");
+    assert_eq!(m.opens, None);
+    let value = json!({"folder": "Books", "types": ["epub", "txt"]});
+    let m = Manifest::parse(&bytes(&with("opens", value))).expect("an opens");
+    assert_eq!(m.opens, Some(opens("Books", &["epub", "txt"])));
+
+    // Test bundles can have one too.
+    #[cfg(feature = "testkit")]
+    {
+        use mogrix_apphost::bundle::Bundle;
+        use mogrix_apphost::testkit::{Builder, TestKey};
+
+        let key = TestKey::new().unwrap();
+        let path = std::env::temp_dir().join(format!("opens-{}.run", std::process::id()));
+        Builder::new()
+            .opens("Books", &["epub"])
+            .write(&key, &path)
+            .unwrap();
+        let bundle = Bundle::open(&path, key.public());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            bundle.unwrap().manifest().opens,
+            Some(opens("Books", &["epub"]))
+        );
+    }
+}
+
+#[test]
+fn opens_has_a_plain_folder() {
+    let with_folder = |folder: Value| with("opens", json!({"folder": folder, "types": ["a"]}));
+    for folder in ["B", "My \u{e9} books.d", &"\u{e9}".repeat(64)] {
+        let m = Manifest::parse(&bytes(&with_folder(json!(folder)))).expect(folder);
+        assert_eq!(m.opens, Some(opens(folder, &["a"])));
+    }
+    for folder in [
+        "",
+        &"b".repeat(65),
+        "a/b",
+        "/",
+        ".",
+        "..",
+        ".books",
+        " a",
+        "a ",
+        "a\nb",
+        "a\u{0}",
+        "a\u{7f}",
+        "a\u{85}",
+    ] {
+        assert_eq!(
+            refused(&with_folder(json!(folder))),
+            ManifestError::BadOpensFolder,
+            "folder {folder:?}"
+        );
+    }
+    for folder in [json!(null), json!(1), json!(["Books"])] {
+        assert_eq!(
+            refused(&with_folder(folder)),
+            ManifestError::WrongType("opens.folder")
+        );
+    }
+    assert_eq!(
+        ManifestError::BadOpensFolder.to_string(),
+        "the app's document folder is not valid"
+    );
+}
+
+#[test]
+fn opens_has_1_to_16_plain_types() {
+    let with_types = |types: Value| with("opens", json!({"folder": "Books", "types": types}));
+    let many: Vec<String> = (0..17).map(|n| format!("t{n}")).collect();
+    for types in [json!(["7z", "xxxxxxxx"]), json!(many[..16])] {
+        let m = Manifest::parse(&bytes(&with_types(types.clone()))).expect("good types");
+        assert_eq!(json!(m.opens.unwrap().types), types);
+    }
+    for types in [
+        json!([]),
+        json!(many),
+        json!(["a", "b", "a"]),
+        json!([""]),
+        json!(["xxxxxxxxx"]),
+        json!(["Epub"]),
+        json!([".epub"]),
+        json!(["a b"]),
+        json!(["a\n"]),
+        json!(["\u{e9}"]),
+    ] {
+        assert_eq!(
+            refused(&with_types(types.clone())),
+            ManifestError::BadOpensTypes,
+            "types {types}"
+        );
+    }
+    for types in [json!(null), json!("epub"), json!([1]), json!(["a", null])] {
+        assert_eq!(
+            refused(&with_types(types.clone())),
+            ManifestError::WrongType("opens.types"),
+            "types {types}"
+        );
+    }
+    assert_eq!(
+        ManifestError::BadOpensTypes.to_string(),
+        "the app's document types are not valid"
+    );
+}
+
+#[test]
+fn opens_has_these_two_fields() {
+    for value in [
+        json!(null),
+        json!(true),
+        json!("Books"),
+        json!(["B", ["a"]]),
+    ] {
+        assert_eq!(
+            refused(&with("opens", value.clone())),
+            ManifestError::WrongType("opens"),
+            "opens {value}"
+        );
+    }
+    for (value, error) in [
+        (
+            json!({"folder": "B"}),
+            ManifestError::MissingField("opens.types"),
+        ),
+        (
+            json!({"types": ["a"]}),
+            ManifestError::MissingField("opens.folder"),
+        ),
+        (
+            json!({"folder": "B", "types": ["a"], "more": 1}),
+            ManifestError::UnknownField("opens.more".to_owned()),
+        ),
+    ] {
+        assert_eq!(refused(&with("opens", value)), error);
+    }
+}
+
+#[test]
+fn opens_and_its_fields_are_given_once() {
+    // Written by hand, as in `key_file_is_given_once`.
+    let whole = String::from_utf8(bytes(&good())).unwrap();
+    let one = r#""opens":{"folder":"B","types":["a"]}"#;
+    for (twice, field) in [
+        (format!("{one},{one}"), "opens"),
+        (format!(r#""opens":null,{one}"#), "opens"),
+        (
+            r#""opens":{"folder":"A","types":["a"],"folder":"B"}"#.to_owned(),
+            "opens.folder",
+        ),
+        (
+            r#""opens":{"types":1,"folder":"B","types":["a"]}"#.to_owned(),
+            "opens.types",
+        ),
+    ] {
+        let text = format!("{{{twice},{}", &whole[1..]);
+        assert_eq!(
+            Manifest::parse(text.as_bytes()).expect_err(&twice),
+            ManifestError::RepeatedField(field),
+            "{twice}"
+        );
+    }
+}
+
+#[test]
+fn a_document_is_accepted_by_its_name() {
+    let opens = opens("Books", &["epub", "txt"]);
+    let longest = format!("{}.txt", "a".repeat(251));
+    for name in [
+        "a.epub",
+        "A Book.EPUB",
+        "a.tar.Txt",
+        "\u{e9} \\ $x.txt",
+        &longest,
+    ] {
+        assert!(opens.accepts(name), "{name:?}");
+    }
+    for name in [
+        "",
+        ".",
+        "..",
+        "epub",
+        "aepub",
+        "a.pdf",
+        "a.epub.zip",
+        "a.epub ",
+        "a.epub.",
+        "a/b.epub",
+        "../b.epub",
+        "a\n.epub",
+        "a\u{0}.epub",
+        "a\u{85}.epub",
+        &format!("a{longest}"),
+        // The Kelvin sign, which is a k in lower case.
+        "a.\u{212a}",
+    ] {
+        assert!(!opens.accepts(name), "{name:?}");
     }
 }

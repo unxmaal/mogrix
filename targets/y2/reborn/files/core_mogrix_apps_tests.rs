@@ -13,6 +13,8 @@ fn requests_that_change_apps_are_marked() {
     assert!(!AppsRequest::Refresh.changes_apps());
     assert!(!AppsRequest::Launch(id()).changes_apps());
     assert!(!AppsRequest::Close.changes_apps());
+    let document = PathBuf::from("/data/Books/Dune.epub");
+    assert!(!AppsRequest::Open { id: id(), document }.changes_apps());
 }
 
 #[test]

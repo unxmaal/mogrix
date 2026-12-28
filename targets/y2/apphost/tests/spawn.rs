@@ -4,17 +4,18 @@
 //! with `SPAWN_HELPER` naming a folder; the named test then acts as the helper.
 
 use mogrix_apphost::proto::FromApp;
-use mogrix_apphost::spawn::{spawn, App, SpawnSpec, User};
+use mogrix_apphost::spawn::{spawn, App, Document, SpawnSpec, User};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, PipeReader, Read};
+use std::io::{self, ErrorKind, PipeReader, Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::symlink;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -75,6 +76,7 @@ fn spec_for(folder: &Path, program: &str, args: &[&str]) -> SpawnSpec {
         user: None,
         max_processes: None,
         sound: false,
+        document: None,
     }
 }
 
@@ -744,4 +746,76 @@ fn the_read_end_does_not_leak_to_any_app() {
     assert!(listing.status.success());
     let listing = String::from_utf8(listing.stdout).unwrap();
     assert!(!listing.contains(pipe), "{listing}");
+}
+
+fn document(name: &str, file: File) -> Option<Document> {
+    Some(Document {
+        name: name.to_owned(),
+        file: Arc::new(file),
+    })
+}
+
+#[test]
+fn a_document_is_the_next_file() {
+    for (sound, number) in [(false, "5"), (true, "6")] {
+        let folder = Folder::new();
+        // With these held, the host's own numbers 5 and 6 are certainly in use.
+        let _low: Vec<File> = (0..7).map(|_| File::open("/dev/null").unwrap()).collect();
+        let _leaked = leak_a_file();
+        let path = folder.0.join("book");
+        fs::write(&path, "Chapter 1").unwrap();
+        let mut file = File::open(&path).unwrap();
+        file.seek(SeekFrom::End(0)).unwrap();
+        let mut spec = testapp(&folder.0);
+        spec.sound = sound;
+        spec.document = document("A Book = $1.epub", file);
+
+        // Again, as the first app leaves it read to its end.
+        for spec in [spec.clone(), spec] {
+            let report = report_of(spec, &folder);
+            let files = files_of(&report);
+            let last: usize = number.parse().unwrap();
+            let expected: Vec<String> = (0..=last).map(|n| n.to_string()).collect();
+            assert!(files.keys().eq(&expected), "{files:?}");
+            assert_eq!(Path::new(files[number]), path);
+            assert_eq!(value_of_env(&report, "MOGRIX_DOCUMENT_FD"), number);
+            assert_eq!(
+                value_of_env(&report, "MOGRIX_DOCUMENT_NAME"),
+                "A Book = $1.epub"
+            );
+            assert_eq!(folder.read("document"), "Chapter 1");
+            fs::remove_file(folder.0.join("document")).unwrap();
+        }
+        // The next app has neither the file nor its name.
+        let report = report_of(testapp(&folder.0), &folder);
+        assert_only_files_0_to_4(&report, &folder.0);
+        assert!(!report.iter().any(|line| line.contains("DOCUMENT")));
+    }
+}
+
+#[test]
+fn nothing_starts_with_a_bad_document() {
+    let folder = Folder::new();
+    let path = folder.0.join("book");
+    fs::write(&path, "Chapter 1").unwrap();
+    let good = || File::open(&path).unwrap();
+    let both = File::options().read(true).write(true).open(&path).unwrap();
+    let long = "a".repeat(256);
+    for document in [
+        document("a.txt", both),
+        document("a.txt", File::open(&folder.0).unwrap()),
+        document("a.txt", File::open("/dev/null").unwrap()),
+        document("", good()),
+        document("..", good()),
+        document("a/b.txt", good()),
+        document("a\n.txt", good()),
+        document(&long, good()),
+    ] {
+        let mut spec = testapp(&folder.0);
+        spec.document = document;
+        let what = format!("{:?}", spec.document);
+        let error = spawn(spec).expect_err(&what);
+        assert_eq!(error.kind(), ErrorKind::InvalidInput, "{what}");
+    }
+    assert!(!folder.0.join("app.log").exists());
 }

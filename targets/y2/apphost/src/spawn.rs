@@ -1,15 +1,18 @@
 //! Starting an app as section 2.3 of the runbook says, and owning it until its
 //! exit status is collected.
 
+use crate::documents;
+use crate::manifest;
 use crate::surface::Surface;
 use crate::sys;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::io::{self, PipeReader, PipeWriter, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::ExitStatus;
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 /// The most of an app's output that is kept.
@@ -47,6 +50,21 @@ pub struct SpawnSpec {
     /// The app is given a pipe to write its sound to, as descriptor 5, which
     /// `MOGRIX_SOUND_FD` names: S16LE, stereo, 44100 Hz, no header.
     pub sound: bool,
+    /// The file the app is handed as its last descriptor: 5, or 6 with sound,
+    /// which `MOGRIX_DOCUMENT_FD` says. `MOGRIX_DOCUMENT_NAME` has its name.
+    pub document: Option<Document>,
+}
+
+/// A file that an app is handed, open for reading alone. Whether its manifest has
+/// such a file is for the caller to ask, with `Opens::accepts`.
+///
+/// Every copy of the open file shares the place where it is read, so an app that
+/// still has it moves it for the next one. Each start sets it to 0.
+#[derive(Debug, Clone)]
+pub struct Document {
+    /// Without a folder.
+    pub name: String,
+    pub file: Arc<File>,
 }
 
 /// The app's ends of what its host made for it.
@@ -288,6 +306,13 @@ fn c_string(value: impl AsRef<OsStr>) -> io::Result<CString> {
 fn environment(spec: &SpawnSpec) -> io::Result<Vec<CString>> {
     let library_path = spec.app_dir.join("lib");
     let sound = spec.sound.then(|| ("MOGRIX_SOUND_FD", OsStr::new("5")));
+    let document = spec.document.iter().flat_map(|document| {
+        let number = if spec.sound { "6" } else { "5" };
+        [
+            ("MOGRIX_DOCUMENT_FD", OsStr::new(number)),
+            ("MOGRIX_DOCUMENT_NAME", OsStr::new(&document.name)),
+        ]
+    });
     [
         ("MOGRIX_HOST_FD", OsStr::new("3")),
         ("MOGRIX_FB_FD", OsStr::new("4")),
@@ -301,6 +326,7 @@ fn environment(spec: &SpawnSpec) -> io::Result<Vec<CString>> {
     ]
     .into_iter()
     .chain(sound)
+    .chain(document)
     .map(|(name, value)| {
         let mut entry = OsString::from(name);
         entry.push("=");
@@ -345,6 +371,13 @@ pub fn start(spec: &SpawnSpec, ends: &Ends<'_>) -> io::Result<Process> {
     if spec.sound != ends.sound.is_some() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    if let Some(Document { name, file }) = &spec.document {
+        if !manifest::plain_file_name(name) || !documents::is_read_only_file(file)? {
+            let why = "the document is not a regular file open for reading alone, with a name";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        file.as_ref().seek(SeekFrom::Start(0))?;
+    }
     let program = c_string(&spec.program)?;
     let mut args = vec![program.clone()];
     for arg in &spec.args {
@@ -364,6 +397,7 @@ pub fn start(spec: &SpawnSpec, ends: &Ends<'_>) -> io::Result<Process> {
         ends.frame,
     ];
     files.extend(ends.sound);
+    files.extend(spec.document.as_ref().map(|document| document.file.as_fd()));
     let pid = sys::fork_exec(&sys::Exec {
         program: &program,
         args: &args,

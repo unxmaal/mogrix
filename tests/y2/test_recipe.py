@@ -196,6 +196,84 @@ def test_key_file_given_twice_is_refused(first):
     refused("demo", "'app.key_file'", "twice")
 
 
+def test_recipe_opens_reaches_the_manifest(tmp_path, monkeypatch):
+    keys = bundle.bundle_for_test(tmp_path / "keys")
+    monkeypatch.setenv("MOGRIX_Y2_KEY", str(keys.private_key))
+    steps = [
+        'mkdir -p "$PREFIX/bin"',
+        'echo "int main(void) { return 0; }" > demo.c',
+        '$CC $CFLAGS $LDFLAGS -o "$PREFIX/bin/demo" demo.c',
+    ]
+    app = {"id": "demo", "name": "Demo", "exec": "bin/demo"}
+    opens = {"types": ["epub", "txt"], "folder": "Books"}
+    for asked in ({"key_file": "k", "opens": opens}, {}):
+        make(tmp_path, "demo", {"COPYING": "licence\n"}, steps, app=app | asked)
+        assert recipe.load("demo").app.opens == asked.get("opens")
+        build.build("demo", "host", say=lambda text: None)
+        made = bundle.bundle_app("demo", say=lambda text: None)
+        manifest = manifest_of(made.path)
+        assert manifest.get("opens") == asked.get("opens")
+        after = ["exec", "key_file", "opens"] if asked else ["exec"]
+        assert list(manifest)[7:] == [*after, "payload_size", "payload_sha256"]
+        if asked:
+            assert list(manifest["opens"]) == ["folder", "types"]
+
+
+GOOD_OPENS = [
+    {"folder": "B", "types": ["a"]},
+    {"folder": "My \u00e9 books.d", "types": ["epub", "7z", "x" * 8]},
+    {"folder": "\u00e9" * 64, "types": [f"t{n}" for n in range(16)]},
+]
+BAD_OPENS = [
+    None, True, "Books", ["Books", ["epub"]], {},
+    {"folder": "Books"}, {"types": ["epub"]},
+    {"folder": "Books", "types": ["epub"], "more": 1},
+    *(
+        {"folder": folder, "types": ["epub"]}
+        for folder in [
+            None, 1, "", "b" * 65, "a/b", "/", ".", "..", ".books", " a", "a ",
+            "a\nb", "a\x00", "a\x7f", "a\x85", "\ud800",
+        ]
+    ),
+    *(
+        {"folder": "Books", "types": types}
+        for types in [
+            None, "epub", [], ["a", "a"], [f"t{n}" for n in range(17)], [""],
+            ["x" * 9], ["Epub"], [".epub"], ["a b"], ["a\n"], ["\u00e9"], [1],
+            [None], [["a"]],
+        ]
+    ),
+]
+
+
+@pytest.mark.parametrize("value", GOOD_OPENS)
+def test_good_opens(value):
+    app = {"id": "demo", "name": "Demo", "exec": "bin/demo", "opens": value}
+    write("demo", good(app=app))
+    assert recipe.load("demo").app.opens == value
+
+
+@pytest.mark.parametrize("value", BAD_OPENS)
+def test_bad_opens_is_refused(value):
+    app = {"id": "demo", "name": "Demo", "exec": "bin/demo", "opens": value}
+    write("demo", good(app=app))
+    refused("demo", "'app.opens' must")
+
+
+@pytest.mark.parametrize(
+    "lines, field",
+    [
+        ("  opens: null\n  opens: {folder: B, types: [a]}\n", "'app.opens'"),
+        ("  opens: {folder: A, folder: B, types: [a]}\n", "'app.opens.folder'"),
+        ("  opens: {folder: B, types: [a], types: [a]}\n", "'app.opens.types'"),
+    ],
+)
+def test_opens_given_twice_is_refused(lines, field):
+    app = "app:\n  id: demo\n  name: Demo\n  exec: bin/demo\n"
+    write("demo", yaml.safe_dump(good()) + app + lines)
+    refused("demo", field, "twice")
+
+
 @pytest.mark.parametrize("text", ["- a list\n", "name: [\n"])
 def test_unreadable_recipe_is_refused(text):
     write("demo", text)
