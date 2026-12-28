@@ -10,8 +10,15 @@ licenses:
 needs: [sdl2, sdl2_ttf, mupdf, nuklear]
 steps:
   - |
-    $CXX ${CPPFLAGS:-} $CXXFLAGS -O2 -std=c++17 -I"$PREFIX/include/SDL2" \
-      mogrix/main.cpp -L"$PREFIX/lib" $LDFLAGS -lSDL2 -o sdl_reader
+    # The original's settings screen and options, between a front end and a
+    # reader of books of our own (see transform.yaml).
+    $CXX ${CPPFLAGS:-} $CXXFLAGS -O2 -std=c++17 -D_FILE_OFFSET_BITS=64 \
+      -ffunction-sections -Iinclude -Imogrix -I"$PREFIX/include" \
+      -isystem "$PREFIX/include/nuklear" -I"$PREFIX/include/SDL2" \
+      mogrix/main.cpp mogrix/book.cpp mogrix/sources.cpp mogrix/store.cpp \
+      src/gui_manager.cpp src/options_manager.cpp src/path_utils.cpp \
+      -L"$PREFIX/lib" -Wl,--gc-sections $LDFLAGS \
+      -lmupdf -lmupdf-third -lSDL2_ttf -lSDL2 -lm -lpthread -o sdl_reader
   - |
     # The fonts are named as the settings list them.
     fonts="$PREFIX/share/reader/fonts"
