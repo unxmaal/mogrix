@@ -449,9 +449,10 @@ fn unmounts(task: PlatformTask) -> Option<Place> {
 
 impl Runtime {
     /// Before a task that unmounts a storage: an app with a document from there is
-    /// closed first, and one that reads the card lets go of it. Returns whether the task has to wait for that. It is then
-    /// queued, and `platform_tick` tries it again in each pass. An app is killed 2
-    /// seconds after it was asked to close, so that has an end.
+    /// closed first, and one that reads the card lets go of it. Returns whether the
+    /// task has to wait for that. It is then queued, and `platform_tick` tries it
+    /// again in each pass. An app is killed 2 seconds after it was asked to close,
+    /// so that has an end.
     pub(crate) fn app_makes_way(&mut self, task: PlatformTask) -> bool {
         let Some(place) = unmounts(task) else {
             return false;
