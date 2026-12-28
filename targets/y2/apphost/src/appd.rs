@@ -18,7 +18,7 @@ use crate::fsys::{self, Lock};
 use crate::install::Step;
 use crate::keyfile::{self, Key};
 use crate::package::{self, InUse, Job, Task};
-use crate::spawn::{self, Ends, Process, SpawnSpec, User};
+use crate::spawn::{self, Document, Ends, Process, SpawnSpec, User};
 use crate::sweep;
 use crate::sys;
 use crate::unpack::Limits;
@@ -401,6 +401,14 @@ impl Launcher {
             }
             (key, name) => key.zip(name.as_ref()),
         };
+        let document = handed.document.take().zip(start.document.clone());
+        if let Some((_, name)) = &document {
+            let opens = app.manifest.opens.as_ref();
+            if !opens.is_some_and(|opens| opens.accepts(name)) {
+                let why = "the app takes no document of this name";
+                return Err(Refused::new(Reason::NotInManifest, why));
+            }
+        }
         let user = self.config.app_user;
         let state_dir = state_folder(&self.config.apps, &start.id, user).map_err(failed)?;
         // The app starts without a key too, as it does when there is none.
@@ -418,7 +426,10 @@ impl Launcher {
             user,
             max_processes: self.config.max_processes,
             sound: start.sound,
-            document: None,
+            document: document.map(|(file, name)| Document {
+                name,
+                file: Arc::new(file),
+            }),
         };
         let ends = Ends {
             socket: handed.socket.as_fd(),

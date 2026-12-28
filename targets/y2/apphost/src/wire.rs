@@ -6,6 +6,7 @@
 //!
 //! ```text
 //! {"version":1,"ask":{"start":{"id":"clock","sound":true,"key":false}}}
+//! {"version":1,"ask":{"start":{"id":"reader","sound":false,"key":false,"document":"A.epub"}}}
 //! {"version":1,"ask":"install"}
 //! {"version":1,"ask":{"remove":{"id":"clock","state":false}}}
 //! {"version":1,"ask":"last_outcome"}
@@ -18,6 +19,7 @@
 //! {"refused":{"reason":{"no_space":{"needed":9,"free":1}},"why":"..."}}
 //! ```
 
+use crate::documents;
 use crate::surface;
 use crate::sys;
 use serde::{Deserialize, Serialize};
@@ -65,7 +67,8 @@ pub struct Remove {
 
 /// Starts an app. With it come, in this order: the app's end of a
 /// `SOCK_SEQPACKET` socket pair, the frame memory, the write end of the sound
-/// pipe if `sound`, and the key file open for reading if `key`.
+/// pipe if `sound`, the key file open for reading if `key`, and the document open
+/// for reading alone if `document`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Start {
@@ -143,8 +146,8 @@ pub enum Reason {
     Busy,
     /// No such app is installed whole, or there is nothing to remove.
     NoSuchApp,
-    /// Sound or a key that the app's manifest does not have, or no sound for
-    /// one that has it.
+    /// Sound, a key or a document that the app's manifest does not have, or no
+    /// sound for one that has it.
     NotInManifest,
     /// Processes of an earlier app cannot be ended.
     Leftovers,
@@ -246,13 +249,18 @@ pub struct Handed {
 
 impl Handed {
     fn check(start: &Start, files: Vec<OwnedFd>) -> Result<Handed, Refused> {
-        let wanted = 2 + usize::from(start.sound) + usize::from(start.key);
+        let wanted = 2
+            + usize::from(start.sound)
+            + usize::from(start.key)
+            + usize::from(start.document.is_some());
         let mut files = counted(files, wanted)?;
         let mut next = || files.next().ok_or_else(|| miscounted(0, wanted));
         let socket = next()?;
         let frame = next()?;
         let sound = start.sound.then(&mut next).transpose()?;
         let key = start.key.then(&mut next).transpose()?.map(File::from);
+        let document = start.document.is_some().then(&mut next).transpose()?;
+        let document = document.map(File::from);
 
         must(
             sys::is_pair_end(socket.as_fd()),
@@ -274,12 +282,18 @@ impl Handed {
                 "the key is not a regular file open for reading",
             )?;
         }
+        if let Some(document) = &document {
+            must(
+                documents::is_read_only_file(document),
+                "the document is not a regular file open for reading alone",
+            )?;
+        }
         Ok(Handed {
             socket,
             frame,
             sound,
             key,
-            document: None,
+            document,
         })
     }
 }

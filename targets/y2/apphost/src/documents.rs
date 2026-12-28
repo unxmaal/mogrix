@@ -5,8 +5,10 @@
 //! or not answer at all, and everything here waits for it.
 
 use crate::manifest::Opens;
+use crate::sys;
 use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -74,6 +76,13 @@ pub fn open(entry: &Entry) -> io::Result<File> {
         let why = "the document is not a regular file";
         Err(io::Error::new(io::ErrorKind::InvalidInput, why))
     }
+}
+
+/// Whether an app can be handed this: a regular file that is open for reading
+/// and nothing else.
+pub(crate) fn is_read_only_file(file: &File) -> io::Result<bool> {
+    let access = sys::access(file.as_fd())?;
+    Ok(file.metadata()?.is_file() && access == Some(libc::O_RDONLY))
 }
 
 /// The folders in `root` with this name in any case, as FAT would find it. Where
