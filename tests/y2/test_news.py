@@ -55,6 +55,7 @@ exec sleep 600
 LICENCES = {
     "LICENSE",
     "font/LICENSE-DejaVu",
+    "font/LICENSE-Jost",
     "font/LICENSE-Noto",
     "vendor/ab_glyph/LICENSE",
     "vendor/ab_glyph_rasterizer/LICENSE",
