@@ -11,11 +11,15 @@
 
 #include "path_utils.h"
 
+#include <condition_variable>
 #include <cstdio>
 #include <fcntl.h>
 #include <fstream>
 #include <locale>
+#include <map>
+#include <mutex>
 #include <sstream>
+#include <thread>
 #include <unistd.h>
 
 bool writeFile(const std::string& path, const std::string& text)
@@ -37,6 +41,65 @@ bool writeFile(const std::string& path, const std::string& text)
         return true;
     unlink(fresh.c_str());
     return false;
+}
+
+namespace
+{
+/* What waits to be written, and what was last. Neither they nor the thread
+   ever end, as the program leaves with _exit. */
+struct Writer
+{
+    std::mutex lock;
+    std::condition_variable changed;
+    std::map<std::string, std::string> waiting, last;
+    bool writing = false;
+
+    Writer() { std::thread([this] { run(); }).detach(); }
+
+    void run()
+    {
+        std::unique_lock<std::mutex> held(lock);
+        for (;;)
+        {
+            changed.wait(held, [this] { return !waiting.empty(); });
+            const auto next = waiting.extract(waiting.begin());
+            writing = true;
+            held.unlock();
+            const bool good = writeFile(next.key(), next.mapped());
+            if (!good)
+                fprintf(stderr, "can't write %s\n", next.key().c_str());
+            held.lock();
+            writing = false;
+            if (!good)
+                last.erase(next.key());
+            changed.notify_all();
+        }
+    }
+};
+
+Writer& writer()
+{
+    static Writer& it = *new Writer;
+    return it;
+}
+} // namespace
+
+void writeLater(const std::string& path, const std::string& text)
+{
+    Writer& to = writer();
+    std::lock_guard<std::mutex> held(to.lock);
+    const auto last = to.last.find(path);
+    if (last != to.last.end() && last->second == text)
+        return;
+    to.last[path] = to.waiting[path] = text;
+    to.changed.notify_all();
+}
+
+void finishWriting()
+{
+    Writer& to = writer();
+    std::unique_lock<std::mutex> held(to.lock);
+    to.changed.wait(held, [&to] { return to.waiting.empty() && !to.writing; });
 }
 
 namespace
@@ -85,7 +148,7 @@ Place loadPlace(const std::string& name, int64_t size)
     return place;
 }
 
-bool savePlace(const std::string& name, int64_t size, const Place& place)
+void savePlace(const std::string& name, int64_t size, const Place& place)
 {
     const std::filesystem::path path = placePath(name, size);
     std::error_code ignored;
@@ -99,5 +162,5 @@ bool savePlace(const std::string& name, int64_t size, const Place& place)
     for (int pages : place.pages)
         text << pages << ' ';
     text << '\n';
-    return writeFile(path.string(), text.str());
+    writeLater(path.string(), text.str());
 }

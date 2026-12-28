@@ -189,15 +189,11 @@ text_replacements:
               std::clamp(findIntValue("readingStyle", 0), 0, static_cast<int>(ReadingStyle::NightMode)));
     expected_count: 1
   # Written beside the old file and put in its place, so that the power can
-  # fail at any moment.
+  # fail at any moment, and by a thread of its own, as a card can be slow.
   - file: src/options_manager.cpp
     match_regex: '(?s)        std::ofstream file\(path\);.*?        file\.close\(\);\n(?=\n        std::cout << "Font configuration saved)'
     replace: |2
-              if (!writeFile(path.string(), configToJson(config)))
-              {
-                  std::cerr << "Failed to write config file: " << path << std::endl;
-                  return false;
-              }
+              writeLater(path.string(), configToJson(config));
     expected_count: 1
   - file: src/options_manager.cpp
     match: "#include \"options_manager.h\"\n"

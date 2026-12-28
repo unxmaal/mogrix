@@ -12,9 +12,14 @@
    also if the power fails. */
 bool writeFile(const std::string& path, const std::string& text);
 
+/* The same without waiting for it: a full card or a busy one takes half a
+   second and more. finishWriting waits until all of it is done. */
+void writeLater(const std::string& path, const std::string& text);
+void finishWriting();
+
 /* The place in a book, which is known by its file's name and size: the same
    book may come from another path, and the player gives none. */
 Place loadPlace(const std::string& name, int64_t size);
-bool savePlace(const std::string& name, int64_t size, const Place& place);
+void savePlace(const std::string& name, int64_t size, const Place& place);
 
 #endif

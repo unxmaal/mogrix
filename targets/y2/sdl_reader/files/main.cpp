@@ -82,6 +82,7 @@ private:
     Look look();
     void handle(const SDL_Event& event);
     void key(SDL_Keycode code, bool down);
+    void openSettings();
     void applyConfig(FontConfig config);
     bool reading();
     void turn(int pages);
@@ -178,7 +179,7 @@ void Reader::openDocument()
     if (fstat(fd, &about) == 0)
         m_size = about.st_size;
     const Uint32 news = m_news;
-    m_book = new Book(fd, m_name, Place(), look(), kWidth,
+    m_book = new Book(fd, m_name, loadPlace(m_name, m_size), look(), kWidth,
                           kHeight - kFooter, m_tell, [news] {
                               SDL_Event event{};
                               event.type = news;
@@ -229,6 +230,15 @@ void Reader::applyConfig(FontConfig config)
     m_book->setLook(look());
 }
 
+void Reader::openSettings()
+{
+    const Progress progress = m_book->progress();
+    m_gui.toggleFontMenu();
+    m_gui.setPosition(static_cast<int>(progress.part * 100 + 0.5),
+                      std::max(0, progress.pages));
+    m_dirty = true;
+}
+
 void Reader::turn(int pages)
 {
     m_book->turn(pages);
@@ -239,12 +249,16 @@ void Reader::turn(int pages)
 void Reader::save()
 {
     m_unsaved = false;
+    /* Also of a book that failed: it is the last page that was shown. */
+    if (m_shown)
+        savePlace(m_name, m_size, m_book->place());
 }
 
 /* Ends without waiting for the book's thread, which may be anywhere. */
 void Reader::leave()
 {
     save();
+    finishWriting();
     fflush(nullptr);
     _exit(0);
 }
@@ -255,9 +269,13 @@ void Reader::key(SDL_Keycode code, bool down)
         return;
     if (code == SDLK_RETURN)
     {
-        if (!down && m_held && reading() &&
-            SDL_GetTicks() - m_heldSince < kHoldMs)
-            turn(1);
+        if (!down && m_held && reading())
+        {
+            if (SDL_GetTicks() - m_heldSince < kHoldMs)
+                turn(1);
+            else
+                openSettings();
+        }
         m_held = down;
         m_heldSince = SDL_GetTicks();
     }
@@ -448,6 +466,8 @@ int Reader::nextTime()
         wait = wait < 0 ? left : std::min(wait, left);
     };
 
+    if (m_held && reading())
+        until(m_heldSince, kHoldMs);
     if (m_unsaved)
         until(m_turnedAt, kSaveMs);
     if (m_book && !m_shown && m_book->state() == Book::State::Opening &&
@@ -474,6 +494,11 @@ void Reader::run()
             m_dirty = true;
 
         const Uint32 now = SDL_GetTicks();
+        if (m_held && reading() && now - m_heldSince >= kHoldMs)
+        {
+            m_held = false;
+            openSettings();
+        }
         if (m_unsaved && now - m_turnedAt >= kSaveMs && !m_book->busy())
             save();
         else if (m_unsaved && now - m_turnedAt >= kSaveMs)
