@@ -180,7 +180,7 @@ The builds of different working copies share `/mnt/build/y2/prefix`. Set
 | `sdl_reader` | A program whose settings are kept and whose page view is new; `opens` |
 | `rockbox_*` | Plugins of another system, each as an app |
 | `sdl2` | A library with a driver of our own for this player |
-| `news`, `spotify` | Our own Rust programs, only built and packaged here |
+| `news`, `session`, `spotify` | Our own Rust programs, only built and packaged here |
 
 ## Changing Reborn
 

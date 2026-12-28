@@ -1,0 +1,60 @@
+name: session
+version: "0.1.0"
+# Made with: git archive --prefix=y2-session-0.1.0/ HEAD. Name and sum are filled in for each release.
+source: private:y2-session-0.1.0-3dbf4859.tar.gz
+sha256: e9edd516521db368a8b0485a1bf33e7c7b2e930de59c116cf66d78b4c5263cc1
+licenses:
+  - fonts/Jost-OFL.txt
+  - fonts/Noto-OFL.txt
+  - vendor/ab_glyph/LICENSE
+  - vendor/ab_glyph_rasterizer/LICENSE
+  - vendor/itoa/LICENSE-APACHE
+  - vendor/itoa/LICENSE-MIT
+  - vendor/libc/LICENSE-APACHE
+  - vendor/libc/LICENSE-MIT
+  - vendor/memchr/COPYING
+  - vendor/memchr/LICENSE-MIT
+  - vendor/memchr/UNLICENSE
+  - vendor/owned_ttf_parser/LICENSE
+  - vendor/serde_core/LICENSE-APACHE
+  - vendor/serde_core/LICENSE-MIT
+  - vendor/serde_json/LICENSE-APACHE
+  - vendor/serde_json/LICENSE-MIT
+  - vendor/ttf-parser/LICENSE-APACHE
+  - vendor/ttf-parser/LICENSE-MIT
+  - vendor/zmij/LICENSE-MIT
+steps:
+  - |
+    # Rust asks for libgcc_s.so.1, which the player lacks. This stands before
+    # the compiler's own and links what is needed into the program.
+    mkdir -p out
+    if [ "$TARGET" = arm ]; then
+      echo 'GROUP ( libgcc_eh.a libgcc.a )' > out/libgcc_s.so
+    fi
+    case "$TARGET" in
+      host) triple=x86_64-unknown-linux-gnu
+            export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$CC" ;;
+      arm) triple=armv7-unknown-linux-gnueabihf
+           export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="$CC" ;;
+      *) echo "no Rust target for $TARGET" >&2; exit 1 ;;
+    esac
+    # A step has a HOME of its own, so Rust is looked for in the user's.
+    user=$(getent passwd "$(id -u)" | cut -d: -f6)
+    export PATH="$user/.cargo/bin:$PATH" RUSTUP_HOME="$user/.rustup"
+    export RUSTUP_AUTO_INSTALL=0
+    export CARGO_HOME="$PWD/cargo-home" CARGO_TARGET_DIR="$PWD/target"
+    export RUSTFLAGS="--remap-path-prefix=$PWD=. -C link-arg=-L$PWD/out"
+    # The player's vector unit. Its gain has not been measured (docs/measured.md).
+    if [ "$TARGET" = arm ]; then
+      export RUSTFLAGS="$RUSTFLAGS -C target-cpu=cortex-a7 -C target-feature=+neon,+vfp4"
+    fi
+    cargo +1.99.0 build --release --bin session --locked --offline -j "$JOBS" --target "$triple"
+    mkdir -p "$PREFIX/bin"
+    cp "target/$triple/release/session" "$PREFIX/bin/"
+app:
+  id: session
+  name: Session
+  exec: bin/session
+  sound: true
+  # Asks the player for the files of the memory card. Player image T does not know this yet.
+  reads: sd
