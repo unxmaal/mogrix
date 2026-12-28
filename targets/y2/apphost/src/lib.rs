@@ -1,5 +1,6 @@
 pub mod appd;
 pub mod bundle;
+pub mod card;
 pub mod catalog;
 pub mod client;
 pub mod documents;
