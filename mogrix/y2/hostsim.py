@@ -11,7 +11,7 @@ interface:
 
 With `sound=True` the app has sound, as lane N of the runbook says: a pipe as
 descriptor 5, which is read at the speed of playback. `played` and `wait_sound`
-give what was read.
+give what was read. With `document=path` the app is handed that file to read.
 
 With `reads=True` the app may read the SD card, over a socket of its own that
 `MOGRIX_FILES_FD` names. The folder `card` is that card. `lend_card`, `pull_card`
@@ -84,23 +84,24 @@ _MESSAGE = struct.Struct("<HHi")
 
 # Run by `python -I -S -c`. Arguments: the socket, the frame memory, a pipe for
 # the error if the program cannot be started, the parent, the sound pipe or -1,
-# the socket for the card or -1, the environment as JSON, and the program with its arguments.
+# the document or -1, the socket for the card or -1, the environment as JSON, and
+# the program with its arguments.
 _LAUNCHER = """
 import ctypes, fcntl, json, os, resource, signal, sys
 
-sock, memory, status, parent, *more = (int(value) for value in sys.argv[1:7])
+sock, memory, status, parent, *extra = (int(value) for value in sys.argv[1:8])
 status = fcntl.fcntl(status, fcntl.F_DUPFD_CLOEXEC, 10)
 try:
-    env = json.loads(sys.argv[7])
-    command = sys.argv[8:]
+    env = json.loads(sys.argv[8])
+    command = sys.argv[9:]
     sock = fcntl.fcntl(sock, fcntl.F_DUPFD_CLOEXEC, 10)
     memory = fcntl.fcntl(memory, fcntl.F_DUPFD_CLOEXEC, 10)
-    more = [fcntl.fcntl(file, fcntl.F_DUPFD_CLOEXEC, 10) for file in more if file >= 0]
+    extra = [fcntl.fcntl(n, fcntl.F_DUPFD_CLOEXEC, 10) for n in extra if n >= 0]
     os.dup2(sock, 3)
     os.dup2(memory, 4)
     kept = 5
-    for file in more:
-        os.dup2(file, kept)
+    for number in extra:  # the sound pipe, the document, the card's socket
+        os.dup2(number, kept)
         kept += 1
     for name in os.listdir("/proc/self/fd"):
         number = int(name)
@@ -171,7 +172,8 @@ class HostSim:
     )
 
     def __init__(
-        self, argv, home, env=None, auto_release=True, sound=None, reads=None, card=None
+        self, argv, home, env=None, auto_release=True, sound=None, document=None,
+        reads=None, card=None,
     ):
         """Start `argv`, whose first item is the program's path.
 
@@ -183,6 +185,10 @@ class HostSim:
         With False it has none, and `quiet` and the media keys are not sent to
         it, as the player does. None, when nothing is said, gives no pipe and
         sends them all the same.
+
+        `document` is the path of a file that the app is to open. The app has
+        it as a descriptor to read from, after the sound pipe if there is one,
+        and is told its number and the file's name.
 
         `reads` says that the manifest has `"reads": "sd"`. `card` is then the
         folder that is the card at the start, or None if there is none.
@@ -224,8 +230,14 @@ class HostSim:
             "SDL_RENDER_DRIVER": "software",
             "SDL_AUDIODRIVER": "dummy",
         } | ({"MOGRIX_SOUND_FD": "5"} if sound else {})
+        self._document = document
+        number = 6 if sound else 5
+        if document is not None:
+            self._env["MOGRIX_DOCUMENT_FD"] = str(number)
+            self._env["MOGRIX_DOCUMENT_NAME"] = Path(document).name
+            number += 1
         if reads:
-            self._env["MOGRIX_FILES_FD"] = "6" if sound else "5"
+            self._env["MOGRIX_FILES_FD"] = str(number)
         self._env |= env
 
         # Guards everything below, and is notified of every change.
@@ -676,7 +688,7 @@ class HostSim:
             return ends
 
         process = host = card_host = None
-        sound = app_sound = -1
+        sound = app_sound = document = card = app_card = -1
         try:
             memfd = os.memfd_create("mogrix-fb", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
             opened.append(memfd)
@@ -697,7 +709,9 @@ class HostSim:
                     if got != _SOUND_PIPE:
                         raise OSError(f"the sound pipe has {got} bytes, not {_SOUND_PIPE}")
                     os.set_blocking(sound, False)
-                app_card = -1
+                if self._document is not None:
+                    document = os.open(self._document, os.O_RDONLY | os.O_CLOEXEC)
+                    opened.append(document)
                 if self.reads:
                     card, app_card = (
                         end.detach()
@@ -712,19 +726,19 @@ class HostSim:
                         pass_fds=(card,),
                     )
                 passed = (theirs.fileno(), memfd, app_status)
-                more = (app_sound, app_card)
+                extra = (app_sound, document, app_card)
                 process = subprocess.Popen(
                     [sys.executable, "-I", "-S", "-c", _LAUNCHER]
-                    + [str(number) for number in (*passed, os.getpid(), *more)]
+                    + [str(number) for number in (*passed, os.getpid(), *extra)]
                     + [json.dumps(self._env), *argv],
                     stdin=subprocess.DEVNULL,
                     stdout=app_output,
                     stderr=app_output,
-                    pass_fds=(*passed, *(number for number in more if number >= 0)),
+                    pass_fds=(*passed, *(n for n in extra if n >= 0)),
                     process_group=0,
                 )
             # Kept open here, the sound pipe would never end, nor the card's socket.
-            for number in (app_output, app_status, *more, card if self.reads else -1):
+            for number in (app_output, app_status, *extra, card):
                 if number < 0:
                     continue
                 os.close(number)

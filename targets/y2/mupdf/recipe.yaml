@@ -1,0 +1,42 @@
+name: mupdf
+version: "1.26.7"
+source: https://mupdf.com/downloads/archive/mupdf-1.26.7-source.tar.gz
+sha256: 52014fcecac48ae3ead947eb90572ff7da9acf9550711675872944e8ef8c4966
+# MuPDF's own, those of the libraries and fonts that are compiled into it, and
+# the notices of others' code among its own files.
+licenses:
+  - COPYING
+  - mogrix/NOTICES-in-source.txt
+  - thirdparty/freetype/LICENSE.TXT
+  - thirdparty/freetype/docs/FTL.TXT
+  - thirdparty/gumbo-parser/COPYING
+  - thirdparty/harfbuzz/COPYING
+  - thirdparty/jbig2dec/LICENSE
+  - thirdparty/jbig2dec/COPYING
+  - thirdparty/libjpeg/README
+  - thirdparty/openjpeg/LICENSE
+  - thirdparty/zlib/LICENSE
+  - resources/fonts/noto/COPYING
+  - resources/fonts/sil/OFL.txt
+  - resources/fonts/urw/OFL.txt
+steps:
+  - |
+    # The libraries alone, for reading EPUB, MOBI, FB2, text and PDF. Left out:
+    # JavaScript, barcodes, OCR, the other document types, writing of office
+    # files, ICC colours, and the fonts for Chinese, Japanese and Korean, which
+    # are 4 to 33 MB. Fonts for more scripts are taken out in transform.yaml.
+    parts=
+    for off in XPS CBZ IMG HTML OFFICE OCR_OUTPUT DOCX_OUTPUT ODT_OUTPUT ICC JS \
+        BROTLI BARCODE; do
+      parts="$parts -DFZ_ENABLE_$off=0"
+    done
+    make -j "$JOBS" libs build=release OUT=out threading=no verbose=yes \
+      USE_SYSTEM_LIBS=no HAVE_GLUT=no HAVE_X11=no HAVE_LIBCRYPTO=no \
+      mujs=no xps=no extract=no brotli=no HAVE_OBJCOPY=yes \
+      LD="$($CC -print-prog-name=ld)" \
+      XCFLAGS="${CPPFLAGS:-} $CFLAGS -DTOFU_CJK $parts"
+  - |
+    # Linked statically: only what the reader calls ends up in it.
+    mkdir -p "$PREFIX/lib" "$PREFIX/include"
+    cp out/libmupdf.a out/libmupdf-third.a "$PREFIX/lib/"
+    cp -R include/mupdf "$PREFIX/include/"

@@ -1,0 +1,49 @@
+name: sdl_reader
+version: "20261222.ba8795d0"
+source: https://github.com/Helaas/SDLReader-brick/archive/ba8795d07f9e627f8bd03f51440ef3f40e1925b2.tar.gz
+sha256: 5d69624761d1c10de0222c061069d02028ba463c61b075ff95566ea5a436dbad
+# The AGPL, and the fonts' licences. MuPDF's and Nuklear's come with them.
+licenses:
+  - LICENSE
+  - fonts/LICENSES.md
+  - mogrix/NOTICE-fonts.txt
+  - mogrix/LICENSE-Jost
+needs: [sdl2, sdl2_ttf, mupdf, nuklear]
+steps:
+  - |
+    # The original's settings screen and options, between a front end and a
+    # reader of books of our own (see transform.yaml).
+    $CXX ${CPPFLAGS:-} $CXXFLAGS -O2 -std=c++17 -D_FILE_OFFSET_BITS=64 \
+      -ffunction-sections -Iinclude -Imogrix -I"$PREFIX/include" \
+      -isystem "$PREFIX/include/nuklear" -I"$PREFIX/include/SDL2" \
+      mogrix/main.cpp mogrix/book.cpp mogrix/sources.cpp mogrix/store.cpp \
+      src/gui_manager.cpp src/options_manager.cpp src/path_utils.cpp \
+      -L"$PREFIX/lib" -Wl,--gc-sections $LDFLAGS \
+      -lmupdf -lmupdf-third -lSDL2_ttf -lSDL2 -lm -lpthread -o sdl_reader
+  - |
+    # The fonts for books are named as the settings list them. Jost is for the
+    # program's own words, and is not in that list.
+    fonts="$PREFIX/share/reader/fonts"
+    mkdir -p "$PREFIX/bin" "$fonts/bold"
+    cp sdl_reader "$PREFIX/bin/"
+    mkdir -p "$PREFIX/share/reader/look"
+    cp mogrix/Jost-Bold.ttf mogrix/Jost-Medium.ttf "$PREFIX/share/reader/look/"
+    while read -r file name; do
+      cp "fonts/$file-Regular.ttf" "$fonts/$name.ttf"
+      cp "fonts/$file-Bold.ttf" "$fonts/bold/$name.ttf"
+    done <<EOF
+    Inter Inter
+    JetBrainsMono JetBrains Mono
+    NotoSerif_Condensed Noto Serif Condensed
+    Roboto Roboto
+    EOF
+app:
+  id: reader
+  name: Reader
+  exec: bin/sdl_reader
+  # The player lists the files with these endings, and each of them opens.
+  # Not here: azw, as those from the shop are nearly all copy protected, and
+  # pdb and xml, which are mostly other things than books.
+  opens:
+    folder: Books
+    types: [epub, fb2, mobi, pdf, prc, text, txt]

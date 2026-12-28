@@ -1,0 +1,161 @@
+# Fewer fonts, and bookmarks that can be kept in a file.
+project: mupdf
+
+add_files:
+  - from: files
+    to: mogrix
+
+remove_lines:
+  # Fonts for scripts of the past and of few books, 8 MB. What stays: Latin,
+  # Greek and Cyrillic (Noto Serif), Arabic, and those named here.
+  - file: source/fitz/font-table.h
+    pattern: '^DEFNOTO\((?!Noto(Serif(Armenian|Bengali|Devanagari|Ethiopic|Georgian|Gujarati|Gurmukhi|Hebrew|Kannada|Khmer|Lao|Malayalam|Myanmar|Oriya|Sinhala|Tamil|Telugu|Thai|Tibetan)|SansThaana)_)'
+    is_regex: true
+    expected_count: 138
+  # A second Arabic font, the emoji and the notes of music, 0.9 MB.
+  - file: source/fitz/font-table.h
+    pattern: '^(FONT|ALIAS)\(noto,\s+Noto(NastaliqUrdu|Emoji|Music)_'
+    is_regex: true
+    expected_count: 4
+
+text_replacements:
+  # A bookmark was the address of a word in memory, of use only while the
+  # document stays open and in the store. It is now the number of characters
+  # before that word, which is the same after a change of font or a restart.
+  # In an EPUB the chapter is part of it, so that looking one up lays out one
+  # chapter and not all chapters before it.
+  - file: include/mupdf/fitz/document.h
+    match: |
+      typedef intptr_t fz_bookmark;
+    replace: |
+      typedef int64_t fz_bookmark;
+    expected_count: 1
+  - file: source/html/html-outline.c
+    match: |
+      fz_bookmark
+      fz_make_html_bookmark(fz_context *ctx, fz_html *html, int page)
+      {
+      	return (fz_bookmark)make_box_bookmark(ctx, html->tree.root, page * html->page_h, NULL);
+      }
+    replace: |
+      static int
+      flow_length(fz_html_flow *flow)
+      {
+      	return flow->type == FLOW_WORD ? (int)strlen(flow->content.text) : 1;
+      }
+
+      /* Counts the characters before `mark` into `n`, or with no `mark` finds
+         the last flow that starts at or before the character `limit`. */
+      static fz_html_flow *
+      count_box_flow(fz_html_box *box, fz_html_flow *mark, int64_t limit, int64_t *n)
+      {
+      	fz_html_flow *flow, *found, *last = NULL;
+      	for (; box; box = box->next)
+      	{
+      		if (box->type != BOX_FLOW)
+      		{
+      			found = count_box_flow(box->down, mark, limit, n);
+      			if (found && (mark || *n > limit))
+      				return found;
+      			if (found)
+      				last = found;
+      			continue;
+      		}
+      		for (flow = box->u.flow.head; flow; flow = flow->next)
+      		{
+      			if (mark && flow == mark)
+      				return flow;
+      			last = flow;
+      			*n += flow_length(flow);
+      			if (!mark && *n > limit)
+      				return flow;
+      		}
+      	}
+      	return mark ? NULL : last;
+      }
+
+      fz_bookmark
+      fz_make_html_bookmark(fz_context *ctx, fz_html *html, int page)
+      {
+      	fz_html_flow *flow = make_box_bookmark(ctx, html->tree.root, page * html->page_h, NULL);
+      	int64_t n = 0;
+      	if (!flow || !count_box_flow(html->tree.root, flow, 0, &n))
+      		return 0;
+      	return n;
+      }
+    expected_count: 1
+  - file: source/html/html-outline.c
+    match_regex: '(?s)static int\nlookup_flow_bookmark\(.*?\nint\nfz_lookup_html_bookmark\('
+    replace: |-
+      int
+      fz_lookup_html_bookmark(
+    expected_count: 1
+  - file: source/html/html-outline.c
+    match: |2
+      	fz_html_flow *flow = (fz_html_flow*)mark;
+      	if (flow && lookup_box_bookmark(ctx, html->tree.root, flow))
+      		return (int)(flow->y / html->page_h);
+      	return -1;
+    replace: |2
+      	int64_t n = 0;
+      	fz_html_flow *flow = count_box_flow(html->tree.root, NULL, mark, &n);
+      	return flow && flow->y > 0 ? (int)(flow->y / html->page_h) : 0;
+    expected_count: 1
+  - file: source/html/epub-doc.c
+    match: |2
+      			fz_drop_html(ctx, html);
+      			return mark;
+    replace: |2
+      			fz_drop_html(ctx, html);
+      			return ((fz_bookmark)i << 32) | mark;
+    expected_count: 1
+  - file: source/html/epub-doc.c
+    match: |2
+      	for (i = 0, ch = doc->spine; ch; ++i, ch = ch->next)
+      	{
+      		fz_html *html = epub_get_laid_out_html(ctx, doc, ch);
+      		int p = fz_lookup_html_bookmark(ctx, html, mark);
+      		fz_drop_html(ctx, html);
+      		if (p != -1)
+      			return fz_make_location(i, p);
+      	}
+    replace: |2
+      	for (i = 0, ch = doc->spine; ch; ++i, ch = ch->next)
+      	{
+      		fz_html *html;
+      		int p;
+      		if (i != (int)(mark >> 32))
+      			continue;
+      		html = epub_get_laid_out_html(ctx, doc, ch);
+      		p = fz_lookup_html_bookmark(ctx, html, mark & 0xffffffff);
+      		fz_drop_html(ctx, html);
+      		return fz_make_location(i, p);
+      	}
+    expected_count: 1
+  # A book with a copy protection is refused as such. Its text was read as if
+  # it were none, or its chapters were said to be missing.
+  - file: source/html/mobi.c
+    match: |2
+      		skip_bytes(ctx, rec, 2); // encryption
+    replace: |2
+      		if (fz_read_uint16(ctx, rec) != 0)
+      			fz_throw(ctx, FZ_ERROR_UNSUPPORTED, "the book is encrypted");
+    expected_count: 1
+  - file: source/html/epub-doc.c
+    match: |2
+      	if (fz_tree_lookup(ctx, arch->info, name))
+      		return NULL;
+    replace: |2
+      	if (fz_tree_lookup(ctx, arch->info, name))
+      		fz_throw(ctx, FZ_ERROR_UNSUPPORTED, "the book is encrypted");
+    expected_count: 2
+    all: true
+  # A picture as high as a page, below the space that stands above each
+  # paragraph, went to the page after the next and left two blank ones: it did
+  # not fit under the space, and by a rounding error not on the page either.
+  - file: source/html/html-layout.c
+    match: |2
+      			max_h = ld->page_h;
+    replace: |2
+      			max_h = ld->page_h - 1.1f * top->s.layout.em;
+    expected_count: 1

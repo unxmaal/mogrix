@@ -1,0 +1,10 @@
+name: nuklear
+version: "4.12.8"
+source: https://github.com/Immediate-Mode-UI/Nuklear/archive/242f35efa067a46c595645eeda7b1771ea1f83b1.tar.gz
+sha256: ac567995f917c10a722409e0141d226e737d06488b0a31166f6e4925da8e58f0
+licenses: [LICENSE]
+# Two headers, which the reader compiles.
+steps:
+  - |
+    mkdir -p "$PREFIX/include/nuklear"
+    cp nuklear.h demo/sdl_renderer/nuklear_sdl_renderer.h "$PREFIX/include/nuklear/"
