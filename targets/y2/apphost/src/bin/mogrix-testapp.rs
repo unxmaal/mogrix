@@ -48,6 +48,8 @@ enum Mode {
     BadVersion,
     Report,
     Sound,
+    Reads,
+    Keeps,
 }
 
 impl Mode {
@@ -65,6 +67,8 @@ impl Mode {
             "badversion" => Mode::BadVersion,
             "report" => Mode::Report,
             "sound" => Mode::Sound,
+            "reads" => Mode::Reads,
+            "keeps" => Mode::Keeps,
             _ => return None,
         })
     }

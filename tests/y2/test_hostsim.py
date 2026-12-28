@@ -734,6 +734,122 @@ def test_the_app_dies_with_the_process_that_uses_hostsim(tmp_path, home):
     until("the app to die", lambda: is_dead(pid))
 
 
+# The SD card. `reads` lets go of it and `keeps` does not; both write what they
+# see to `card` in their home.
+
+
+@pytest.fixture
+def card(tmp_path):
+    folder = tmp_path / "sd one"
+    folder.mkdir()
+    (folder / "take").write_text("sound")
+    return folder
+
+
+def seen(home, line):
+    def look():
+        path = home / "card"
+        text = path.read_text() if path.exists() else ""
+        return f"\n{line}\n" in f"\n{text}" and text
+
+    return until(line, look)
+
+
+@pytest.mark.parametrize("arguments", [{}, {"reads": False}, {"reads": None}])
+def test_an_app_that_does_not_read_the_card_has_no_socket_for_it(home, arguments):
+    _, report = report_of(home, **arguments)
+    assert not [line for line in report["env"] if "MOGRIX_FILES" in line]
+    assert len(report["fd"]) == 5
+
+
+@pytest.mark.parametrize("sound, number", [(None, 5), (True, 6)])
+def test_the_socket_for_the_card_is_as_on_the_player(home, card, sound, number):
+    _, report = report_of(home, reads=True, card=card, sound=sound)
+    assert f"MOGRIX_FILES_FD={number}" in report["env"]
+    files = dict(line.split(" ", 1) for line in report["fd"])
+    assert sorted(files) == [str(n) for n in range(number + 1)]
+    assert files[str(number)].startswith("socket:")
+    assert files[str(number)] != files["3"]
+
+
+def test_an_app_reads_the_card_and_lets_go(tmp_path, home, card):
+    with HostSim(testapp("reads"), home, reads=True, card=card) as sim:
+        text = seen(home, "held 1")
+        assert text.splitlines()[1:] == ["file take 5 sound", "held 1"]
+        first = text.splitlines()[0]
+        assert first.startswith("card ") and "sd one" not in first
+        sim.lend_card()
+        seen(home, "card_going")
+        time.sleep(2.5)
+        first_frame(sim)  # it is still there
+        other = tmp_path / "sd two"
+        other.mkdir()
+        sim.insert_card(other)
+        text = seen(home, "held 0")
+        assert text.splitlines()[-2] not in (first, "card none")
+        # The same folder is the same card.
+        sim.pull_card()
+        seen(home, "card_gone")
+        sim.insert_card(card)
+        until("the first", lambda: (home / "card").read_text().count(first) == 2)
+        assert sim.close() == 0
+
+
+def test_an_app_that_keeps_the_card_is_closed(home, card):
+    with HostSim(testapp("keeps"), home, reads=True, card=card) as sim:
+        seen(home, "held 1")
+        # A card that was pulled is nobody's to keep.
+        sim.pull_card()
+        time.sleep(2.5)
+        first_frame(sim)
+        sim.insert_card(card)
+        until("the next", lambda: (home / "card").read_text().count("held 1") == 2)
+        start = time.monotonic()
+        sim.lend_card()
+        with pytest.raises(AppEnded, match="files were on the SD card") as caught:
+            sim.wait_frame(timeout=10)
+        assert 1.9 < time.monotonic() - start < 4
+        assert caught.value.returncode == 0
+
+
+def test_a_card_that_was_not_used_can_go(home):
+    with HostSim(testapp("keeps"), home, reads=True) as sim:
+        seen(home, "card none")
+        sim.lend_card()
+        seen(home, "card_going")
+        time.sleep(2.5)
+        assert sim.close() == 0
+
+
+def test_a_card_needs_an_app_that_reads_it(home, card, monkeypatch):
+    with pytest.raises(ValueError, match="reads"):
+        HostSim(testapp("good"), home, card=card)
+    with pytest.raises(ValueError, match="not a folder"):
+        HostSim(testapp("good"), home, reads=True, card=card / "take")
+    with HostSim(testapp("good"), home) as sim:
+        for call in (sim.lend_card, sim.pull_card, lambda: sim.insert_card(card)):
+            with pytest.raises(RuntimeError, match="reads=True"):
+                call()
+    monkeypatch.setattr(HostSim, "CARD_HOST", card / "none")
+    with pytest.raises(OSError, match="cargo build"):
+        HostSim(testapp("good"), home, reads=True)
+
+
+def test_the_card_leaves_nothing_behind(home, card):
+    before = open_files(), threading.active_count()
+    for end in ("close", "raise"):
+        try:
+            with HostSim(testapp("reads"), home, reads=True, card=card) as sim:
+                seen(home, "held 1")
+                helper = sim._card_host.pid
+                if end == "raise":
+                    raise KeyError("the test failed")
+        except KeyError:
+            pass
+        assert not Path(f"/proc/{helper}").exists()
+    assert (open_files(), threading.active_count()) == before
+
+
 # Sound. A frame is 4 bytes, and a second 44100 frames.
 SECOND = 44100 * 4
 

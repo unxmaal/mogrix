@@ -156,7 +156,11 @@ class HostSim:
     #: How long after a sound an app can still be heard.
     HEARD = 30.0
 
-    def __init__(self, argv, home, env=None, auto_release=True, sound=None):
+    CARD_HOST = Path()
+
+    def __init__(
+        self, argv, home, env=None, auto_release=True, sound=None, reads=None, card=None
+    ):
         """Start `argv`, whose first item is the program's path.
 
         `home` is the app's `HOME`, and `home/app.log` receives its output.
@@ -371,6 +375,15 @@ class HostSim:
     def wheel(self, n):
         """Turn the wheel `n` clicks, clockwise positive."""
         self._input(_WHEEL, 0, n)
+
+    def lend_card(self):
+        raise NotImplementedError
+
+    def pull_card(self):
+        raise NotImplementedError
+
+    def insert_card(self, folder):
+        raise NotImplementedError
 
     def quiet(self):
         """Tell the app to stop its sound. This is not input."""

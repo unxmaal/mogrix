@@ -8,6 +8,8 @@ mod common;
 
 use common::{answer, ask, connect, is_dead, number_in, until, Folder, Launcher, Player, TESTAPP};
 use mogrix_apphost::appd::{run, Config};
+use mogrix_apphost::card::Card;
+use mogrix_apphost::files::Files;
 use mogrix_apphost::spawn::User;
 use mogrix_apphost::sweep;
 use mogrix_apphost::sys;
@@ -124,6 +126,56 @@ fn an_app_runs_as_990_with_its_key() {
     }
     let report = fs::read_to_string(home.join("report")).unwrap();
     assert!(report.lines().any(|line| line == "limit nproc 64 64"));
+}
+
+/// The app has no rights on the card, and the launcher does not look at it.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn an_app_from_a_package_reads_a_card_that_it_cannot_open() {
+    let folder = prepare();
+    let key = TestKey::new().unwrap();
+    fs::copy(key.public(), folder.0.join("key.pub")).unwrap();
+    let package = folder.0.join("package.run");
+    let script = b"#!/bin/sh\nls \"$HOME/../../../sd\"\n\
+        cp \"$MOGRIX_APP_DIR/bin/testapp\" \"$HOME\"\nchmod +x \"$HOME/testapp\"\n\
+        exec \"$HOME/testapp\" reads\n";
+    Builder::new()
+        .id("recorder")
+        .exec("bin/run")
+        .reads()
+        .file("bin/run", script)
+        .file("bin/testapp", &fs::read(TESTAPP).unwrap())
+        .write(&key, &package)
+        .unwrap();
+    let sd = folder.0.join("sd");
+    fs::create_dir(&sd).unwrap();
+    fs::write(sd.join("take"), "sound").unwrap();
+    fs::set_permissions(sd.join("take"), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(&sd, fs::Permissions::from_mode(0o700)).unwrap();
+    let _launcher = Launcher::start(config(&folder));
+    let package = File::open(package).unwrap();
+    let installs = ask(&folder.socket(), &Request::install(), &[package.as_fd()]);
+    let said = answer(installs.as_fd());
+    assert!(matches!(said, Some(Answer::Installed { .. })), "{said:?}");
+
+    let peer = connect(&folder.socket());
+    let mut player = Player::ask_all(peer, "recorder", false, true, None, None);
+    player.expect_started();
+    let card = Card {
+        id: "one".to_owned(),
+        root: sd,
+        mount: None,
+    };
+    let files = Files::start(player.files.take().unwrap(), Some(card)).unwrap();
+    player.welcome();
+    let home = folder.home("recorder");
+    let read = || fs::read_to_string(home.join("card")).unwrap_or_default();
+    until("the file", || read().contains("held 1").then_some(()));
+    assert_eq!(read(), "card one\nfile take 5 sound\nheld 1\n");
+    let log = fs::read_to_string(home.join("app.log")).unwrap();
+    assert!(log.contains("Permission denied"), "{log}");
+    files.card_going();
+    until("a free card", || files.is_free().then_some(()));
 }
 
 #[test]
