@@ -49,7 +49,14 @@ impl Player {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("init-{}-{n}", std::process::id()));
-        for folder in ["bin", "data", "run/y2", "usr/sbin", "usr/libexec/y2"] {
+        for folder in [
+            "bin",
+            "data",
+            "run/y2",
+            "usr/bin",
+            "usr/sbin",
+            "usr/libexec/y2",
+        ] {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
         let player = Player(root);
@@ -226,6 +233,38 @@ fn it_starts_one_launcher_and_ends_it() {
     assert_eq!(player.code(&["restart"]), Some(0));
     until("another", || (player.starts().len() == 3).then_some(()));
     assert_eq!(player.supervisor().len(), 1);
+}
+
+/// Before the launcher and the player's program, which would see no apps.
+#[test]
+fn apps_in_the_old_folder_are_moved_first() {
+    let player = Player::new();
+    let root = player.0.display();
+    let mover = |then: &str| {
+        let text =
+            format!("#!/bin/sh\necho \"$*\" >>{root}/moves\necho moved >>{root}/starts\n{then}\n");
+        player.program("usr/bin/mogrix-app", &text);
+    };
+    mover("");
+    player.stays();
+    assert_eq!(player.code(&["start"]), Some(0));
+    player.wait_for_launcher();
+    assert_eq!(player.starts(), ["start "], "there are none");
+    assert_eq!(player.code(&["stop"]), Some(0));
+
+    fs::create_dir(player.0.join("data/apps")).unwrap();
+    for then in ["", "exit 1"] {
+        let _ = fs::remove_file(player.0.join("starts"));
+        mover(then);
+        let (output, _) = player.script(&["start"]);
+        assert!(output.status.success(), "{output:?}");
+        player.wait_for_launcher();
+        assert_eq!(player.starts(), ["moved", "start "]);
+        assert_eq!(player.code(&["stop"]), Some(0));
+    }
+    let moves = fs::read_to_string(player.0.join("moves")).unwrap();
+    let wanted = format!("adopt {root}/data/apps\n");
+    assert_eq!(moves, wanted.repeat(2));
 }
 
 #[test]

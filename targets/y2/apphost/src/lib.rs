@@ -1,3 +1,4 @@
+pub mod adopt;
 pub mod appd;
 pub mod bundle;
 pub mod card;

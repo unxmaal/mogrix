@@ -681,3 +681,20 @@ fn install_as_root_gives_state_to_user_990() {
     assert_eq!(mode & 0o7777, 0o700);
     assert_eq!(owner(&test.app()), (0, 0));
 }
+
+#[test]
+fn adopt_moves_the_apps_of_another_folder() {
+    let test = Test::new();
+    let file = test.write("a.run", &testapp("1.0"));
+    assert_eq!(test.run(&["install", file.to_str().unwrap()]).code(), 0);
+    let old = test.dir.join("data/before");
+    fs::rename(test.root(), &old).unwrap();
+    assert_eq!(test.run(&["list"]).stdout, "");
+    for _ in 0..2 {
+        let run = test.run(&["adopt", old.to_str().unwrap()]);
+        assert_eq!((run.code(), &*run.stdout, &*run.stderr), (0, "", ""));
+        assert!(test.run(&["list"]).stdout.starts_with("testapp\t1.0\t"));
+        assert!(!old.exists());
+    }
+    assert_eq!(test.run(&["adopt"]).code(), 2);
+}

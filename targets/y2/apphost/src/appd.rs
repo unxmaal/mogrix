@@ -679,7 +679,7 @@ mod tests {
         assert_eq!(config.socket, Path::new("/run/mogrix/appd.sock"));
         assert_eq!(config.group, Some(991));
         assert_eq!(config.players, [991, 0]);
-        assert_eq!(config.apps, Path::new("/data/apps"));
+        assert_eq!(config.apps, Path::new("/data/mogrix/apps"));
         assert_eq!(config.app_user, Some(User { uid: 990, gid: 990 }));
         assert_eq!(config.max_processes, Some(64));
         assert_eq!(config.key, Path::new("/usr/share/mogrix/app-key.pub"));

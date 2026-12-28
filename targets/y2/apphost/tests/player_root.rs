@@ -27,8 +27,8 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const APPD: &str = env!("CARGO_BIN_EXE_mogrix-appd");
-const APPS: &str = "/data/apps";
-const HOME: &str = "/data/apps/state/clock";
+const APPS: &str = "/data/mogrix/apps";
+const HOME: &str = "/data/mogrix/apps/state/clock";
 /// The storage, whose files are the player's own.
 const STORAGE: &str = "/run/storage";
 const WHAT: &str = "MOGRIX_PLAYER_DOES";
