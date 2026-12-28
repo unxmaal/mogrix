@@ -193,7 +193,7 @@ def load(name: str) -> Recipe:
         fields = data["app"]
         if not isinstance(fields, dict):
             fail("'app' must have the fields id, name and exec")
-        optional = ("sound", "key_file", "opens")
+        optional = ("sound", "key_file", "opens", "reads")
         check_fields(fields, (*_APP_FIELDS, *optional), _APP_FIELDS, "app.")
         for path in (*((f,) for f in optional), ("opens", "folder"), ("opens", "types")):
             if _app_twice(source, *path):
@@ -207,11 +207,14 @@ def load(name: str) -> Recipe:
             fail(f"'app.key_file' must be a file name {KEY_FILE}, not {key_file!r}")
         if "opens" in fields and (why := bad_opens(fields["opens"])):
             fail(f"'app.opens' {why}")
+        if fields.get("reads", "sd") != "sd":
+            fail(f"'app.reads' must be sd or left out, not {fields['reads']!r}")
         app = App(
             **{f: text(fields[f], f"app.{f}") for f in _APP_FIELDS},
             sound="sound" in fields,
             key_file=key_file,
             opens=fields.get("opens"),
+            reads=fields.get("reads"),
         )
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", app.id) or app.id in (
             "state", "y2player",
