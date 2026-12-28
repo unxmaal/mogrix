@@ -28,5 +28,9 @@ name = "bundle"
 required-features = ["testkit"]
 
 [[test]]
+name = "files"
+required-features = ["testkit"]
+
+[[test]]
 name = "player_root"
 required-features = ["testkit"]
