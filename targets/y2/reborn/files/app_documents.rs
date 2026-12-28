@@ -311,11 +311,29 @@ impl AppManager {
     /// start.
     pub(crate) fn show_documents(&mut self, ui: &mut Ui, m: &mut AppModel, app: &Installed) {
         self.give_back();
+        if let Some(opens) = &app.manifest.opens {
+            let manifest = &app.manifest;
+            ui.show_documents(m, &manifest.id, &manifest.name, &opens.folder);
+        }
     }
 
     /// Has the documents of the list on the screen looked for, if there is one. A
     /// card that is lent is left alone. Returns whether to draw again.
     pub(crate) fn list_documents(&mut self, ui: &mut Ui, m: &mut AppModel) -> bool {
+        let Some(id) = ui.apps.listed_app(m) else {
+            return false;
+        };
+        let mut apps = catalog::installed(&self.root).into_iter();
+        let app = apps.find(|app| app.manifest.id == id);
+        let Some(opens) = app.and_then(|app| app.manifest.opens) else {
+            ui.leave_documents(m);
+            return true;
+        };
+        let storage = self.installer.storage();
+        let storage: Vec<PathBuf> = storage.to_vec();
+        let request = (id.to_owned(), storage, opens);
+        // Without a thread the list stays as it was. Each visit tries again.
+        let _ = self.documents.ask(|slots| slots.list.ask(Some(request)));
         false
     }
 
@@ -328,6 +346,20 @@ impl AppManager {
         path: &Path,
         log: &Observer,
     ) {
+        let entry = self.documents.entries.iter().find(|e| e.path == path);
+        let pick = entry.cloned().map(|entry| {
+            let place = Place::of(&entry.storage, self.installer.storage());
+            let origin = Origin::new(place, m);
+            Pick { app, entry, origin }
+        });
+        let Some(pick) = pick.filter(|pick| !pick.origin.gone(m)) else {
+            return self.not_opened(ui, &io::ErrorKind::NotFound.into(), log);
+        };
+        self.documents.picked = Some(pick.origin.clone());
+        if let Err(error) = self.documents.ask(|slots| slots.open.ask(Some(pick))) {
+            self.documents.picked = None;
+            self.not_opened(ui, &error, log);
+        }
     }
 
     fn not_opened(&mut self, ui: &mut Ui, error: &io::Error, log: &Observer) {

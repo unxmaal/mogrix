@@ -539,6 +539,13 @@ impl AppManager {
         document: Option<Document>,
         now: Instant,
     ) -> io::Result<Session> {
+        // The launcher asks this itself.
+        let opens = app.manifest.opens.as_ref();
+        let fits = |d: &Document| opens.is_some_and(|opens| opens.accepts(&d.name));
+        if !document.as_ref().is_none_or(fits) {
+            let why = "the app does not open this document";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
         let id = app.manifest.id.clone();
         let key_file = app.manifest.key_file.clone();
         let mut spec = self.spec(app)?;
