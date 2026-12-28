@@ -32,11 +32,9 @@ def bundle(tmp_path, monkeypatch):
     assert program.is_file(), f"build Reader for ARM first: {program} is missing"
     keys = bundle_for_test(tmp_path / "keys")
     monkeypatch.setenv("MOGRIX_Y2_KEY", str(keys.private_key))
-    made = bundle_app("sdl_reader", "arm", say=lambda text: None)
-    try:
-        data = made.path.read_bytes()
-    finally:
-        made.path.unlink()  # signed with a key that is thrown away
+    out = tmp_path / "out"
+    made = bundle_app("sdl_reader", "arm", say=lambda text: None, folder=out)
+    data = made.path.read_bytes()
     print(f"the bundle has {len(data)} bytes")
     with tarfile.open(fileobj=io.BytesIO(data[16384:]), mode="r:gz") as tar:
         tar.extractall(tmp_path / "app", filter="data")

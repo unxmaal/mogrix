@@ -414,11 +414,14 @@ def _write(entries: list[_Entry], fields, key: str, out: Path) -> RunFile:
     return RunFile(out, sha256[:8], whole)
 
 
-def bundle_app(name: str, target: str = "host", say=print) -> RunFile:
+def bundle_app(
+    name: str, target: str = "host", say=print, folder: Path | None = None
+) -> RunFile:
     """Bundle the app of a recipe, which must already be built.
 
     Nothing is built. The `.run` file, signed with the key in MOGRIX_Y2_KEY,
-    goes to <WORK>/out, or to $Y2_PREFIX/out when Y2_PREFIX is set.
+    goes to `folder`, else to $Y2_PREFIX/out if Y2_PREFIX is set, else to
+    <WORK>/out. A file of the same name there is replaced.
     """
     one = recipes.load(name)
     if one.app is None:
@@ -435,8 +438,7 @@ def bundle_app(name: str, target: str = "host", say=print) -> RunFile:
             _strip(path, tool.get("STRIP", "strip"), staged)
         elfcheck.check(staged, arch)
 
-        root = recipes._root()
-        folder = (root or recipes.WORK) / "out"
+        folder = folder or (recipes._root() or recipes.WORK) / "out"
         folder.mkdir(parents=True, exist_ok=True)
         # The name has the build in it, which only make_run knows.
         handle, unnamed = tempfile.mkstemp(

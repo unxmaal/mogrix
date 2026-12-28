@@ -382,24 +382,21 @@ def test_hidden_draws_nothing(tmp_path):
 
 
 def bundled(tmp_path, monkeypatch, target="host"):
-    """The manifest and the files of a bundle, which is then removed."""
+    """The manifest and the files of a bundle."""
     built(target)
     keys = bundle_for_test(tmp_path / "keys")
     monkeypatch.setenv("MOGRIX_Y2_KEY", str(keys.private_key))
-    made = bundle_app("spotify", target, say=lambda text: None)
-    try:
-        data = made.path.read_bytes()
-        root = tmp_path / "apps"
-        if target == "host":
-            assert INSTALLER.is_file(), f"build the installer first: {INSTALLER}"
-            done = subprocess.run(
-                [str(INSTALLER), "--root", str(root), "--key",
-                 str(keys.public_key), "install", str(made.path)],
-                capture_output=True, text=True, timeout=60,
-            )
-            assert done.returncode == 0, done.stderr
-    finally:
-        made.path.unlink()  # signed with a key that is thrown away
+    made = bundle_app("spotify", target, say=lambda text: None, folder=tmp_path / "out")
+    data = made.path.read_bytes()
+    root = tmp_path / "apps"
+    if target == "host":
+        assert INSTALLER.is_file(), f"build the installer first: {INSTALLER}"
+        done = subprocess.run(
+            [str(INSTALLER), "--root", str(root), "--key",
+             str(keys.public_key), "install", str(made.path)],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert done.returncode == 0, done.stderr
     manifest = json.loads(data[8256:16384])
     with tarfile.open(fileobj=io.BytesIO(data[16384:]), mode="r:gz") as tar:
         files = {
