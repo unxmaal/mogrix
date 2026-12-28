@@ -301,7 +301,7 @@ fn an_app_starts_sounds_has_its_key_and_ends() {
 fn the_launcher_hands_an_app_its_document() {
     let mut reborn = player(true);
     let _launcher = Launcher::start(&data(&reborn));
-    let read = "cat \"/dev/fd/$MOGRIX_DOCUMENT_FD\" >\"$HOME/document\"";
+    let read = "cat /dev/fd/$MOGRIX_DOCUMENT_FD >\"$HOME/document\"";
     reborn.install(true, &format!("{read}\n{SILENT}"));
     let file = data(&reborn).join("apps/clock/1.0-00000000/app.json");
     let manifest = fs::read_to_string(&file).unwrap();

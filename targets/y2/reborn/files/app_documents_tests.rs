@@ -27,11 +27,10 @@ use std::{
 const INTERNAL: &str = "storage";
 const CARD: &str = "card";
 /// The test app, which first reads its document as a reader does.
-const READER: &str = "cat \"/dev/fd/$MOGRIX_DOCUMENT_FD\" >\"$HOME/document\"; exec \"$APP\" good";
+const READER: &str = "cat /dev/fd/$MOGRIX_DOCUMENT_FD >\"$HOME/document\"; exec \"$APP\" good";
 const NO_DOCUMENT: &str = "exec \"$APP\" good";
 /// Reads its document and never answers.
-const FROZEN: &str =
-    "cat \"/dev/fd/$MOGRIX_DOCUMENT_FD\" >\"$HOME/document\"; exec \"$APP\" freeze";
+const FROZEN: &str = "cat /dev/fd/$MOGRIX_DOCUMENT_FD >\"$HOME/document\"; exec \"$APP\" freeze";
 
 fn source(id: &str, kind: MediaSource, mount: &str, mount_id: u64) -> Source {
     Source {

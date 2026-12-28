@@ -98,6 +98,13 @@ struct Pick {
     origin: Origin,
 }
 
+/// Where to look for documents.
+struct Look {
+    app: String,
+    storage: Vec<PathBuf>,
+    opens: Opens,
+}
+
 /// One kind of request, and its answer.
 struct Slot<Q, A> {
     asked: Option<Q>,
@@ -139,7 +146,7 @@ impl<Q, A> Slot<Q, A> {
 
 #[derive(Default)]
 struct Slots {
-    list: Slot<(String, Vec<PathBuf>, Opens), (String, Vec<Entry>)>,
+    list: Slot<Look, (String, Vec<Entry>)>,
     open: Slot<Pick, (Pick, io::Result<File>)>,
     /// Nobody will ask any more.
     over: bool,
@@ -170,12 +177,12 @@ impl Desk {
                 let file = documents::open(&pick.entry);
                 slots = self.slots();
                 slots.open.answer(number, (pick, file))
-            } else if let Some((number, (app, storage, opens))) = slots.list.take() {
+            } else if let Some((number, look)) = slots.list.take() {
                 drop(slots);
                 self.wait_for_storage();
-                let found = documents::list(&storage, &opens);
+                let found = documents::list(&look.storage, &look.opens);
                 slots = self.slots();
-                slots.list.answer(number, (app, found))
+                slots.list.answer(number, (look.app, found))
             } else {
                 let asked = self.asked.wait(slots);
                 slots = asked.unwrap_or_else(PoisonError::into_inner);
@@ -302,7 +309,8 @@ pub(crate) struct StorageKey(Arc<Desk>);
 #[cfg(test)]
 impl StorageKey {
     pub(crate) fn hang(&self) -> MutexGuard<'_, ()> {
-        self.0.storage.lock().unwrap()
+        let storage = self.0.storage.lock();
+        storage.unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -332,9 +340,14 @@ impl AppManager {
         let storage = self.installer.storage();
         let there = |s: &&PathBuf| Place::of(s, storage) == Place::Internal || card(m).is_some();
         let storage: Vec<PathBuf> = storage.iter().filter(there).cloned().collect();
-        let request = (id.to_owned(), storage, opens);
+        let app = id.to_owned();
+        let look = Look {
+            app,
+            storage,
+            opens,
+        };
         // Without a thread the list stays as it was. Each visit tries again.
-        let _ = self.documents.ask(|slots| slots.list.ask(Some(request)));
+        let _ = self.documents.ask(|slots| slots.list.ask(Some(look)));
         false
     }
 
