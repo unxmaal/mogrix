@@ -486,8 +486,15 @@ impl AppManager {
             self.key_trouble = Some((manifest.id.clone(), error.to_string()));
             None
         });
-        Session::ask(socket, &manifest.id, manifest.sound, key.as_ref(), None, now)
-            .map_err(Trouble::NoLauncher)
+        Session::ask(
+            socket,
+            &manifest.id,
+            manifest.sound,
+            key.as_ref(),
+            None,
+            now,
+        )
+        .map_err(Trouble::NoLauncher)
     }
 
     fn start_child(&mut self, app: Installed, now: Instant) -> io::Result<Session> {

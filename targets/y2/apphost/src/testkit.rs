@@ -233,8 +233,8 @@ impl Builder {
         if let Some(name) = &self.key_file {
             manifest["key_file"] = name.as_str().into();
         }
-        if let Some(opens) = &self.opens {
-            manifest["opens"] = opens.clone();
+        if let (Some(opens), Some(manifest)) = (&self.opens, manifest.as_object_mut()) {
+            manifest.insert("opens".to_owned(), opens.clone());
         }
         if self.sound {
             manifest["sound"] = true.into();
