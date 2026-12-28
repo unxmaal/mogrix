@@ -10,6 +10,7 @@
    close. It then has two seconds. */
 #include "book.h"
 #include "gui_manager.h"
+#include "look.h"
 #include "options_manager.h"
 #include "store.h"
 
@@ -26,15 +27,20 @@
 namespace
 {
 constexpr int kWidth = 480, kHeight = 360;
-constexpr int kFooter = 22;             /* under the page: title and number */
+constexpr int kFooter = 24;             /* under the page: how far one has read */
+constexpr int kSquares = 38;            /* in it */
+constexpr int kTag = 18;                /* the height of the page number there */
+constexpr Uint32 kTagMs = 1500;         /* and how long it is seen after a turn */
 constexpr int kEdge = 16;               /* beside the text */
+constexpr int kMessage = 408;           /* the width of one */
 constexpr Uint32 kHoldMs = 500;         /* Select, for the settings */
 constexpr Uint32 kSaveMs = 1500;        /* after the last turned page */
 constexpr Uint32 kSlowMs = 400;         /* before it says that it is opening */
 
+/* Paper and ink, and a square for a part that is not read yet. */
 struct Theme
 {
-    int paper, ink;
+    int paper, ink, unread;
 };
 
 /* The colours that OptionsManager::generateCSS gives to text. */
@@ -42,18 +48,12 @@ Theme themeOf(ReadingStyle style)
 {
     switch (style)
     {
-    case ReadingStyle::Sepia:
-        return {0xf4ecd8, 0x5c4a3a};
-    case ReadingStyle::DarkMode:
-        return {0x1e1e1e, 0xd4d4d4};
     case ReadingStyle::PaperTexture:
-        return {0xfaf8f3, 0x2c2c2c};
-    case ReadingStyle::SoftGray:
-        return {0xe8e8e8, 0x333333};
-    case ReadingStyle::NightMode:
-        return {0x0d0d0d, 0xc9c9c9};
+        return {0xfaf8f3, 0x2c2c2c, 0xd5cfc0};
+    case ReadingStyle::DarkMode:
+        return {0x1e1e1e, 0xd4d4d4, 0x4a4a4a};
     default:
-        return {0xffffff, 0x000000};
+        return {look::kBack, look::kBone, look::kLine};
     }
 }
 
@@ -61,14 +61,6 @@ SDL_Color colour(int rgb)
 {
     return {static_cast<Uint8>(rgb >> 16), static_cast<Uint8>(rgb >> 8),
             static_cast<Uint8>(rgb), 255};
-}
-
-/* Between the two, for what is less important than the text. */
-SDL_Color between(const Theme& theme)
-{
-    const SDL_Color a = colour(theme.paper), b = colour(theme.ink);
-    auto mix = [](int from, int to) { return static_cast<Uint8>((from * 20 + to * 80) / 100); };
-    return {mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), 255};
 }
 
 class Reader
@@ -93,16 +85,18 @@ private:
 
     void draw();
     void drawFooter(const Theme& theme);
-    void drawMessage(const std::string& title, const std::string& text,
-                     const Theme& theme);
-    int drawText(TTF_Font* font, const std::string& text, SDL_Color ink, int x,
-                 int y, int width, bool right = false);
+    void drawMessage(const std::string& title, const std::string& text);
+    void fill(int x, int y, int w, int h, int rgb);
+    int drawText(TTF_Font* font, const std::string& text, int ink, int x, int y);
+    bool hasLetters(const std::string& text);
+    std::string fit(TTF_Font* font, const std::string& text, int room);
 
     SDL_Window* m_window = nullptr;
     SDL_Renderer* m_renderer = nullptr;
     SDL_Texture* m_page = nullptr;
-    TTF_Font* m_small = nullptr;
-    TTF_Font* m_large = nullptr;
+    TTF_Font* m_small = nullptr; /* bold, for the page number */
+    TTF_Font* m_large = nullptr; /* bold, for the title of a message */
+    TTF_Font* m_text = nullptr;
     Uint32 m_news = 0; /* the type of the event that the book sends */
 
     OptionsManager m_options;
@@ -122,13 +116,14 @@ private:
     bool m_unsaved = false;
     Uint32 m_turnedAt = 0;
     Uint32 m_startedAt = 0;
+    bool m_tagged = false; /* the page number is seen */
+    Uint32 m_taggedAt = 0;
 };
 
 bool Reader::start()
 {
     const char* appDir = getenv("MOGRIX_APP_DIR");
-    const std::string font =
-        std::string(appDir ? appDir : ".") + "/share/reader/fonts/Inter.ttf";
+    const std::string folder = appDir ? appDir : ".";
 
     m_tell = getenv("READER_TELL") != nullptr;
     if (SDL_Init(SDL_INIT_VIDEO) != 0 || TTF_Init() != 0)
@@ -140,11 +135,11 @@ bool Reader::start()
         return false;
     m_page = SDL_CreateTexture(m_renderer, SDL_PIXELFORMAT_ABGR8888,
                                SDL_TEXTUREACCESS_STREAMING, kWidth, kHeight - kFooter);
-    m_small = TTF_OpenFont(font.c_str(), 14);
-    m_large = TTF_OpenFont(font.c_str(), 20);
-    if (!m_page || !m_small || !m_large)
+    m_small = TTF_OpenFont((folder + look::kBold).c_str(), 14);
+    m_large = TTF_OpenFont((folder + look::kBold).c_str(), 26);
+    m_text = TTF_OpenFont((folder + look::kMedium).c_str(), 19);
+    if (!m_page || !m_small || !m_large || !m_text)
         return false;
-    TTF_SetFontWrappedAlign(m_large, TTF_WRAPPED_ALIGN_CENTER);
     m_startedAt = SDL_GetTicks();
 
     m_news = SDL_RegisterEvents(1);
@@ -194,7 +189,12 @@ Look Reader::look()
 {
     const Theme theme = themeOf(m_config.readingStyle);
     Look look;
-    char extra[600];
+    char extra[900];
+    /* The titles in a book are black on orange, as in our other apps. The other
+       colors give them the same room, so that a new color moves no text. */
+    static const char kTitles[] =
+        "h1, h2 { background-color: #ff6a1a !important; }\n"
+        "h1, h2, h1 *, h2 * { color: #0e0c09 !important; }\n";
     auto size = [this](double factor) { return static_cast<int>(m_config.fontSize * factor + 0.5); };
 
     snprintf(extra, sizeof(extra),
@@ -204,8 +204,11 @@ Look Reader::look()
              "h1 { font-size: %dpt !important; line-height: 1.2 !important; }\n"
              "h2 { font-size: %dpt !important; line-height: 1.2 !important; }\n"
              "h3 { font-size: %dpt !important; line-height: 1.2 !important; }\n"
+             "h1, h2 { padding: 2pt 8pt !important; }\n"
+             "%s"
              "sup, sub { font-size: %dpt !important; line-height: 1 !important; }\n",
-             kEdge, kEdge, size(1.5), size(1.3), size(1.15), size(0.7));
+             kEdge, kEdge, size(1.5), size(1.3), size(1.15),
+             m_config.readingStyle == ReadingStyle::Cassette ? kTitles : "", size(0.7));
     look.css = m_options.generateCSS(m_config) + extra;
     look.size = m_config.fontSize;
     look.paper = theme.paper;
@@ -314,6 +317,11 @@ void Reader::handle(const SDL_Event& event)
             SDL_UpdateTexture(m_page, nullptr, picture->rgba.data(), picture->width * 4);
             m_shown = true;
             m_trouble = picture->trouble;
+            if (m_turnedAt)
+            {
+                m_tagged = true;
+                m_taggedAt = SDL_GetTicks();
+            }
         }
         m_dirty = true;
         if (m_gui.isFontMenuOpen())
@@ -352,120 +360,132 @@ void Reader::tell(const Picture& picture)
     fflush(stdout);
 }
 
-int Reader::drawText(TTF_Font* font, const std::string& text, SDL_Color ink,
-                     int x, int y, int width, bool right)
+void Reader::fill(int x, int y, int w, int h, int rgb)
 {
-    SDL_Surface* surface = text.empty() ? nullptr : TTF_RenderUTF8_Blended(font, text.c_str(), ink);
+    const SDL_Color ink = colour(rgb);
+    const SDL_Rect at = {x, y, w, h};
+    SDL_SetRenderDrawColor(m_renderer, ink.r, ink.g, ink.b, 255);
+    SDL_RenderFillRect(m_renderer, &at);
+}
+
+/* Broken into lines at the width of a message. Gives the width used. */
+int Reader::drawText(TTF_Font* font, const std::string& text, int ink, int x, int y)
+{
+    SDL_Surface* surface =
+        TTF_RenderUTF8_Blended_Wrapped(font, text.c_str(), colour(ink), kMessage - 32);
     if (!surface)
         return 0;
     SDL_Texture* texture = SDL_CreateTextureFromSurface(m_renderer, surface);
-    const int shown = std::min(width, surface->w);
-    const SDL_Rect from = {0, 0, shown, surface->h};
-    const SDL_Rect to = {right ? x + width - shown : x, y, shown, surface->h};
-    SDL_RenderCopy(m_renderer, texture, &from, &to);
+    const int width = surface->w;
+    const SDL_Rect to = {x, y, width, surface->h};
+    SDL_RenderCopy(m_renderer, texture, nullptr, &to);
     SDL_DestroyTexture(texture);
     SDL_FreeSurface(surface);
+    return width;
+}
+
+/* Whether the interface's font has them all. It has few scripts. */
+bool Reader::hasLetters(const std::string& text)
+{
+    for (const char* at = text.c_str(); *at;)
+    {
+        const unsigned char c = *at++;
+        Uint32 rune = c < 0x80 ? c : c < 0xe0 ? c & 0x1f : c < 0xf0 ? c & 0xf : c & 7;
+        while ((*at & 0xc0) == 0x80)
+            rune = rune << 6 | (*at++ & 0x3f);
+        if (!TTF_GlyphIsProvided32(m_large, rune))
+            return false;
+    }
+    return !text.empty();
+}
+
+std::string Reader::fit(TTF_Font* font, const std::string& text, int room)
+{
+    std::string kept = text, shown = text;
+    int width = 0;
+    TTF_SizeUTF8(font, shown.c_str(), &width, nullptr);
+    while (width > room && !kept.empty())
+    {
+        while (kept.size() > 1 && (kept.back() & 0xc0) == 0x80)
+            kept.pop_back();
+        kept.pop_back();
+        shown = kept + "...";
+        TTF_SizeUTF8(font, shown.c_str(), &width, nullptr);
+    }
     return shown;
 }
 
+/* How far one has read, in squares, and for a moment after a turn the page. */
 void Reader::drawFooter(const Theme& theme)
 {
     const Progress progress = m_book->progress();
-    const SDL_Color ink = between(theme);
-    const int y = kHeight - kFooter + 1;
+    const int read = std::clamp(static_cast<int>(progress.part * kSquares + 0.999), 1, kSquares);
+    const int top = kHeight - kFooter;
     char place[64];
 
+    for (int i = 0; i < kSquares; ++i)
+        fill(look::kEdge + i * look::kSquareStep, top + 5, look::kSquare, 8,
+             i < read ? look::kOrange : theme.unread);
+    if (!m_tagged)
+        return;
     if (progress.pages >= 0)
         snprintf(place, sizeof(place), "%d / %d", progress.page + 1, progress.pages);
     else
         snprintf(place, sizeof(place), "%d%%", static_cast<int>(progress.part * 100 + 0.5));
-    const int used = drawText(m_small, place, ink, kEdge, y, kWidth - 2 * kEdge, true);
-
-    /* A title in letters that this font has none of would be a row of boxes. */
-    for (const char* at = m_title.c_str(); *at;)
-    {
-        const Uint32 rune = [&at] {
-            const unsigned char c = *at++;
-            Uint32 value = c < 0x80 ? c : c < 0xe0 ? c & 0x1f : c < 0xf0 ? c & 0xf : c & 7;
-            while ((*at & 0xc0) == 0x80)
-                value = value << 6 | (*at++ & 0x3f);
-            return value;
-        }();
-        if (!TTF_GlyphIsProvided32(m_small, rune))
-            return;
-    }
-    std::string title = m_title;
-    const int room = kWidth - 2 * kEdge - used - 16;
     int width = 0;
-    TTF_SizeUTF8(m_small, title.c_str(), &width, nullptr);
-    while (width > room && !title.empty())
-    {
-        while (!title.empty() && (title.back() & 0xc0) == 0x80)
-            title.pop_back();
-        if (!title.empty())
-            title.pop_back();
-        TTF_SizeUTF8(m_small, (title + "\u2026").c_str(), &width, nullptr);
-        if (width <= room)
-            title += "\u2026";
-    }
-    drawText(m_small, title, ink, kEdge, y, room);
+    TTF_SizeUTF8(m_small, place, &width, nullptr);
+    const int left = kWidth - look::kEdge - width - 16;
+    fill(left - look::kGap, top, width + 16 + look::kGap, kTag, theme.paper);
+    fill(left, top, width + 16, kTag, look::kOrange);
+    drawText(m_small, place, look::kBack, left + 8, top - 1);
 }
 
-void Reader::drawMessage(const std::string& title, const std::string& text,
-                         const Theme& theme)
+/* A frame of bone with its title on an orange bar. */
+void Reader::drawMessage(const std::string& title, const std::string& text)
 {
-    SDL_Surface* surface =
-        TTF_RenderUTF8_Blended_Wrapped(m_large, text.c_str(), colour(theme.ink), kWidth - 80);
-    if (surface)
-    {
-        SDL_Texture* texture = SDL_CreateTextureFromSurface(m_renderer, surface);
-        const SDL_Rect to = {(kWidth - surface->w) / 2, (kHeight - surface->h) / 2,
-                             surface->w, surface->h};
-        SDL_RenderCopy(m_renderer, texture, nullptr, &to);
-        SDL_DestroyTexture(texture);
-        SDL_FreeSurface(surface);
-    }
-    drawText(m_small, title, between(theme), kEdge, 12, kWidth - 2 * kEdge);
+    constexpr int kLeft = (kWidth - kMessage) / 2, kTop = 68, kTall = 224, kBar = 52;
+
+    fill(kLeft, kTop, kMessage, kTall, look::kBone);
+    fill(kLeft + 2, kTop + 2, kMessage - 4, kTall - 4, look::kPanel);
+    fill(kLeft, kTop, kMessage, kBar, look::kOrange);
+    drawText(m_large, fit(m_large, hasLetters(title) ? title : "Reader", kMessage - 32),
+             look::kBack, kLeft + 16, kTop + 7);
+    drawText(m_text, text, look::kBone, kLeft + 16, kTop + kBar + 12);
 }
 
 void Reader::draw()
 {
     const Theme theme = themeOf(m_config.readingStyle);
-    const SDL_Color paper = colour(theme.paper);
-    /* The settings are laid out twice: what a key changes in the first round
-       is seen in all of the second. */
-    const int rounds = m_gui.isFontMenuOpen() ? 2 : 1;
+    const bool settings = m_gui.isFontMenuOpen();
+    const bool page = m_shown && m_trouble.empty() && m_book->state() == Book::State::Open;
+    const SDL_Color paper = colour(page && !settings ? theme.paper : look::kBack);
 
-    for (int round = 0; round < rounds; ++round)
+    SDL_SetRenderDrawColor(m_renderer, paper.r, paper.g, paper.b, 255);
+    SDL_RenderClear(m_renderer);
+    if (settings)
     {
-        SDL_SetRenderDrawColor(m_renderer, paper.r, paper.g, paper.b, 255);
-        SDL_RenderClear(m_renderer);
-        if (m_gui.isFontMenuOpen())
+        m_gui.newFrame();
+        m_gui.render();
+    }
+    else if (!m_book)
+        drawMessage("Reader", "No book is open.\n\nPick a book in Apps, and it opens here.");
+    else if (m_book->state() == Book::State::Failed)
+        drawMessage(m_title, m_book->failure());
+    else if (!m_shown)
+    {
+        if (SDL_GetTicks() - m_startedAt >= kSlowMs)
+            drawMessage(m_title, "Opening...");
+    }
+    else
+    {
+        if (page)
         {
-            m_gui.newFrame();
-            m_gui.render();
-        }
-        else if (!m_book)
-            drawMessage("Reader", "No book is open.\n\nPick a book in Apps, "
-                                  "and it opens here.", theme);
-        else if (m_book->state() == Book::State::Failed)
-            drawMessage(m_title, m_book->failure(), theme);
-        else if (!m_shown)
-        {
-            if (SDL_GetTicks() - m_startedAt >= kSlowMs)
-                drawMessage(m_title, "Opening\u2026", theme);
+            const SDL_Rect to = {0, 0, kWidth, kHeight - kFooter};
+            SDL_RenderCopy(m_renderer, m_page, nullptr, &to);
         }
         else
-        {
-            if (m_trouble.empty())
-            {
-                const SDL_Rect to = {0, 0, kWidth, kHeight - kFooter};
-                SDL_RenderCopy(m_renderer, m_page, nullptr, &to);
-            }
-            else
-                drawMessage("", m_trouble, theme);
-            drawFooter(theme);
-        }
+            drawMessage(m_title, m_trouble);
+        drawFooter(page ? theme : themeOf(ReadingStyle::Cassette));
     }
     SDL_RenderPresent(m_renderer);
     m_dirty = false;
@@ -485,6 +505,8 @@ int Reader::nextTime()
         until(m_heldSince, kHoldMs);
     if (m_unsaved)
         until(m_turnedAt, kSaveMs);
+    if (m_tagged && m_visible)
+        until(m_taggedAt, kTagMs);
     if (m_book && !m_shown && m_book->state() == Book::State::Opening &&
         now - m_startedAt < kSlowMs)
         until(m_startedAt, kSlowMs);
@@ -509,6 +531,11 @@ void Reader::run()
             m_dirty = true;
 
         const Uint32 now = SDL_GetTicks();
+        if (m_tagged && now - m_taggedAt >= kTagMs)
+        {
+            m_tagged = false;
+            m_dirty = true;
+        }
         if (m_held && reading() && now - m_heldSince >= kHoldMs)
         {
             m_held = false;

@@ -7,6 +7,7 @@ licenses:
   - LICENSE
   - fonts/LICENSES.md
   - mogrix/NOTICE-fonts.txt
+  - mogrix/LICENSE-Jost
 needs: [sdl2, sdl2_ttf, mupdf, nuklear]
 steps:
   - |
@@ -20,10 +21,13 @@ steps:
       -L"$PREFIX/lib" -Wl,--gc-sections $LDFLAGS \
       -lmupdf -lmupdf-third -lSDL2_ttf -lSDL2 -lm -lpthread -o sdl_reader
   - |
-    # The fonts are named as the settings list them.
+    # The fonts for books are named as the settings list them. Jost is for the
+    # program's own words, and is not in that list.
     fonts="$PREFIX/share/reader/fonts"
     mkdir -p "$PREFIX/bin" "$fonts/bold"
     cp sdl_reader "$PREFIX/bin/"
+    mkdir -p "$PREFIX/share/reader/look"
+    cp mogrix/Jost-Bold.ttf mogrix/Jost-Medium.ttf "$PREFIX/share/reader/look/"
     while read -r file name; do
       cp "fonts/$file-Regular.ttf" "$fonts/$name.ttf"
       cp "fonts/$file-Bold.ttf" "$fonts/bold/$name.ttf"

@@ -163,6 +163,44 @@ text_replacements:
           std::string fontPath;                                      // Path to selected font file
           std::string fontName = "Noto Serif Condensed";             // Display name of selected font
     expected_count: 1
+  # The themes: that of our own apps, one like paper and a plain dark one. They
+  # are fewer to go through, and the others were close to these.
+  - file: include/options_manager.h
+    match_regex: '    NightMode     // .*\n'
+    replace: "    NightMode,    // Very dark mode optimized for night reading\n    Cassette      // Black, bone and orange, as our own apps are\n"
+    expected_count: 1
+  - file: include/options_manager.h
+    match: 'ReadingStyle readingStyle = ReadingStyle::Default; '
+    replace: 'ReadingStyle readingStyle = ReadingStyle::Cassette;'
+    expected_count: 1
+  - file: src/options_manager.cpp
+    match_regex: '(?s)        ReadingStyle::Default,\n        ReadingStyle::Sepia,.*?ReadingStyle::NightMode\};'
+    replace: |-2
+              ReadingStyle::Cassette,
+              ReadingStyle::PaperTexture,
+              ReadingStyle::DarkMode};
+    expected_count: 1
+  - file: src/options_manager.cpp
+    match: "    case ReadingStyle::PaperTexture:\n        return \"Paper Texture\";\n"
+    replace: "    case ReadingStyle::PaperTexture:\n        return \"Paper\";\n    case ReadingStyle::Cassette:\n        return \"Cassette\";\n"
+    expected_count: 1
+  - file: src/options_manager.cpp
+    match: 'return "Dark Mode";'
+    replace: 'return "Dark";'
+    expected_count: 1
+  - file: src/options_manager.cpp
+    match: |2
+          case ReadingStyle::Sepia:
+              bgColor = "#f4ecd8";   // Warm sepia background
+    replace: |2
+          case ReadingStyle::Cassette:
+              bgColor = "#0e0c09";
+              textColor = "#ece2c9";
+              linkColor = "#ffb070";
+              break;
+          case ReadingStyle::Sepia:
+              bgColor = "#f4ecd8";   // Warm sepia background
+    expected_count: 1
   - file: src/options_manager.cpp
     match_regex: '    oss << "  \\"(zoomStep|showImagesInFileBrowser|edgeTurnHoldDurationMs|edgePageTurnsMode|showDocumentMinimap|keepPanningPosition|showPageIndicatorOverlay|showScaleOverlay)\\".*\n'
     replace: ''
@@ -185,8 +223,13 @@ text_replacements:
     replace: |2
           config.fontSize = std::clamp(findIntValue("fontSize", FontConfig::kDefaultFontSize),
                                        FontConfig::kSmallestFontSize, FontConfig::kLargestFontSize);
-          config.readingStyle = static_cast<ReadingStyle>(
-              std::clamp(findIntValue("readingStyle", 0), 0, static_cast<int>(ReadingStyle::NightMode)));
+          for (ReadingStyle style : OptionsManager::getAllReadingStyles())
+          {
+              if (static_cast<int>(style) == findIntValue("readingStyle", -1))
+              {
+                  config.readingStyle = style;
+              }
+          }
     expected_count: 1
   # Written beside the old file and put in its place, so that the power can
   # fail at any moment, and by a thread of its own, as a card can be slow.
@@ -254,6 +297,10 @@ text_replacements:
       #include "options_manager.h"
       #include <SDL.h>
     expected_count: 1
+  - file: include/gui_manager.h
+    match: "struct nk_context;\n"
+    replace: "struct nk_context;\nstruct nk_font;\n"
+    expected_count: 1
   # Going to a part of the book, in place of a page number to type. The number
   # of pages is known only when all of them are laid out.
   - file: include/gui_manager.h
@@ -284,6 +331,9 @@ text_replacements:
           int m_currentPage = 0;
           bool m_pageCountEstimated = false;
     replace: |2
+          // One for each size of text.
+          static constexpr int kSquares =
+              FontConfig::kLargestFontSize - FontConfig::kSmallestFontSize + 1;
           int m_currentPercent = 0;
           int m_goPercent = 0;
     expected_count: 1
@@ -309,11 +359,11 @@ text_replacements:
     expected_count: 1
   - file: include/gui_manager.h
     match: "    std::vector<PendingTooltip> m_pendingTooltips;\n"
-    replace: ''
+    replace: "    nk_font* m_bold = nullptr;\n    nk_font* m_large = nullptr;\n"
     expected_count: 1
   - file: include/gui_manager.h
     match_regex: '    void renderNumberPad\(\);\n    bool handleNumberPadInput\(const SDL_Event& event\);\n'
-    replace: "    void applyConfig();\n    void highlightSlider(MainScreenWidget widget);\n"
+    replace: "    void applyConfig();\n    int beginRow(MainScreenWidget widget, const char* name);\n    void drawSquares(MainScreenWidget widget, int done, const char* number);\n"
     expected_count: 1
   - file: include/gui_manager.h
     match: "    bool handleControllerInput(const SDL_Event& event);\n"
@@ -334,7 +384,7 @@ text_replacements:
     expected_count: 1
   - file: src/gui_manager.cpp
     match: '#include "demo/sdl_renderer/nuklear_sdl_renderer.h"'
-    replace: '#include "nuklear_sdl_renderer.h"'
+    replace: "#include \"nuklear_sdl_renderer.h\"\n#include \"look_nuklear.h\""
     expected_count: 1
   # The gamepads' buttons.
   - file: src/gui_manager.cpp
@@ -345,17 +395,27 @@ text_replacements:
     match_regex: '(?s)    // Initialize font size input with default value\n.*?(?=    // Initialize reading style index)'
     replace: ''
     expected_count: 1
-  # The fonts are part of the app. The one inside Nuklear, for want of others,
-  # is not needed, and has a licence of its own.
+  # The interface has the font of our own apps, in three sizes, and not the
+  # first of the book fonts. The one inside Nuklear, for want of others, is not
+  # needed, and has a licence of its own.
   - file: src/gui_manager.cpp
     match: "#define NK_INCLUDE_DEFAULT_FONT\n"
     replace: ''
     expected_count: 1
   - file: src/gui_manager.cpp
-    match_regex: '(?s)        if \(!uiFont\)\n        \{\n            static const char\* fallbackFonts.*?(?=    nk_sdl_font_stash_end\(\);)'
+    match: "    const float uiFontSize = m_optionsManager.loadConfig().uiFontSize;\n"
+    replace: ''
+    expected_count: 1
+  - file: src/gui_manager.cpp
+    match_regex: '(?s)        auto fontExists = \[\]\(.*?(?=    nk_sdl_font_stash_end\(\);)'
     replace: |2
+              const char* appDir = std::getenv("MOGRIX_APP_DIR");
+              const std::string folder = appDir ? appDir : ".";
+              uiFont = nk_font_atlas_add_from_file(atlas, (folder + look::kMedium).c_str(), 27, nullptr);
+              m_bold = nk_font_atlas_add_from_file(atlas, (folder + look::kBold).c_str(), 25, nullptr);
+              m_large = nk_font_atlas_add_from_file(atlas, (folder + look::kBold).c_str(), 66, nullptr);
           }
-          if (!uiFont)
+          if (!uiFont || !m_bold || !m_large)
           {
               std::cerr << "No font for the settings" << std::endl;
               return false;
@@ -394,37 +454,65 @@ text_replacements:
     expected_count: 1
   - file: src/gui_manager.cpp
     match_regex: '(?s)    // Render number pad if visible\n.*?    m_ctx->input\.mouse\.prev = previousMouse;\n'
-    replace: "    nk_sdl_render(NK_ANTI_ALIASING_ON);\n"
+    replace: "    nk_sdl_render(NK_ANTI_ALIASING_OFF);\n"
     expected_count: 1
   - file: src/gui_manager.cpp
     match_regex: 'm_showFontMenu (\|\||&&) !?m_showNumberPad'
     replace: 'm_showFontMenu'
     expected_count: 4
     all: true
+  # Laid out twice: what a key changes in the first round is seen in all of
+  # the second, and only that is drawn.
+  - file: src/gui_manager.cpp
+    match: |2
+          if (m_showFontMenu)
+          {
+              renderFontMenu();
+          }
+    replace: |2
+          if (m_showFontMenu)
+          {
+              renderFontMenu();
+              nk__begin(m_ctx); // or a list that closes is drawn again, without end
+              nk_clear(m_ctx);
+              renderFontMenu();
+          }
+    expected_count: 1
   - file: src/gui_manager.cpp
     match: "    m_pendingTooltips.clear();\n\n"
     replace: ''
     expected_count: 1
-  # The window fills the screen but for a narrow edge.
+  # The window is the screen, with a black edge and no title bar.
   - file: src/gui_manager.cpp
-    match: |2
-          const float scale = settingsScale(m_window);
-          windowWidth = static_cast<int>(std::lround(windowWidth / scale));
-          windowHeight = static_cast<int>(std::lround(windowHeight / scale));
-    replace: ''
+    match_regex: '(?s)    int windowWidth, windowHeight;\n.*?                 NK_WINDOW_BORDER \| NK_WINDOW_TITLE\)\)'
+    replace: |-2
+          if (nk_begin(m_ctx, "Settings", nk_rect(0, 0, 480, 360), NK_WINDOW_NO_SCROLLBAR))
     expected_count: 1
-  - file: src/gui_manager.cpp
-    match: 'constexpr float kWindowMargin = 12.0f;'
-    replace: 'constexpr float kWindowMargin = 6.0f;'
-    expected_count: 1
-  # No help texts and headings, so that all controls fit without scrolling,
-  # each beside its name.
+  # No help texts and headings: at the top are the name and the page, in large
+  # letters, and below them the controls, each beside its name.
   - file: src/gui_manager.cpp
     match_regex: '(?s)        // Controller hints at the top of the window.*?(?=        // Store original styles)'
     replace: |2
-              const float kColumns[] = {0.4f, 0.6f};
-              constexpr float kRowHeight = 36.0f;
+              char where[16];
+              if (m_pageCount > 0)
+              {
+                  snprintf(where, sizeof(where), "%d",
+                           1 + static_cast<int>(std::lround(m_goPercent * (m_pageCount - 1) / 100.0)));
+              }
+              else
+              {
+                  snprintf(where, sizeof(where), "%d%%", m_goPercent);
+              }
+              look::head(m_ctx, "SETTINGS", m_pageCount > 0 ? "PAGE" : "READ", where, m_bold, m_large);
 
+    expected_count: 1
+  - file: src/gui_manager.cpp
+    match_regex: '        struct nk_style_button originalButtonStyle = .*\n'
+    replace: ''
+    expected_count: 1
+  - file: src/gui_manager.cpp
+    match_regex: '        struct nk_style_slider originalSliderStyle = .*\n'
+    replace: ''
     expected_count: 1
   - file: src/gui_manager.cpp
     match_regex: '        struct nk_style_edit originalEditStyle = .*\n'
@@ -441,8 +529,7 @@ text_replacements:
                   nk_label(m_ctx, "Font Family:", NK_TEXT_LEFT);
     replace: |2
                   // Font Family Dropdown
-                  nk_layout_row(m_ctx, NK_DYNAMIC, kRowHeight, 2, kColumns);
-                  nk_label(m_ctx, "Font", NK_TEXT_LEFT);
+                  beginRow(WIDGET_FONT_DROPDOWN, "FONT");
     expected_count: 1
   - file: src/gui_manager.cpp
     match_regex: ' +// Create dropdown\n +nk_layout_row_dynamic\(m_ctx, 0, 1\);\n\n'
@@ -459,8 +546,7 @@ text_replacements:
     replace: |2
 
                   // Font Size Section
-                  nk_layout_row(m_ctx, NK_DYNAMIC, kRowHeight, 2, kColumns);
-                  nk_labelf(m_ctx, NK_TEXT_LEFT, "Text size %d", m_tempConfig.fontSize);
+                  beginRow(WIDGET_FONT_SIZE_SLIDER, "SIZE");
     expected_count: 1
   # The lists end above the lower edge of the screen.
   - file: src/gui_manager.cpp
@@ -468,28 +554,27 @@ text_replacements:
     replace: 'nk_vec2(nk_widget_width(m_ctx), 188)'
     expected_count: 2
     all: true
-  # A slider that the wheel now moves looks different from one that the wheel
-  # has only come to.
+  # The row of the control is lit, and not the control.
+  - file: src/gui_manager.cpp
+    match_regex: '(?s) +// Highlight (font|reading style) dropdown if focused\n.*?\n +\}\n'
+    replace: ''
+    expected_count: 2
+    all: true
+  # Sliders are rows of squares.
   - file: src/gui_manager.cpp
     match_regex: '(?s)            // Font size slider\n.*?            nk_layout_row_dynamic\(m_ctx, 15, 1\); // Spacing\n        \}\n'
     replace: |2
-                  // Font size slider
-                  highlightSlider(WIDGET_FONT_SIZE_SLIDER);
-                  float fontSize = static_cast<float>(m_tempConfig.fontSize);
-                  nk_slider_float(m_ctx, FontConfig::kSmallestFontSize, &fontSize,
-                                  FontConfig::kLargestFontSize, 1.0f);
-                  rememberWidgetBounds(WIDGET_FONT_SIZE_SLIDER);
-
-                  // Restore slider style
-                  m_ctx->style.slider = originalSliderStyle;
+                  char size[16];
+                  snprintf(size, sizeof(size), "%d", m_tempConfig.fontSize);
+                  drawSquares(WIDGET_FONT_SIZE_SLIDER,
+                              m_tempConfig.fontSize - FontConfig::kSmallestFontSize + 1, size);
               }
     expected_count: 1
   - file: src/gui_manager.cpp
     match_regex: '(?s)        // === READING STYLE SECTION ===\n.*?        nk_label\(m_ctx, "Color Theme:", NK_TEXT_LEFT\);\n'
     replace: |2
               // === READING STYLE SECTION ===
-              nk_layout_row(m_ctx, NK_DYNAMIC, kRowHeight, 2, kColumns);
-              nk_label(m_ctx, "Colors", NK_TEXT_LEFT);
+              beginRow(WIDGET_READING_STYLE_DROPDOWN, "COLORS");
     expected_count: 1
   # A choice in a list holds at once. There was a button for that at the end.
   - file: src/gui_manager.cpp
@@ -506,46 +591,49 @@ text_replacements:
                           m_tempConfig.readingStyle = allStyles[chosenIndex];
                           applyConfig();
     expected_count: 1
-  # The slider that goes to a part of the book, and the page that this is.
+  # Going to a part of the book, and the way back to the first look.
   - file: src/gui_manager.cpp
-    match_regex: '(?s)        nk_layout_row_dynamic\(m_ctx, 15, 1\); // Spacing\n\n        // === BUTTONS SECTION ===\n.*?(?=        // Reset to Default button)'
+    match_regex: '(?s)        nk_layout_row_dynamic\(m_ctx, 15, 1\); // Spacing\n\n        // === BUTTONS SECTION ===\n.*?(?=        if \(m_focusScrollPending\))'
     replace: |2
 
               // === PAGE NAVIGATION SECTION ===
-              nk_layout_row(m_ctx, NK_DYNAMIC, kRowHeight, 2, kColumns);
-              nk_labelf(m_ctx, NK_TEXT_LEFT, "Go to %d%%", m_goPercent);
-              highlightSlider(WIDGET_PAGE_JUMP_SLIDER);
-              float goPercent = static_cast<float>(m_goPercent);
-              nk_slider_float(m_ctx, 0.0f, &goPercent, 100.0f, 1.0f);
-              rememberWidgetBounds(WIDGET_PAGE_JUMP_SLIDER);
-              m_ctx->style.slider = originalSliderStyle;
+              beginRow(WIDGET_PAGE_JUMP_SLIDER, "GO TO");
+              char percent[16];
+              snprintf(percent, sizeof(percent), "%d%%", m_goPercent);
+              drawSquares(WIDGET_PAGE_JUMP_SLIDER,
+                          (m_goPercent * kSquares + 99) / 100, percent);
 
-              nk_layout_row(m_ctx, NK_DYNAMIC, 0, 2, kColumns);
-              nk_spacing(m_ctx, 1);
-              if (m_pageCount > 0)
-              {
-                  nk_labelf(m_ctx, NK_TEXT_CENTERED, "page %d of %d",
-                            1 + static_cast<int>(std::lround(m_goPercent * (m_pageCount - 1) / 100.0)),
-                            m_pageCount);
-              }
-              else
-              {
-                  nk_spacing(m_ctx, 1);
-              }
+              const int ink = beginRow(WIDGET_RESET_BUTTON, "RESET");
+              nk_label_colored(m_ctx, "font, size and colors", NK_TEXT_LEFT, look::nk(ink));
 
-              // === BUTTONS SECTION ===
-              nk_layout_row_dynamic(m_ctx, kRowHeight, 1);
-
-    expected_count: 1
-  - file: src/gui_manager.cpp
-    match_regex: '(?s)        if \(nk_button_label\(m_ctx, "Reset to Default"\)\)\n        \{\n.*?\n        \}\n'
-    replace: |2
-              nk_button_label(m_ctx, "Reset font, size and colors");
     expected_count: 1
   - file: src/gui_manager.cpp
     match: "        renderPendingTooltips();\n"
     replace: ''
     expected_count: 1
+  # The colours and shapes of our own apps, in files/look_nuklear.h.
+  - file: src/gui_manager.cpp
+    match_regex: '(?s)void GuiManager::setupColorScheme\(\)\n\{\n.*?\n\}\n'
+    replace: |
+      void GuiManager::setupColorScheme()
+      {
+          look::style(m_ctx);
+      }
+    expected_count: 1
+  - file: src/gui_manager.cpp
+    match_regex: '(?s)static nk_color accentColor\(\)\n.*?(?=static nk_bool nk_combo_begin_label_controller)'
+    replace: ''
+    expected_count: 1
+  - file: src/gui_manager.cpp
+    match_regex: '(?s) +m_ctx->style\.selectable\.normal = nk_style_item_color\(accentColor.*?text_pressed = nk_rgb\(255, 255, 255\);\n'
+    replace: "                        look::light(m_ctx);\n"
+    expected_count: 2
+    all: true
+  - file: src/gui_manager.cpp
+    match: "nk_layout_row_dynamic(m_ctx, kDropdownItemHeight, 1);"
+    replace: "look::behindList(m_ctx);\n            nk_layout_row_dynamic(m_ctx, kDropdownItemHeight, 1);"
+    expected_count: 2
+    all: true
   # The wheel can click faster than ten times a second.
   - file: src/gui_manager.cpp
     match_regex: '(?s)        // Simple time-based debouncing.*?        m_lastButtonPressTime = currentTime;\n\n'
@@ -651,18 +739,17 @@ text_replacements:
           }
       }
 
-      void GuiManager::highlightSlider(MainScreenWidget widget)
+      int GuiManager::beginRow(MainScreenWidget widget, const char* name)
       {
-          if (m_mainScreenFocusIndex != widget)
-          {
-              return;
-          }
-          const bool held = isSliderDpadAdjustModeActive();
-          struct nk_style_slider& style = m_ctx->style.slider;
-          style.normal = style.hover = style.active = nk_style_item_color(accentColor());
-          style.bar_normal = style.bar_hover = style.bar_active = nk_rgb(25, 30, 45);
-          style.bar_filled = held ? nk_rgb(255, 176, 64) : nk_rgb(200, 210, 235);
-          style.cursor_normal = style.cursor_hover = style.cursor_active = nk_style_item_color(style.bar_filled);
+          const bool chosen = m_mainScreenFocusIndex == widget;
+          return look::row(m_ctx, name, chosen, chosen && isSliderDpadAdjustModeActive(), m_bold);
+      }
+
+      void GuiManager::drawSquares(MainScreenWidget widget, int done, const char* number)
+      {
+          const bool chosen = m_mainScreenFocusIndex == widget;
+          look::squares(m_ctx, done, kSquares, number, chosen,
+                        chosen && isSliderDpadAdjustModeActive(), m_bold);
       }
 
       void GuiManager::clearSliderDpadAdjustMode()

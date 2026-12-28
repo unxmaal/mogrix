@@ -1,0 +1,10 @@
+project: nuklear
+
+text_replacements:
+  # Without line_AA each filled shape begins half a pixel too far up and to the
+  # left, and the software renderer of SDL makes a whole one of it. With
+  # shape_AA their edges are not sharp, so only that one is off.
+  - file: demo/sdl_renderer/nuklear_sdl_renderer.h
+    match: "config.line_AA = AA;"
+    replace: "config.line_AA = NK_ANTI_ALIASING_ON;"
+    expected_count: 1
