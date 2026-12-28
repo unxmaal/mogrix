@@ -82,6 +82,11 @@ add_files:
     to: app/reborn/src/app_documents.rs
   - from: files/app_documents_tests.rs
     to: app/reborn/src/app_documents_tests.rs
+  # The SD card for an app that may read it.
+  - from: files/app_files.rs
+    to: app/reborn/src/app_files.rs
+  - from: files/app_files_tests.rs
+    to: app/reborn/src/app_files_tests.rs
   # Apps that the launcher starts (IAK5).
   - from: files/app_launcher_tests.rs
     to: app/reborn/src/app_launcher_tests.rs
@@ -1155,6 +1160,7 @@ text_replacements:
       mod app_installer;
     replace: |
       mod app_documents;
+      mod app_files;
       mod app_guest;
       mod app_input;
       mod app_installer;

@@ -66,6 +66,7 @@ fn alone(name: &str, test: fn()) {
         user: None,
         max_processes: None,
         sound: false,
+        reads: false,
         document: None,
     };
     let mut child = {

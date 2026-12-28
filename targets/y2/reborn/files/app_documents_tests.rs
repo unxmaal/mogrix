@@ -44,7 +44,7 @@ fn source(id: &str, kind: MediaSource, mount: &str, mount_id: u64) -> Source {
 }
 
 /// What Reborn makes of its sources once the card is lent, about to be, or gone.
-fn take_card(reborn: &mut Reborn) {
+pub(super) fn take_card(reborn: &mut Reborn) {
     let internal = source("internal", MediaSource::Internal, "/media/internal", 40);
     let event = Event::SourceChanged(vec![internal]);
     reborn.rt.model.apply(event);
@@ -186,7 +186,7 @@ fn holds_a_document(reborn: &Reborn) -> bool {
 }
 
 /// Passes for this long.
-fn for_a_while(reborn: &mut Reborn, time: Duration) {
+pub(super) fn for_a_while(reborn: &mut Reborn, time: Duration) {
     let end = Instant::now() + time;
     while Instant::now() < end {
         reborn.pass();
@@ -348,19 +348,19 @@ fn an_answer_wakes_the_main_loop() {
 }
 
 /// The platform as Reborn sees it: what it is asked to do.
-fn platform(reborn: &mut Reborn) -> Receiver<PlatformTask> {
+pub(super) fn platform(reborn: &mut Reborn) -> Receiver<PlatformTask> {
     let (commands, asked) = sync_channel(1);
     let (_, replies) = sync_channel(1);
     reborn.rt.platform = Some(Client { commands, replies });
     asked
 }
 
-fn ask_platform(reborn: &mut Reborn, task: PlatformTask) {
+pub(super) fn ask_platform(reborn: &mut Reborn, task: PlatformTask) {
     reborn.rt.effect(Effect::Platform(task)).unwrap();
 }
 
 /// Passes with Reborn's own part for the platform, until it is asked to do this.
-fn until_asked(reborn: &mut Reborn, asked: &Receiver<PlatformTask>, task: PlatformTask) {
+pub(super) fn until_asked(reborn: &mut Reborn, asked: &Receiver<PlatformTask>, task: PlatformTask) {
     let end = Instant::now() + LIMIT;
     loop {
         // As the main loop has them.
@@ -375,7 +375,7 @@ fn until_asked(reborn: &mut Reborn, asked: &Receiver<PlatformTask>, task: Platfo
     }
 }
 
-fn queued_lines(reborn: &Reborn) -> usize {
+pub(super) fn queued_lines(reborn: &Reborn) -> usize {
     let events = reborn.rt.log.events(1000, None, None, None);
     events.iter().filter(|e| e.event == "task_queued").count()
 }

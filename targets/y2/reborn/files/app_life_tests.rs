@@ -68,6 +68,7 @@ fn shell(command: &str) -> bool {
         user: None,
         max_processes: None,
         sound: false,
+        reads: false,
         document: None,
     };
     let mut child = {

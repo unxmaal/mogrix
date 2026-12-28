@@ -526,6 +526,7 @@ impl AppManager {
             socket,
             &manifest.id,
             manifest.sound,
+            false,
             key.as_ref(),
             document,
             now,
@@ -572,6 +573,7 @@ impl AppManager {
             user: self.user,
             max_processes: self.user.map(|_| PROCESS_LIMIT),
             sound: app.manifest.sound,
+            reads: false,
             document: None,
         })
     }
@@ -1600,6 +1602,10 @@ mod keyfile_tests;
 #[cfg(test)]
 #[path = "app_documents_tests.rs"]
 mod documents_tests;
+
+#[cfg(test)]
+#[path = "app_files_tests.rs"]
+mod files_tests;
 
 #[cfg(test)]
 #[path = "app_loop_tests.rs"]
