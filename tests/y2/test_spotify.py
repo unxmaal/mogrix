@@ -96,6 +96,7 @@ exit 6
 LICENCES = {
     "LICENSE",
     "font/LICENSE-DejaVu",
+    "font/LICENSE-Jost",
     "vendor/ab_glyph/LICENSE",
     "vendor/ab_glyph_rasterizer/LICENSE",
     "vendor/itoa/LICENSE-APACHE",
