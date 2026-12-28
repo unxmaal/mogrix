@@ -169,6 +169,9 @@ impl Shop {
             log: Observer::new(&logs.0).unwrap(),
             logs,
         };
+        // Passes here go by the real clock. An app that is started by the
+        // player's own has no time left to say HELLO.
+        shop.player.start -= Duration::from_secs(6);
         fs::create_dir(shop.storage.0.join("Apps")).unwrap();
         shop.set_places(|_| {});
         shop.look();
