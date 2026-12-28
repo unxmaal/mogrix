@@ -19,6 +19,8 @@ pub struct Manifest {
     pub key_file: Option<String>,
     /// The documents the app can be handed, one at a start.
     pub opens: Option<Opens>,
+    /// The app may read what is on the SD card.
+    pub reads: bool,
 }
 
 /// Which files an app can be handed.
@@ -83,6 +85,8 @@ pub enum ManifestError {
     BadOpensFolder,
     /// `opens.types` is not 1 to 16 different `[a-z0-9]{1,8}`.
     BadOpensTypes,
+    /// `reads` is not `sd`.
+    BadReads,
 }
 
 impl std::fmt::Display for ManifestError {
@@ -113,6 +117,7 @@ impl std::fmt::Display for ManifestError {
             BadKeyFile => f.write_str("the app's key file name is not valid"),
             BadOpensFolder => f.write_str("the app's document folder is not valid"),
             BadOpensTypes => f.write_str("the app's document types are not valid"),
+            BadReads => f.write_str("what the app wants to read is not valid"),
         }
     }
 }
@@ -303,6 +308,7 @@ impl Manifest {
             sound,
             key_file,
             opens,
+            reads: false,
         })
     }
 }

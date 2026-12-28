@@ -37,6 +37,7 @@ class App:
     sound: bool = False  # it hands its sound to the player
     key_file: str | None = None  # a key the owner copies over, by file name
     opens: dict | None = None  # the documents it can be handed: folder and types
+    reads: str | None = None  # "sd": it may read the SD card
 
 
 @dataclass(frozen=True)

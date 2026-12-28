@@ -80,6 +80,7 @@ pub struct Builder {
     exec: String,
     key_file: Option<String>,
     opens: Option<serde_json::Value>,
+    reads: bool,
     sound: bool,
     files: Vec<(String, Vec<u8>)>,
     stub: Vec<u8>,
@@ -105,6 +106,7 @@ impl Default for Builder {
             exec: "bin/testapp".into(),
             key_file: None,
             opens: None,
+            reads: false,
             sound: false,
             files: Vec::new(),
             stub: STUB.into(),
@@ -162,6 +164,12 @@ impl Builder {
     /// The app can be handed documents of these types from this folder.
     pub fn opens(mut self, folder: &str, types: &[&str]) -> Builder {
         self.opens = Some(serde_json::json!({ "folder": folder, "types": types }));
+        self
+    }
+
+    /// The app may read the SD card.
+    pub fn reads(mut self) -> Builder {
+        self.reads = true;
         self
     }
 
@@ -235,6 +243,9 @@ impl Builder {
         }
         if let (Some(opens), Some(manifest)) = (&self.opens, manifest.as_object_mut()) {
             manifest.insert("opens".to_owned(), opens.clone());
+        }
+        if let (true, Some(manifest)) = (self.reads, manifest.as_object_mut()) {
+            manifest.insert("reads".to_owned(), "sd".into());
         }
         if self.sound {
             manifest["sound"] = true.into();
