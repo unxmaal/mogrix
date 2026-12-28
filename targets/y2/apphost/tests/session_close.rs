@@ -151,6 +151,7 @@ fn start(folder: &Folder, program: &str, args: &[&str], now: Instant) -> Session
         user: None,
         max_processes: None,
         sound: false,
+        reads: false,
         document: None,
     };
     Session::start(spec, now).unwrap()

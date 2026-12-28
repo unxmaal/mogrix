@@ -50,8 +50,10 @@ pub struct SpawnSpec {
     /// The app is given a pipe to write its sound to, as descriptor 5, which
     /// `MOGRIX_SOUND_FD` names: S16LE, stereo, 44100 Hz, no header.
     pub sound: bool,
-    /// The file the app is handed as its last descriptor: 5, or 6 with sound,
-    /// which `MOGRIX_DOCUMENT_FD` says. `MOGRIX_DOCUMENT_NAME` has its name.
+    /// The app is given a socket to ask for files on the SD card, as its last
+    /// descriptor, which `MOGRIX_FILES_FD` names. `files` tells what is said.
+    pub reads: bool,
+    /// The file the app is handed as descriptor 5, or 6 with sound, which `MOGRIX_DOCUMENT_FD` says. `MOGRIX_DOCUMENT_NAME` has its name.
     pub document: Option<Document>,
 }
 
@@ -75,6 +77,8 @@ pub struct Ends<'a> {
     pub frame: BorrowedFd<'a>,
     /// The write end of the sound pipe, exactly if the app has sound.
     pub sound: Option<BorrowedFd<'a>>,
+    /// The socket for the SD card, exactly if the app reads it.
+    pub files: Option<BorrowedFd<'a>>,
 }
 
 /// The host's ends of the same.
@@ -83,6 +87,7 @@ pub(crate) struct HostEnds {
     pub(crate) socket: OwnedFd,
     pub(crate) surface: Surface,
     pub(crate) sound: Option<PipeReader>,
+    pub(crate) files: Option<OwnedFd>,
 }
 
 /// What an app gets besides the frame memory. The host must close its copies
@@ -91,11 +96,13 @@ pub(crate) struct HostEnds {
 pub(crate) struct AppEnds {
     pub(crate) socket: OwnedFd,
     pub(crate) sound: Option<PipeWriter>,
+    pub(crate) files: Option<OwnedFd>,
 }
 
 impl HostEnds {
-    /// Makes the socket, the frame memory and, if `sound`, the pipe for an app.
-    pub(crate) fn new(sound: bool) -> io::Result<(HostEnds, AppEnds)> {
+    /// Makes the socket, the frame memory and, if `sound`, the pipe for an app,
+    /// and if it `reads` the SD card the socket for that.
+    pub(crate) fn new(sound: bool, reads: bool) -> io::Result<(HostEnds, AppEnds)> {
         let surface = Surface::new()?;
         let (socket, app_socket) = sys::socket_pair()?;
         let (sound, app_sound) = if sound {
@@ -104,14 +111,17 @@ impl HostEnds {
         } else {
             (None, None)
         };
+        let (files, app_files) = reads.then(sys::socket_pair).transpose()?.unzip();
         let host = HostEnds {
             socket,
             surface,
             sound,
+            files,
         };
         let app = AppEnds {
             socket: app_socket,
             sound: app_sound,
+            files: app_files,
         };
         Ok((host, app))
     }
@@ -145,6 +155,12 @@ impl App {
     /// gives the exit status. If nobody takes it, it is closed with the `App`.
     pub fn take_sound(&mut self) -> Option<PipeReader> {
         self.ends.sound.take()
+    }
+
+    /// The host's end of the socket for the SD card, for `Files::start`. Given
+    /// once, and `None` for an app that does not read the card.
+    pub fn take_files(&mut self) -> Option<OwnedFd> {
+        self.ends.files.take()
     }
 
     /// The frame memory the app was given.
@@ -313,6 +329,12 @@ fn environment(spec: &SpawnSpec) -> io::Result<Vec<CString>> {
             ("MOGRIX_DOCUMENT_NAME", OsStr::new(&document.name)),
         ]
     });
+    let files = match u8::from(spec.sound) + u8::from(spec.document.is_some()) {
+        0 => "5",
+        1 => "6",
+        _ => "7",
+    };
+    let files = spec.reads.then(|| ("MOGRIX_FILES_FD", OsStr::new(files)));
     [
         ("MOGRIX_HOST_FD", OsStr::new("3")),
         ("MOGRIX_FB_FD", OsStr::new("4")),
@@ -327,6 +349,7 @@ fn environment(spec: &SpawnSpec) -> io::Result<Vec<CString>> {
     .into_iter()
     .chain(sound)
     .chain(document)
+    .chain(files)
     .map(|(name, value)| {
         let mut entry = OsString::from(name);
         entry.push("=");
@@ -346,20 +369,21 @@ fn new_log(path: &PathBuf) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(path)
 }
 
-/// Starts an app, and makes the socket, the frame memory and the pipe for it.
+/// Starts an app, and makes the sockets, the frame memory and the pipe for it.
 ///
 /// The app is sent `SIGKILL` when the *thread* that called this exits, even if
 /// the process lives on, so call it from a thread that lasts as long as the app
 /// should.
 pub fn spawn(spec: SpawnSpec) -> io::Result<App> {
     // The app's ends are closed here on return.
-    let (ends, given) = HostEnds::new(spec.sound)?;
+    let (ends, given) = HostEnds::new(spec.sound, spec.reads)?;
     let process = start(
         &spec,
         &Ends {
             socket: given.socket.as_fd(),
             frame: ends.surface.fd(),
             sound: given.sound.as_ref().map(AsFd::as_fd),
+            files: given.files.as_ref().map(AsFd::as_fd),
         },
     )?;
     Ok(App { process, ends })
@@ -368,7 +392,7 @@ pub fn spawn(spec: SpawnSpec) -> io::Result<App> {
 /// Starts an app with ends that somebody else made, and which the caller must
 /// close. For the calling thread, as for `spawn`.
 pub fn start(spec: &SpawnSpec, ends: &Ends<'_>) -> io::Result<Process> {
-    if spec.sound != ends.sound.is_some() {
+    if spec.sound != ends.sound.is_some() || spec.reads != ends.files.is_some() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     if let Some(Document { name, file }) = &spec.document {
@@ -398,6 +422,7 @@ pub fn start(spec: &SpawnSpec, ends: &Ends<'_>) -> io::Result<Process> {
     ];
     files.extend(ends.sound);
     files.extend(spec.document.as_ref().map(|document| document.file.as_fd()));
+    files.extend(ends.files);
     let pid = sys::fork_exec(&sys::Exec {
         program: &program,
         args: &args,

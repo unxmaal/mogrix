@@ -9,6 +9,10 @@
 //! `sound` does as `good` does, and writes a quiet 440 Hz tone to the pipe
 //! named by `MOGRIX_SOUND_FD` until Select, then zeros until Select again.
 //!
+//! `reads` does as `good` does, and looks at the SD card: it lists the top,
+//! opens the first 40 files and holds them until the card goes. What it sees is
+//! in `$HOME/card`. `keeps` is the same but never lets go of a card.
+//!
 //! `report` writes what it was started with to `$HOME/report`, puts 1, 2, 3 at
 //! the start of buffer 0, sends HELLO and exits 0. If it was handed a document,
 //! what is still to be read of it goes to `$HOME/document`.
@@ -17,11 +21,17 @@
 //! but `freeze` and `crash` exit 0 on CLOSE; all but `freeze`, `crash` and
 //! `fork` also exit 0 when the socket closes.
 
+use mogrix_apphost::files::MAX_MESSAGE;
 use mogrix_apphost::proto::{FromApp, ToApp};
-use mogrix_apphost::sys::{fork_sleeper, inherited_fd, AppSocket, SharedMemory};
+use mogrix_apphost::sys::{
+    fork_sleeper, inherited_fd, receive_with_files, wait_readable, AppSocket, SharedMemory,
+};
+use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::f64::consts::TAU;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +43,8 @@ const SOUND_RATE: u32 = 44100;
 const TONE_HZ: u32 = 440;
 /// A tenth of full scale: -20 dBFS.
 const TONE_PEAK: f64 = 3277.0;
+/// How many files `reads` has open at once.
+const FILES: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -48,6 +60,8 @@ enum Mode {
     BadVersion,
     Report,
     Sound,
+    Reads,
+    Keeps,
 }
 
 impl Mode {
@@ -65,6 +79,8 @@ impl Mode {
             "badversion" => Mode::BadVersion,
             "report" => Mode::Report,
             "sound" => Mode::Sound,
+            "reads" => Mode::Reads,
+            "keeps" => Mode::Keeps,
             _ => return None,
         })
     }
@@ -260,6 +276,130 @@ fn start_sound() -> io::Result<Arc<AtomicBool>> {
     Ok(silent)
 }
 
+/// The app's side of the SD card.
+struct CardReader {
+    socket: OwnedFd,
+    log: File,
+    asked: u64,
+    /// What was told while an answer was waited for.
+    told: VecDeque<String>,
+}
+
+impl CardReader {
+    /// The next message, and the file that came with it.
+    fn receive(&self) -> io::Result<(Value, Option<File>)> {
+        wait_readable(&[Some(self.socket.as_fd())], None)?;
+        let mut bytes = vec![0; MAX_MESSAGE];
+        let packet = receive_with_files(self.socket.as_fd(), &mut bytes)?
+            .ok_or(ErrorKind::ConnectionReset)?;
+        let message = serde_json::from_slice(bytes.get(..packet.length).unwrap_or_default())?;
+        Ok((message, packet.files.into_iter().next().map(File::from)))
+    }
+
+    fn send(&self, message: &Value) -> io::Result<()> {
+        AppSocket::new(self.socket.try_clone()?).send(message.to_string().as_bytes())
+    }
+
+    fn ask(&mut self, mut request: Value) -> io::Result<(Value, Option<File>)> {
+        self.asked += 1;
+        if let Some(request) = request.as_object_mut() {
+            request.insert("n".to_owned(), self.asked.into());
+        }
+        self.send(&request)?;
+        loop {
+            let (message, file) = self.receive()?;
+            if message.get("n").and_then(Value::as_u64) == Some(self.asked) {
+                return Ok((message, file));
+            }
+            self.told.extend(text(&message, "tell"));
+        }
+    }
+
+    /// Lists the card and opens its files. Ends early if it goes meanwhile.
+    fn look(&mut self) -> io::Result<Vec<File>> {
+        let mut held = Vec::new();
+        let (answer, _) = self.ask(json!({"ask": "card"}))?;
+        let Some(card) = text(&answer, "card") else {
+            writeln!(self.log, "card none")?;
+            return Ok(held);
+        };
+        writeln!(self.log, "card {card}")?;
+        let mut after = String::new();
+        let mut more = true;
+        while more {
+            let list = json!({"ask": "list", "card": card, "path": "", "after": after});
+            let (answer, _) = self.ask(list)?;
+            more = answer.get("more") == Some(&Value::Bool(true));
+            let entries = answer.get("entries").and_then(Value::as_array);
+            for entry in entries.into_iter().flatten() {
+                let name = text(entry, "name").unwrap_or_default();
+                let kind = text(entry, "kind").unwrap_or_default();
+                after.clone_from(&name);
+                if kind != "file" {
+                    writeln!(self.log, "{kind} {name}")?;
+                } else if held.len() < FILES {
+                    let open = json!({"ask": "open", "card": card, "path": name});
+                    let (answer, file) = self.ask(open)?;
+                    let Some(file) = file else {
+                        writeln!(self.log, "failed {name} {answer}")?;
+                        continue;
+                    };
+                    let size = entry.get("size").and_then(Value::as_u64);
+                    let size = size.unwrap_or_default();
+                    let mut start = Vec::new();
+                    Read::take(&file, 20).read_to_end(&mut start)?;
+                    let start = String::from_utf8_lossy(&start);
+                    writeln!(self.log, "file {name} {size} {start}")?;
+                    held.push(file);
+                }
+            }
+        }
+        writeln!(self.log, "held {}", held.len())?;
+        Ok(held)
+    }
+
+    fn run(&mut self, keeps: bool) -> io::Result<()> {
+        let mut kept = Vec::new();
+        let mut held = self.look()?;
+        loop {
+            let told = match self.told.pop_front() {
+                Some(told) => told,
+                None => text(&self.receive()?.0, "tell").unwrap_or_default(),
+            };
+            writeln!(self.log, "{told}")?;
+            match told.as_str() {
+                "card_going" | "card_gone" if keeps => kept.append(&mut held),
+                "card_going" | "card_gone" => {
+                    held.clear();
+                    self.send(&json!({"tell": "card_released"}))?;
+                }
+                "card_here" => held = self.look()?,
+                _ => {}
+            }
+        }
+    }
+}
+
+fn text(message: &Value, key: &str) -> Option<String> {
+    Some(message.get(key)?.as_str()?.to_owned())
+}
+
+/// Looks at the card on a thread of its own, which the process ends with.
+fn start_reading(home: &Path, keeps: bool) -> io::Result<()> {
+    let mut reader = CardReader {
+        socket: inherited_fd("MOGRIX_FILES_FD")?,
+        log: File::create(home.join("card"))?,
+        asked: 0,
+        told: VecDeque::new(),
+    };
+    thread::Builder::new().spawn(move || {
+        if let Err(error) = reader.run(keeps) {
+            eprintln!("mogrix-testapp: card: {error}");
+        }
+    })?;
+    Ok(())
+}
+
 /// Reads host messages until CLOSE or until the host hangs up.
 fn serve(
     mode: Mode,
@@ -294,7 +434,7 @@ fn serve(
                     send(FromApp::Frame { buffer: 0 })?;
                     send(FromApp::Frame { buffer: 0 })?;
                 }
-                Mode::Good | Mode::Sound => screen.welcomed = true,
+                Mode::Good | Mode::Sound | Mode::Reads | Mode::Keeps => screen.welcomed = true,
                 _ => {}
             },
             ToApp::Release { buffer } => {
@@ -362,6 +502,9 @@ fn run(mode: Mode) -> io::Result<()> {
         Mode::Sound => Some(start_sound()?),
         _ => None,
     };
+    if matches!(mode, Mode::Reads | Mode::Keeps) {
+        start_reading(&home, mode == Mode::Keeps)?;
+    }
     serve(
         mode,
         &socket,
@@ -375,7 +518,7 @@ fn run(mode: Mode) -> io::Result<()> {
 fn main() -> ExitCode {
     let Some(mode) = std::env::args().nth(1).and_then(|name| Mode::parse(&name)) else {
         eprintln!(
-            "usage: mogrix-testapp good|crash|freeze|badmsg|nohello|fork|reuse|early|badbuffer|badversion|report|sound"
+            "usage: mogrix-testapp good|crash|freeze|badmsg|nohello|fork|reuse|early|badbuffer|badversion|report|sound|reads|keeps"
         );
         return ExitCode::from(2);
     };

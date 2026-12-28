@@ -127,6 +127,7 @@ fn attempt(folder: &Folder, key: &File, way: usize) {
                 id: "stay".to_owned(),
                 sound: false,
                 key: false,
+                reads: false,
                 document: None,
             };
             let again = Request::start(start);

@@ -611,3 +611,59 @@ fn a_document_is_accepted_by_its_name() {
         assert!(!opens.accepts(name), "{name:?}");
     }
 }
+
+#[test]
+fn reads_is_optional() {
+    let m = Manifest::parse(&bytes(&good())).expect("no reads");
+    assert!(!m.reads);
+    let m = Manifest::parse(&bytes(&with("reads", json!("sd")))).expect("a reads");
+    assert!(m.reads);
+
+    #[cfg(feature = "testkit")]
+    {
+        use mogrix_apphost::bundle::Bundle;
+        use mogrix_apphost::testkit::{Builder, TestKey};
+
+        let key = TestKey::new().unwrap();
+        let path = std::env::temp_dir().join(format!("reads-{}.run", std::process::id()));
+        Builder::new().reads().write(&key, &path).unwrap();
+        let bundle = Bundle::open(&path, key.public());
+        std::fs::remove_file(&path).unwrap();
+        assert!(bundle.unwrap().manifest().reads);
+    }
+}
+
+#[test]
+fn reads_is_sd_and_nothing_else() {
+    for value in ["", "SD", "sd ", "internal", "sd,internal", "/media/sd"] {
+        assert_eq!(
+            refused(&with("reads", json!(value))),
+            ManifestError::BadReads,
+            "reads {value:?}"
+        );
+    }
+    for value in [json!(null), json!(true), json!(["sd"]), json!({"sd": true})] {
+        assert_eq!(
+            refused(&with("reads", value.clone())),
+            ManifestError::WrongType("reads"),
+            "reads {value}"
+        );
+    }
+    assert_eq!(
+        ManifestError::BadReads.to_string(),
+        "what the app wants to read is not valid"
+    );
+}
+
+#[test]
+fn reads_is_given_once() {
+    // Written by hand, as in `key_file_is_given_once`.
+    let whole = String::from_utf8(bytes(&good())).unwrap();
+    for first in [r#""sd""#, "null"] {
+        let twice = whole.replacen('{', &format!(r#"{{"reads":{first},"reads":"sd","#), 1);
+        assert_eq!(
+            Manifest::parse(twice.as_bytes()),
+            Err(ManifestError::RepeatedField("reads"))
+        );
+    }
+}

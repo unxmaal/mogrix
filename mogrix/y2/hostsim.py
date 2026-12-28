@@ -13,6 +13,13 @@ With `sound=True` the app has sound, as lane N of the runbook says: a pipe as
 descriptor 5, which is read at the speed of playback. `played` and `wait_sound`
 give what was read. With `document=path` the app is handed that file to read.
 
+With `reads=True` the app may read the SD card, over a socket of its own that
+`MOGRIX_FILES_FD` names. The folder `card` is that card. `lend_card`, `pull_card`
+and `insert_card` do what happens on the player. The answers come from
+`mogrix-cardhost`, which is the player's own code:
+
+    cargo build --manifest-path targets/y2/apphost/Cargo.toml
+
 One thread does all the work: it starts the app, answers its messages, copies
 its output to the log and reaps it. It lives exactly as long as the app, which
 matters because the app's parent-death signal is tied to it.
@@ -54,6 +61,8 @@ _TAIL_LINES = 20
 _LAST_READ_CAP = 1024 * 1024
 # How long an app has to exit, after CLOSE or after closing its socket.
 _EXIT_LIMIT = 2.0
+# How long an app has to let go of a card that is going.
+_RELEASE_LIMIT = 2.0
 # How long a method waits for the thread to finish with an ended app.
 _END_LIMIT = 10.0
 
@@ -75,22 +84,23 @@ _MESSAGE = struct.Struct("<HHi")
 
 # Run by `python -I -S -c`. Arguments: the socket, the frame memory, a pipe for
 # the error if the program cannot be started, the parent, the sound pipe or -1,
-# the document or -1, the environment as JSON, and the program with its arguments.
+# the document or -1, the socket for the card or -1, the environment as JSON, and
+# the program with its arguments.
 _LAUNCHER = """
 import ctypes, fcntl, json, os, resource, signal, sys
 
-sock, memory, status, parent, *extra = (int(value) for value in sys.argv[1:7])
+sock, memory, status, parent, *extra = (int(value) for value in sys.argv[1:8])
 status = fcntl.fcntl(status, fcntl.F_DUPFD_CLOEXEC, 10)
 try:
-    env = json.loads(sys.argv[7])
-    command = sys.argv[8:]
+    env = json.loads(sys.argv[8])
+    command = sys.argv[9:]
     sock = fcntl.fcntl(sock, fcntl.F_DUPFD_CLOEXEC, 10)
     memory = fcntl.fcntl(memory, fcntl.F_DUPFD_CLOEXEC, 10)
     extra = [fcntl.fcntl(n, fcntl.F_DUPFD_CLOEXEC, 10) for n in extra if n >= 0]
     os.dup2(sock, 3)
     os.dup2(memory, 4)
     kept = 5
-    for number in extra:  # the sound pipe, then the document
+    for number in extra:  # the sound pipe, the document, the card's socket
         os.dup2(number, kept)
         kept += 1
     for name in os.listdir("/proc/self/fd"):
@@ -155,8 +165,15 @@ class HostSim:
     #: How long after a sound an app can still be heard.
     HEARD = 30.0
 
+    #: The program that is the player's side of the SD card.
+    CARD_HOST = (
+        Path(__file__).resolve().parents[2]
+        / "targets/y2/apphost/target/debug/mogrix-cardhost"
+    )
+
     def __init__(
         self, argv, home, env=None, auto_release=True, sound=None, document=None,
+        reads=None, card=None,
     ):
         """Start `argv`, whose first item is the program's path.
 
@@ -172,7 +189,20 @@ class HostSim:
         `document` is the path of a file that the app is to open. The app has
         it as a descriptor to read from, after the sound pipe if there is one,
         and is told its number and the file's name.
+
+        `reads` says that the manifest has `"reads": "sd"`. `card` is then the
+        folder that is the card at the start, or None if there is none.
         """
+        if card is not None:
+            if not reads:
+                raise ValueError("a card needs reads=True")
+            card = self._card_folder(card)
+        self._first_card = () if card is None else (_card_name(card), card)
+        if reads and not os.access(self.CARD_HOST, os.X_OK):
+            raise FileNotFoundError(
+                f"{self.CARD_HOST} is missing: build it with cargo build"
+            )
+        self.reads = bool(reads)
         self.sound = sound
         argv = [os.fspath(item) for item in argv]
         argv[0] = os.path.abspath(argv[0])
@@ -201,9 +231,13 @@ class HostSim:
             "SDL_AUDIODRIVER": "dummy",
         } | ({"MOGRIX_SOUND_FD": "5"} if sound else {})
         self._document = document
+        number = 6 if sound else 5
         if document is not None:
-            self._env["MOGRIX_DOCUMENT_FD"] = "6" if sound else "5"
+            self._env["MOGRIX_DOCUMENT_FD"] = str(number)
             self._env["MOGRIX_DOCUMENT_NAME"] = Path(document).name
+            number += 1
+        if reads:
+            self._env["MOGRIX_FILES_FD"] = str(number)
         self._env |= env
 
         # Guards everything below, and is notified of every change.
@@ -233,6 +267,11 @@ class HostSim:
         self._started_at = self._last_input = time.monotonic()
         self._socket = None
         self._wake = None
+        self._card_host = None  # the process, while it runs
+        self._card_said = b""  # what of its output is not yet a whole line
+        self._card_asked = self._card_done = 0  # commands
+        self._card_going = None  # since when it waits for the app to let go
+        self._card_kept = False  # the app was closed for not doing so
 
         self._startup_error = None
         started = threading.Event()
@@ -382,6 +421,26 @@ class HostSim:
         """Turn the wheel `n` clicks, clockwise positive."""
         self._input(_WHEEL, 0, n)
 
+    def lend_card(self):
+        """The card is about to be lent to a computer or repaired. An app that
+        has opened files on it is closed if it does not let go in 2 seconds,
+        and the next call raises AppEnded."""
+        with self._changed:
+            self._tell_card("going")
+
+    def pull_card(self):
+        """The card is pulled out."""
+        with self._changed:
+            self._tell_card("gone")
+
+    def insert_card(self, folder):
+        """There is a card after there was none: this folder. The same folder is
+        the same card to the app."""
+        self._needs_card()
+        folder = self._card_folder(folder)
+        with self._changed:
+            self._tell_card(f"here {_card_name(folder)} {folder}")
+
     def quiet(self):
         """Tell the app to stop its sound. This is not input."""
         with self._changed:
@@ -438,6 +497,47 @@ class HostSim:
         if not self.sound:
             raise RuntimeError("HostSim was not started with sound=True")
 
+    def _needs_card(self):
+        if not self.reads:
+            raise RuntimeError("HostSim was not started with reads=True")
+
+    @staticmethod
+    def _card_folder(folder):
+        folder = Path(folder).resolve()
+        if not folder.is_dir() or "\n" in str(folder):
+            raise ValueError(f"not a folder for a card: {folder}")
+        return folder
+
+    def _tell_card(self, command):
+        """Give a command to the card's program, and wait until it is done."""
+        self._needs_card()
+        self._check()
+        self._card_going = time.monotonic() if command == "going" else None
+        self._card_asked += 1
+        mine = self._card_asked
+        os.write(self._card_host.stdin.fileno(), os.fsencode(command) + b"\n")
+        self._poke()
+        if not self._changed.wait_for(
+            lambda: self._done or self._card_done >= mine, _END_LIMIT
+        ):
+            raise TimeoutError("mogrix-cardhost does not answer")
+        self._check()
+
+    def _hear_card(self):
+        """Take what the card's program has said."""
+        if self._card_host is None or not _readable(self._card_host.stdout):
+            return
+        said = os.read(self._card_host.stdout.fileno(), 4096)
+        if not said:
+            raise RuntimeError("mogrix-cardhost has ended")
+        *lines, self._card_said = (self._card_said + said).split(b"\n")
+        for line in lines:
+            if line == b"done":
+                self._card_done += 1
+            elif line == b"free":
+                self._card_going = None
+        self._changed.notify_all()
+
     def _close(self):
         with self._changed:
             if not self._done:
@@ -464,6 +564,8 @@ class HostSim:
         what = f"the app ended with exit code {self.returncode}"
         if self._idle_closed:
             what += f", closed after {self._idle_limit():g} s without input"
+        if self._card_kept:
+            what += ", closed: its files were on the SD card"
         raise AppEnded(self.returncode, self._describe(what))
 
     def _check_sent(self):
@@ -585,8 +687,8 @@ class HostSim:
             opened.extend(ends)
             return ends
 
-        process = host = None
-        sound = app_sound = document = -1
+        process = host = card_host = None
+        sound = app_sound = document = card = app_card = -1
         try:
             memfd = os.memfd_create("mogrix-fb", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
             opened.append(memfd)
@@ -610,8 +712,21 @@ class HostSim:
                 if self._document is not None:
                     document = os.open(self._document, os.O_RDONLY | os.O_CLOEXEC)
                     opened.append(document)
+                if self.reads:
+                    card, app_card = (
+                        end.detach()
+                        for end in socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                    )
+                    opened.extend((card, app_card))
+                    card_host = subprocess.Popen(
+                        [self.CARD_HOST, *self._first_card],
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        env={"MOGRIX_FILES_FD": str(card)},
+                        pass_fds=(card,),
+                    )
                 passed = (theirs.fileno(), memfd, app_status)
-                extra = (app_sound, document)
+                extra = (app_sound, document, app_card)
                 process = subprocess.Popen(
                     [sys.executable, "-I", "-S", "-c", _LAUNCHER]
                     + [str(number) for number in (*passed, os.getpid(), *extra)]
@@ -622,8 +737,8 @@ class HostSim:
                     pass_fds=(*passed, *(n for n in extra if n >= 0)),
                     process_group=0,
                 )
-            # Kept open here, the sound pipe would never end.
-            for number in (app_output, app_status, *extra):
+            # Kept open here, the sound pipe would never end, nor the card's socket.
+            for number in (app_output, app_status, *extra, card):
                 if number < 0:
                     continue
                 os.close(number)
@@ -644,12 +759,15 @@ class HostSim:
             if process is not None:
                 process.kill()
                 process.wait()
+            if card_host is not None:
+                _end_card_host(card_host)
             if host is not None:
                 host.close()
             for number in opened:
                 os.close(number)
             raise
         self._process, self.pid = process, process.pid
+        self._card_host = card_host
         self._socket, self._memfd = host, memfd
         self._output, self._log, self._log_room = output, log, _LOG_CAP
         self._wake_read, self._wake = wake, poke
@@ -668,6 +786,8 @@ class HostSim:
                     poller.register(self._output, select.POLLIN)
                 if self._socket is not None and not self._eof:
                     poller.register(self._socket, select.POLLIN)
+                if self._card_host is not None:
+                    poller.register(self._card_host.stdout, select.POLLIN)
                 deadline = self._deadline()
             wait = max(0.0, deadline - time.monotonic())
             if self._sound is not None:
@@ -679,6 +799,7 @@ class HostSim:
                 if output_open:
                     output_open = self._copy_output() is not None
                 self._pump_sound()
+                self._hear_card()
                 # Asked before reading: if it has ended, all it sent is waiting.
                 ended = _readable(self._pidfd)
                 if self._socket is not None and not self._eof and not self._error:
@@ -691,6 +812,8 @@ class HostSim:
         if self._closing is not None:
             return self._closing + _EXIT_LIMIT
         limits = [self._last_input + self._idle_limit()]
+        if self._card_going is not None:
+            limits.append(self._card_going + _RELEASE_LIMIT)
         if not self._disconnected:
             if self._hung_up is not None:
                 limits.append(self._hung_up + _EXIT_LIMIT)
@@ -702,6 +825,10 @@ class HostSim:
         """Act on a passed time limit. True if the app is to be killed."""
         if self._closing is None and now - self._last_input >= self._idle_limit():
             self._idle_closed = True
+            self._begin_close()
+        kept = self._card_going is not None and now - self._card_going >= _RELEASE_LIMIT
+        if self._closing is None and kept:
+            self._card_kept = True
             self._begin_close()
         # Once closing, only the time since then counts.
         if self._closing is not None:
@@ -874,6 +1001,8 @@ class HostSim:
             if self._sound is not None:
                 os.close(self._sound)
                 self._sound = None
+            if self._card_host is not None:
+                _end_card_host(self._card_host)
             for number in (
                 wake,
                 self._wake_read,
@@ -892,6 +1021,22 @@ def _readable(number, timeout=0):
     poller = select.poll()
     poller.register(number, select.POLLIN)
     return bool(poller.poll(timeout * 1000))
+
+
+def _card_name(folder):
+    """What the card's program knows this folder by."""
+    return str(zlib.crc32(os.fsencode(folder)))
+
+
+def _end_card_host(process):
+    """It ends with its input."""
+    process.stdin.close()
+    try:
+        process.wait(_END_LIMIT)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+    process.stdout.close()
 
 
 def _hung_up(sock):

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from mogrix.y2.bundle import BundleError, make_run
-from tests.y2.test_recipe import BAD_OPENS, GOOD_OPENS
+from tests.y2.test_recipe import BAD_OPENS, BAD_READS, GOOD_OPENS
 
 STUB = (
     b"#!/bin/sh\n"
@@ -186,6 +186,15 @@ def test_bundle_opens_has_the_rules_of_the_recipe(staged, key, tmp_path):
     for value in GOOD_OPENS:
         data = build(staged, key, tmp_path, opens=value).path.read_bytes()
         assert manifest_of(data)["opens"] == value
+
+
+def test_bundle_reads_the_card_or_nothing(staged, key, tmp_path):
+    for value in BAD_READS:
+        with pytest.raises(BundleError, match="manifest 'reads' must be sd"):
+            build(staged, key, tmp_path, reads=value)
+        assert not (tmp_path / "game.run").exists()
+    data = build(staged, key, tmp_path, reads="sd").path.read_bytes()
+    assert manifest_of(data)["reads"] == "sd"
 
 
 # The payload

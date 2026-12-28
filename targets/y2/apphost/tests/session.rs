@@ -1,13 +1,16 @@
 //! Runs apps in a `Session`: `mogrix-testapp`, and short Python peers where a
 //! test needs exact control of what an app does.
 
+use mogrix_apphost::card::Card;
+use mogrix_apphost::files::Files;
 use mogrix_apphost::proto::ProtoError;
 use mogrix_apphost::session::{Event, Fault, Key, Reason, Session};
 use mogrix_apphost::spawn::SpawnSpec;
+use mogrix_apphost::sys;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::sleep;
@@ -99,6 +102,7 @@ fn spec(folder: &Folder, program: &str, args: &[&str]) -> SpawnSpec {
         user: None,
         max_processes: None,
         sound: false,
+        reads: false,
         document: None,
     }
 }
@@ -150,6 +154,89 @@ fn an_app_of_our_own_reads_its_document() {
     let events = to_the_end(&mut session);
     assert_eq!(events, [Event::Ended(Reason::Exited(0))]);
     assert_eq!(folder.read("document"), "Chapter 1");
+}
+
+/// `reads` is an app as it should be, and `keeps` one that never lets go.
+#[test]
+fn an_app_of_our_own_reads_the_card() {
+    for mode in ["reads", "keeps"] {
+        let folder = Folder::new();
+        let sd = folder.0.join("sd");
+        fs::create_dir_all(sd.join("dir")).unwrap();
+        for n in 0..50 {
+            fs::write(sd.join(format!("{n:02}")), format!("track {n}")).unwrap();
+        }
+        let card = |id: &str| Card {
+            id: id.to_owned(),
+            root: sd.clone(),
+            mount: None,
+        };
+        let mut spec = spec(&folder, env!("CARGO_BIN_EXE_mogrix-testapp"), &[mode]);
+        spec.reads = true;
+        let mut session = Session::start(spec, Instant::now()).unwrap();
+        let files = Files::start(session.take_files().unwrap(), Some(card("one"))).unwrap();
+        greet(&mut session);
+        let read = || fs::read_to_string(folder.0.join("card")).unwrap_or_default();
+        let log = until("the files", || {
+            Some(read()).filter(|log| log.contains("held"))
+        });
+        assert!(log.starts_with("card one\nfile 00 7 track 0\n"), "{log}");
+        assert!(log.contains("\nfile 39 8 track 39\n") && log.ends_with("\nheld 40\n"));
+        assert!(
+            log.contains("\ndir dir\n") && !log.contains("track 40"),
+            "{log}"
+        );
+        assert!(!files.is_free());
+
+        files.card_going();
+        until("the news", || {
+            read().contains("\ncard_going\n").then_some(())
+        });
+        if mode == "keeps" {
+            sleep(SETTLE);
+            assert!(!files.is_free(), "it let go");
+        } else {
+            until("a free card", || files.is_free().then_some(()));
+            files.card_here(card("two"));
+            until("the next", || read().contains("\ncard two\n").then_some(()));
+            files.card_gone();
+            until("the news", || {
+                read().contains("\ncard_gone\n").then_some(())
+            });
+        }
+        // It runs on, and ends as asked.
+        assert_eq!(
+            session.poll(Instant::now()).last().copied().filter(is_end),
+            None
+        );
+        session.close(Instant::now());
+        let events = to_the_end(&mut session);
+        assert_eq!(events.last(), Some(&Event::Ended(Reason::Exited(0))));
+    }
+}
+
+fn is_end(event: &Event) -> bool {
+    matches!(event, Event::Ended(_))
+}
+
+/// The host waits for `fd` alone, and must hear there of a card that is free.
+#[test]
+fn a_session_can_watch_another_file() {
+    let folder = Folder::new();
+    let silent = spec(&folder, "/bin/sleep", &["20"]);
+    let session = Session::start(silent, Instant::now()).unwrap();
+    let rings = |limit| {
+        let limit = Some(Duration::from_millis(limit));
+        sys::wait_readable(&[Some(session.fd())], limit).unwrap() == [true]
+    };
+    let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    session.watch(theirs.as_fd()).unwrap();
+    assert!(!rings(20));
+    std::io::Write::write_all(&mut ours, b"x").unwrap();
+    assert!(rings(5000), "it is not heard of");
+    drop(theirs);
+    // Another test that is just starting a program may have a copy for a moment.
+    until("rest", || (!rings(0)).then_some(()));
 }
 
 fn peer(folder: &Folder, body: &str) -> Session {

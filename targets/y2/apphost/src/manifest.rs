@@ -19,6 +19,8 @@ pub struct Manifest {
     pub key_file: Option<String>,
     /// The documents the app can be handed, one at a start.
     pub opens: Option<Opens>,
+    /// The app may read what is on the SD card.
+    pub reads: bool,
 }
 
 /// Which files an app can be handed.
@@ -83,6 +85,8 @@ pub enum ManifestError {
     BadOpensFolder,
     /// `opens.types` is not 1 to 16 different `[a-z0-9]{1,8}`.
     BadOpensTypes,
+    /// `reads` is not `sd`.
+    BadReads,
 }
 
 impl std::fmt::Display for ManifestError {
@@ -113,6 +117,7 @@ impl std::fmt::Display for ManifestError {
             BadKeyFile => f.write_str("the app's key file name is not valid"),
             BadOpensFolder => f.write_str("the app's document folder is not valid"),
             BadOpensTypes => f.write_str("the app's document types are not valid"),
+            BadReads => f.write_str("what the app wants to read is not valid"),
         }
     }
 }
@@ -154,6 +159,13 @@ struct KeyFileOnce {
 struct OpensOnce {
     #[serde(rename = "opens")]
     _opens: Option<serde::de::IgnoredAny>,
+}
+
+/// The same for `reads`.
+#[derive(serde::Deserialize)]
+struct ReadsOnce {
+    #[serde(rename = "reads")]
+    _reads: Option<serde::de::IgnoredAny>,
 }
 
 /// The same for what is in `opens`, which must be an object.
@@ -202,8 +214,12 @@ impl Manifest {
         if serde_json::from_slice::<OpensOnce>(bytes).is_err() {
             return Err(ManifestError::RepeatedField("opens"));
         }
-        let known =
-            |key: &str| matches!(key, "sound" | "key_file" | "opens") || REQUIRED.contains(&key);
+        if serde_json::from_slice::<ReadsOnce>(bytes).is_err() {
+            return Err(ManifestError::RepeatedField("reads"));
+        }
+        let known = |key: &str| {
+            matches!(key, "sound" | "key_file" | "opens" | "reads") || REQUIRED.contains(&key)
+        };
         if let Some(key) = obj.keys().find(|k| !known(k)) {
             return Err(ManifestError::UnknownField(key.clone()));
         }
@@ -289,6 +305,13 @@ impl Manifest {
             Some(_) => return Err(ManifestError::WrongType("opens")),
         };
 
+        let reads = match obj.get("reads") {
+            None => false,
+            Some(serde_json::Value::String(what)) if what == "sd" => true,
+            Some(serde_json::Value::String(_)) => return Err(ManifestError::BadReads),
+            Some(_) => return Err(ManifestError::WrongType("reads")),
+        };
+
         Ok(Manifest {
             schema: 1,
             id: id.to_string(),
@@ -303,6 +326,7 @@ impl Manifest {
             sound,
             key_file,
             opens,
+            reads,
         })
     }
 }

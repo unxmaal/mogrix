@@ -206,14 +206,14 @@ def test_recipe_opens_reaches_the_manifest(tmp_path, monkeypatch):
     ]
     app = {"id": "demo", "name": "Demo", "exec": "bin/demo"}
     opens = {"types": ["epub", "txt"], "folder": "Books"}
-    for asked in ({"key_file": "k", "opens": opens}, {}):
+    for asked in ({"key_file": "k", "opens": opens, "reads": "sd"}, {}):
         make(tmp_path, "demo", {"COPYING": "licence\n"}, steps, app=app | asked)
         assert recipe.load("demo").app.opens == asked.get("opens")
         build.build("demo", "host", say=lambda text: None)
         made = bundle.bundle_app("demo", say=lambda text: None)
         manifest = manifest_of(made.path)
         assert manifest.get("opens") == asked.get("opens")
-        after = ["exec", "key_file", "opens"] if asked else ["exec"]
+        after = ["exec", "key_file", "opens", "reads"] if asked else ["exec"]
         assert list(manifest)[7:] == [*after, "payload_size", "payload_sha256"]
         if asked:
             assert list(manifest["opens"]) == ["folder", "types"]
@@ -272,6 +272,29 @@ def test_opens_given_twice_is_refused(lines, field):
     app = "app:\n  id: demo\n  name: Demo\n  exec: bin/demo\n"
     write("demo", yaml.safe_dump(good()) + app + lines)
     refused("demo", field, "twice")
+
+
+BAD_READS = [None, True, "", "SD", "sd ", "internal", ["sd"], {"sd": True}]
+
+
+def test_recipe_reads_the_card():
+    app = {"id": "demo", "name": "Demo", "exec": "bin/demo"}
+    for asked in ({"reads": "sd"}, {}):
+        write("demo", good(app=app | asked))
+        assert recipe.load("demo").app.reads == asked.get("reads")
+
+
+@pytest.mark.parametrize("value", BAD_READS)
+def test_bad_reads_is_refused(value):
+    app = {"id": "demo", "name": "Demo", "exec": "bin/demo", "reads": value}
+    write("demo", good(app=app))
+    refused("demo", "'app.reads' must be sd or left out")
+
+
+def test_reads_given_twice_is_refused():
+    app = "app:\n  id: demo\n  name: Demo\n  exec: bin/demo\n"
+    write("demo", yaml.safe_dump(good()) + app + "  reads: x\n  reads: sd\n")
+    refused("demo", "'app.reads'", "twice")
 
 
 @pytest.mark.parametrize("text", ["- a list\n", "name: [\n"])

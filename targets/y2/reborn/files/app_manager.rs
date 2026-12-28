@@ -7,6 +7,7 @@
 //! `mogrix-appd` starts the apps, as Reborn is not root. Reborn starts them
 //! itself only while it still is root and there is no such launcher.
 use crate::app_documents::{Finder, Handed, Origin};
+use crate::app_files::CardAccess;
 use crate::app_guest::{AppGuest, Desk, Shared};
 use crate::app_input::{AppInput, Routed};
 use crate::app_installer::{self, Failure, Installer, LastJob, News, Places};
@@ -140,7 +141,9 @@ pub(crate) struct Running {
     /// The sound of an app that has some. Before the session, so that it stops
     /// first.
     desk: Option<Shared>,
-    session: Session,
+    /// What it has of the SD card, if it may read that.
+    pub(crate) card: Option<CardAccess>,
+    pub(crate) session: Session,
     /// When the newest picture came.
     taken: Option<Instant>,
     /// The renderer does not have the newest picture.
@@ -280,6 +283,8 @@ pub(crate) struct AppManager {
     /// Storage is to be looked in again. That waits while one is `unmounting`.
     pub(crate) look: bool,
     unmounting: bool,
+    /// The card is being repaired, or about to be.
+    pub(crate) repairing: bool,
     /// When to look again for a file that could not be checked, and how often
     /// that has been done.
     recheck: Option<Instant>,
@@ -334,6 +339,7 @@ impl AppManager {
             refresh: true,
             look: false,
             unmounting: false,
+            repairing: false,
             recheck: None,
             rechecks: 0,
             why: None,
@@ -456,6 +462,7 @@ impl AppManager {
                     id,
                     name: name.clone(),
                     desk,
+                    card: None,
                     session,
                     taken: None,
                     unpainted: false,
@@ -526,6 +533,7 @@ impl AppManager {
             socket,
             &manifest.id,
             manifest.sound,
+            manifest.reads,
             key.as_ref(),
             document,
             now,
@@ -572,6 +580,7 @@ impl AppManager {
             user: self.user,
             max_processes: self.user.map(|_| PROCESS_LIMIT),
             sound: app.manifest.sound,
+            reads: app.manifest.reads,
             document: None,
         })
     }
@@ -955,6 +964,7 @@ impl AppManager {
         log: &Observer,
     ) -> bool {
         let mut redraw = self.documents_pass(ui, m, now);
+        self.card_pass(m, now, log);
         let hidden = m.screen_off || dialog_open(ui, m);
         if self
             .running
@@ -1167,6 +1177,10 @@ impl AppManager {
         } else {
             interval
         };
+        let card = running.card.as_ref().filter(|_| !running.closing);
+        let interval = card
+            .and_then(|card| card.rest(now))
+            .map_or(interval, |rest| interval.min(rest));
         let rest = running.rest(now);
         if rest.is_zero() {
             (interval, Some(running.session.fd()))
@@ -1347,6 +1361,7 @@ impl Runtime {
         self.start_picked();
         self.start_admitted_app();
         self.apps.unmounting = self.storage_goes();
+        self.apps.repairing = self.card_repairs();
         let (ui, m, now) = (&mut self.ui, &mut self.model, Instant::now());
         let mut paint = self.graphics.as_mut().map(|graphics| {
             |picture: Option<&[u8]>| match picture {
@@ -1600,6 +1615,10 @@ mod keyfile_tests;
 #[cfg(test)]
 #[path = "app_documents_tests.rs"]
 mod documents_tests;
+
+#[cfg(test)]
+#[path = "app_files_tests.rs"]
+mod files_tests;
 
 #[cfg(test)]
 #[path = "app_loop_tests.rs"]

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, PipeReader, Read, Seek, SeekFrom};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::symlink;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -76,6 +76,7 @@ fn spec_for(folder: &Path, program: &str, args: &[&str]) -> SpawnSpec {
         user: None,
         max_processes: None,
         sound: false,
+        reads: false,
         document: None,
     }
 }
@@ -790,6 +791,55 @@ fn a_document_is_the_next_file() {
         let report = report_of(testapp(&folder.0), &folder);
         assert_only_files_0_to_4(&report, &folder.0);
         assert!(!report.iter().any(|line| line.contains("DOCUMENT")));
+    }
+}
+
+#[test]
+fn a_socket_for_the_card_is_the_last_file() {
+    for (sound, with_document, number) in [
+        (false, false, "5"),
+        (true, false, "6"),
+        (false, true, "6"),
+        (true, true, "7"),
+    ] {
+        let folder = Folder::new();
+        // With these held, the host's own numbers up to 9 are certainly in use.
+        let _low: Vec<File> = (0..7).map(|_| File::open("/dev/null").unwrap()).collect();
+        let _leaked = leak_a_file();
+        let path = folder.0.join("book");
+        fs::write(&path, "Chapter 1").unwrap();
+        let mut spec = testapp(&folder.0);
+        spec.sound = sound;
+        spec.reads = true;
+        if with_document {
+            spec.document = document("a.txt", File::open(&path).unwrap());
+        }
+        let mut app = spawn(spec).unwrap();
+        let files = app.take_files().expect("no socket for the card");
+        assert!(app.take_files().is_none());
+        finish_with_0(&mut app, &folder);
+        // Another test that is just starting a program may have a copy for a moment.
+        until("the socket's end", || {
+            let over = mogrix_apphost::sys::hung_up(files.as_fd()).unwrap();
+            over.then_some(())
+        });
+        let report = folder.read("report");
+        let report: Vec<String> = report.lines().map(str::to_owned).collect();
+        let open = files_of(&report);
+        let last: usize = number.parse().unwrap();
+        let expected: Vec<String> = (0..=last).map(|n| n.to_string()).collect();
+        assert!(open.keys().eq(&expected), "{open:?}");
+        assert!(open[number].starts_with("socket:") && open[number] != open["3"]);
+        assert_eq!(value_of_env(&report, "MOGRIX_FILES_FD"), number);
+
+        // An app without the line has none of it.
+        let mut app = spawn(testapp(&folder.0)).unwrap();
+        assert!(app.take_files().is_none());
+        finish_with_0(&mut app, &folder);
+        let report = folder.read("report");
+        let report: Vec<String> = report.lines().map(str::to_owned).collect();
+        assert_only_files_0_to_4(&report, &folder.0);
+        assert!(!report.iter().any(|line| line.contains("MOGRIX_FILES")));
     }
 }
 

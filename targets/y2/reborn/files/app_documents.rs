@@ -80,7 +80,7 @@ impl Origin {
 }
 
 /// The card that Reborn plays from. There is none while it is lent, or about to be.
-fn card(m: &AppModel) -> Option<&Source> {
+pub(crate) fn card(m: &AppModel) -> Option<&Source> {
     let mut sources = m.sources.iter();
     sources.find(|s| s.online && matches!(s.kind, MediaSource::SdCard(_)))
 }
@@ -449,16 +449,23 @@ fn unmounts(task: PlatformTask) -> Option<Place> {
 
 impl Runtime {
     /// Before a task that unmounts a storage: an app with a document from there is
-    /// closed first. Returns whether the task has to wait for that. It is then
-    /// queued, and `platform_tick` tries it again in each pass. An app is killed 2
-    /// seconds after it was asked to close, so that has an end.
+    /// closed first, and one that reads the card lets go of it. Returns whether the
+    /// task has to wait for that. It is then queued, and `platform_tick` tries it
+    /// again in each pass. An app is killed 2 seconds after it was asked to close,
+    /// so that has an end.
     pub(crate) fn app_makes_way(&mut self, task: PlatformTask) -> bool {
         let Some(place) = unmounts(task) else {
             return false;
         };
-        let asked = self.apps.running.as_ref().is_some_and(|app| app.closing);
+        let now = Instant::now();
+        let closing = self.apps.running.as_ref().is_some_and(|app| app.closing);
         let goes = |origin: &Origin| origin.place == place;
-        let open = self.apps.close_for(&mut self.ui, goes, Instant::now());
+        let open = self.apps.close_for(&mut self.ui, goes, now);
+        let (reads, told) = match place {
+            Place::Card => self.apps.card_goes(now),
+            Place::Internal => (false, false),
+        };
+        let (open, asked) = (open || reads, closing || told);
         self.settle_guest();
         if open && asked {
             // `queue_platform` would log it in each pass.
@@ -474,6 +481,12 @@ impl Runtime {
     pub(crate) fn storage_goes(&self) -> bool {
         let tasks = [self.queued_platform, self.model.platform.busy];
         tasks.into_iter().flatten().any(|t| unmounts(t).is_some())
+    }
+
+    /// Whether the card is being repaired, or about to be. It is still a source.
+    pub(crate) fn card_repairs(&self) -> bool {
+        let tasks = [self.queued_platform, self.model.platform.busy];
+        tasks.contains(&Some(PlatformTask::SdRepair))
     }
 
     /// Starts the app whose document has been opened, if the owner still waits for

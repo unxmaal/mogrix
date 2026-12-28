@@ -77,6 +77,7 @@ More for the app, all optional:
 | `sound: true` | A pipe for sound, `MOGRIX_SOUND_FD`: 16 bit, stereo, 44100 Hz. Reborn plays it. Also Play, Next and Previous. |
 | `key_file: some_name` | A file that the owner copies to Internal Storage, such as a login key, in `HOME`. No dot in the name. |
 | `opens: {folder: Books, types: [epub, txt]}` | One file that the owner picks from a list, open for reading: `MOGRIX_DOCUMENT_FD`, `MOGRIX_DOCUMENT_NAME`. |
+| `reads: sd` | The files on the SD card, read-only, asked for over a socket: [Reading the SD card](../../docs/y2/app-files.md). |
 
 The player refuses a bundle with a field that its image does not know yet, so an
 app with a new field needs a new image first.
@@ -180,7 +181,7 @@ The builds of different working copies share `/mnt/build/y2/prefix`. Set
 | `sdl_reader` | A program whose settings are kept and whose page view is new; `opens` |
 | `rockbox_*` | Plugins of another system, each as an app |
 | `sdl2` | A library with a driver of our own for this player |
-| `news`, `spotify` | Our own Rust programs, only built and packaged here |
+| `news`, `session`, `spotify` | Our own Rust programs, only built and packaged here |
 
 ## Changing Reborn
 

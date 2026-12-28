@@ -106,6 +106,7 @@ impl Launcher {
                 user: None,
                 max_processes: None,
                 sound: false,
+                reads: false,
                 document: None,
             })
             .unwrap()
@@ -295,6 +296,34 @@ fn an_app_starts_sounds_has_its_key_and_ends() {
     let warnings = key_warnings(&reborn);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("too long") && warnings[0].contains("clock"));
+}
+
+#[test]
+fn the_launcher_hands_an_app_its_socket_for_the_card() {
+    let mut reborn = player(false);
+    let _launcher = Launcher::start(&data(&reborn));
+    reborn.install(false, "exec \"$APP\" reads");
+    super::files_tests::wants_card(&reborn);
+    super::files_tests::put_card(&mut reborn, "uuid:one");
+    reborn.launch();
+    reborn.until("the files", |r| state(r, "card").contains("\nheld 1\n"));
+    assert!(state(&reborn, "card").contains("\nfile take 5 sound\n"));
+}
+
+/// With both, the card's socket comes after the sound.
+#[test]
+fn the_launcher_starts_an_app_with_sound_that_reads_the_card() {
+    let mut reborn = player(true);
+    let _launcher = Launcher::start(&data(&reborn));
+    let numbers = "echo \"$MOGRIX_SOUND_FD $MOGRIX_FILES_FD\" >\"$HOME/numbers\"";
+    reborn.install(true, &format!("{numbers}\nyes >&5 &\nexec \"$APP\" reads"));
+    super::files_tests::wants_card(&reborn);
+    super::files_tests::put_card(&mut reborn, "uuid:one");
+    reborn.launch();
+    reborn.until_app_sounds();
+    reborn.until("the files", |r| state(r, "card").contains("\nheld 1\n"));
+    assert_eq!(state(&reborn, "numbers"), "5 6\n");
+    assert!(reborn.rt.apps.app_open());
 }
 
 #[test]

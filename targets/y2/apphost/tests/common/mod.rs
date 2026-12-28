@@ -229,6 +229,8 @@ pub struct Player {
     pub connection: OwnedFd,
     pub host: OwnedFd,
     pub sound: PipeReader,
+    /// For an app that reads the card.
+    pub files: Option<OwnedFd>,
 }
 
 impl Player {
@@ -250,12 +252,25 @@ impl Player {
         key: Option<&File>,
         document: Option<(&str, &File)>,
     ) -> Player {
+        Player::ask_all(connection, id, sound, false, key, document)
+    }
+
+    /// Asks for an app, with a socket for the card too if it `reads`.
+    pub fn ask_all(
+        connection: OwnedFd,
+        id: &str,
+        sound: bool,
+        reads: bool,
+        key: Option<&File>,
+        document: Option<(&str, &File)>,
+    ) -> Player {
         let surface = Surface::new().unwrap();
         let (host, app) = sys::socket_pair().unwrap();
         let (read, write) = sys::sized_pipe(16 * 1024).unwrap();
         let start = Start {
             id: id.to_owned(),
             sound,
+            reads,
             key: key.is_some(),
             document: document.map(|(name, _)| name.to_owned()),
         };
@@ -263,6 +278,8 @@ impl Player {
         files.extend(sound.then(|| write.as_fd()));
         files.extend(key.map(AsFd::as_fd));
         files.extend(document.map(|(_, file)| file.as_fd()));
+        let (files_host, files_app) = sys::socket_pair().unwrap();
+        files.extend(reads.then(|| files_app.as_fd()));
         // The launcher may have refused the connection by now. Its answer is
         // then there to read all the same.
         match Request::start(start).send(connection.as_fd(), &files) {
@@ -273,6 +290,7 @@ impl Player {
             connection,
             host,
             sound: read,
+            files: reads.then_some(files_host),
         }
     }
 
