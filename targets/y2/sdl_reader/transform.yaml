@@ -1,0 +1,5 @@
+project: sdl_reader
+
+add_files:
+  - from: files
+    to: mogrix

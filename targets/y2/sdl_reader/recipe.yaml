@@ -1,0 +1,32 @@
+name: sdl_reader
+version: "20261222.ba8795d0"
+source: https://github.com/Helaas/SDLReader-brick/archive/ba8795d07f9e627f8bd03f51440ef3f40e1925b2.tar.gz
+sha256: 5d69624761d1c10de0222c061069d02028ba463c61b075ff95566ea5a436dbad
+# The AGPL, and the fonts' licences. MuPDF's and Nuklear's come with them.
+licenses:
+  - LICENSE
+  - fonts/LICENSES.md
+  - mogrix/NOTICE-fonts.txt
+needs: [sdl2, sdl2_ttf, mupdf, nuklear]
+steps:
+  - |
+    $CXX ${CPPFLAGS:-} $CXXFLAGS -O2 -std=c++17 -I"$PREFIX/include/SDL2" \
+      mogrix/main.cpp -L"$PREFIX/lib" $LDFLAGS -lSDL2 -o sdl_reader
+  - |
+    # The fonts are named as the settings list them.
+    fonts="$PREFIX/share/reader/fonts"
+    mkdir -p "$PREFIX/bin" "$fonts/bold"
+    cp sdl_reader "$PREFIX/bin/"
+    while read -r file name; do
+      cp "fonts/$file-Regular.ttf" "$fonts/$name.ttf"
+      cp "fonts/$file-Bold.ttf" "$fonts/bold/$name.ttf"
+    done <<EOF
+    Inter Inter
+    JetBrainsMono JetBrains Mono
+    NotoSerif_Condensed Noto Serif Condensed
+    Roboto Roboto
+    EOF
+app:
+  id: reader
+  name: Reader
+  exec: bin/sdl_reader

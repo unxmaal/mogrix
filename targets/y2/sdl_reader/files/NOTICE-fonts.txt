@@ -1,0 +1,14 @@
+The fonts in share/reader/fonts, all under the SIL Open Font License 1.1, whose
+text is in LICENSES.md:
+
+Inter: Copyright 2016 The Inter Project Authors
+  (https://github.com/rsms/inter)
+JetBrains Mono: Copyright 2020 The JetBrains Mono Project Authors
+  (https://github.com/JetBrains/JetBrainsMono)
+Noto Serif Condensed: Copyright 2022 The Noto Project Authors
+  (https://github.com/notofonts/latin-greek-cyrillic)
+Roboto: Copyright 2011 The Roboto Project Authors
+  (https://github.com/googlefonts/roboto-classic)
+
+LICENSES.md names the Apache License for Roboto, which held for older versions.
+The files here are version 3.009, which says it is under the Open Font License.
