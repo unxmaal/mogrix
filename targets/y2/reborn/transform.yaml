@@ -77,6 +77,11 @@ add_files:
   # The key file that an app names (task R31).
   - from: files/app_keyfile_tests.rs
     to: app/reborn/src/app_keyfile_tests.rs
+  # The documents that an app can be started with.
+  - from: files/app_documents.rs
+    to: app/reborn/src/app_documents.rs
+  - from: files/app_documents_tests.rs
+    to: app/reborn/src/app_documents_tests.rs
   # Apps that the launcher starts (IAK5).
   - from: files/app_launcher_tests.rs
     to: app/reborn/src/app_launcher_tests.rs
@@ -1130,12 +1135,26 @@ text_replacements:
                   return self.effect_inner(Effect::ScreenSleep);
               }
     expected_count: 1
+  # What unmounts a storage waits until no app has a document there. After the refusals, and
+  # before the card is taken from anybody else.
+  - file: app/reborn/src/runtime/effects/platform.rs
+    match: |2
+                  return Err(UNPLUG_FIRST.into());
+              }
+    replace: |2
+                  return Err(UNPLUG_FIRST.into());
+              }
+              if self.app_makes_way(task) {
+                  return Ok(());
+              }
+    expected_count: 1
   # And the module.
   - file: app/reborn/src/main.rs
     match: |
       mod app_input;
       mod app_installer;
     replace: |
+      mod app_documents;
       mod app_guest;
       mod app_input;
       mod app_installer;

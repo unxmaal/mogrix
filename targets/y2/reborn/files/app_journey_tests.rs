@@ -429,6 +429,14 @@ fn journey() {
     assert!(!reborn.saved().exists());
 }
 
+/// The files that this process has open.
+pub(super) fn open_paths() -> Vec<PathBuf> {
+    let open = fs::read_dir("/proc/self/fd").unwrap().flatten();
+    // One that is closed meanwhile has no path any more.
+    open.filter_map(|fd| fs::read_link(fd.path()).ok())
+        .collect()
+}
+
 /// What this process holds, and what is in its temporary folder.
 #[derive(Debug, PartialEq)]
 struct Held {

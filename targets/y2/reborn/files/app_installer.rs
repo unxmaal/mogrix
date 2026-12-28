@@ -333,6 +333,14 @@ impl Installer {
         &self.places.storage
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_storage(&mut self, storage: Vec<PathBuf>) {
+        let mut places = Places::clone(&self.places);
+        places.storage = storage;
+        self.places = Arc::new(places);
+        (self.worker, self.looking) = (None, false);
+    }
+
     pub(crate) fn launcher(&self) -> Option<&Path> {
         self.places.launcher.as_deref()
     }

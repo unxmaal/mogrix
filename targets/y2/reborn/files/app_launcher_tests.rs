@@ -14,7 +14,7 @@ use mogrix_apphost::spawn::{spawn, App, SpawnSpec};
 use mogrix_apphost::sys;
 use mogrix_apphost::testkit::{Builder, TestKey};
 use mogrix_apphost::wire::{Reason as Refusal, Refused};
-use reborn_core::{AppsRequest, Effect, PlaybackState, Screen};
+use reborn_core::{Action, AppsRequest, Effect, PlaybackState, Screen};
 use std::{
     fs, io,
     os::fd::AsFd,
@@ -295,6 +295,36 @@ fn an_app_starts_sounds_has_its_key_and_ends() {
     let warnings = key_warnings(&reborn);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("too long") && warnings[0].contains("clock"));
+}
+
+#[test]
+fn the_launcher_hands_an_app_its_document() {
+    let mut reborn = player(true);
+    let _launcher = Launcher::start(&data(&reborn));
+    let read = "cat \"/dev/fd/$MOGRIX_DOCUMENT_FD\" >\"$HOME/document\"";
+    reborn.install(true, &format!("{read}\n{SILENT}"));
+    let file = data(&reborn).join("apps/clock/1.0-00000000/app.json");
+    let manifest = fs::read_to_string(&file).unwrap();
+    let opens = r#"{"opens":{"folder":"Books","types":["epub"]},"#;
+    fs::write(file, manifest.replacen('{', opens, 1)).unwrap();
+    let books = data(&reborn).join("storage/Books");
+    fs::create_dir_all(&books).unwrap();
+    fs::write(books.join("Dune.epub"), "Arrakis").unwrap();
+
+    reborn.launch();
+    assert!(!reborn.rt.apps.app_open(), "started without a document");
+    let label = |r: &Reborn| Some(r.rt.ui.rows(&r.rt.model, &[]).first()?.label.clone());
+    reborn.until("the list", |r| label(r).as_deref() == Some("Dune"));
+    let rt = &mut reborn.rt;
+    let effect = rt.ui.model_action(&mut rt.model, Action::Select);
+    rt.effect(effect).unwrap();
+    reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
+    assert_eq!(state(&reborn, "document"), "Arrakis");
+    let open = super::app_journey_tests::open_paths();
+    assert!(
+        !open.iter().any(|path| path.starts_with(&books)),
+        "kept open"
+    );
 }
 
 #[test]
