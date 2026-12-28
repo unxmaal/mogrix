@@ -10,6 +10,7 @@ import zlib
 
 import pytest
 
+from mogrix.y2 import recipe
 from tests.y2.readerhelpers import (
     COLORS,
     FOOTER,
@@ -285,3 +286,32 @@ def test_a_file_without_a_known_ending(tmp_path):
     book.write_bytes(epub(tmp_path / "x.epub").read_bytes())
     with launch(tmp_path / "home", book) as sim:
         assert wait_page(sim).words.startswith("Chapter 1")
+
+
+def test_every_type_that_the_player_lists_opens(tmp_path):
+    """The player shows the files with these endings, and only those."""
+    words = "<p>one two three</p>"
+    page = f"<html><body>{words}</body></html>"
+    fb2 = (
+        '<?xml version="1.0"?><FictionBook '
+        'xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><body><section>'
+        f"{words}</section></body></FictionBook>"
+    )
+    make = {
+        "epub": lambda path: epub(path, body=[words]),
+        "fb2": lambda path: path.write_text(fb2),
+        "mobi": lambda path: mobi(path, page),
+        "pdf": pdf,
+        "prc": lambda path: mobi(path, page),
+        "text": lambda path: path.write_text("one two three"),
+        "txt": lambda path: path.write_text("one two three"),
+    }
+    opens = recipe.load("sdl_reader").app.opens
+    assert opens and opens["folder"] == "Books"
+    assert sorted(opens["types"]) == sorted(make)
+    for kind in opens["types"]:
+        path = tmp_path / f"Book.{kind}"
+        make[kind](path)
+        with launch(tmp_path / kind, path) as sim:
+            start = "p0l0 of" if kind == "pdf" else "one two three"
+            assert wait_page(sim).words.startswith(start), kind

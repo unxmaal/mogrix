@@ -56,6 +56,10 @@ def test_the_bundle_holds_what_it_needs_and_no_more(bundle):
         "reader", "Reader", "armv7hf"
     )
     assert "sound" not in manifest
+    assert manifest["opens"] == {
+        "folder": "Books",
+        "types": ["epub", "fb2", "mobi", "pdf", "prc", "text", "txt"],
+    }
     found = files(app)
     texts = {name for name in found if name.startswith("licenses/")}
     fonts = {f"share/reader/fonts/{name}.ttf" for name in FONTS}
