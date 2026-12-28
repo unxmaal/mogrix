@@ -486,7 +486,7 @@ impl AppManager {
             self.key_trouble = Some((manifest.id.clone(), error.to_string()));
             None
         });
-        Session::ask(socket, &manifest.id, manifest.sound, key.as_ref(), now)
+        Session::ask(socket, &manifest.id, manifest.sound, key.as_ref(), None, now)
             .map_err(Trouble::NoLauncher)
     }
 
@@ -516,6 +516,7 @@ impl AppManager {
             user: self.user,
             max_processes: self.user.map(|_| PROCESS_LIMIT),
             sound: app.manifest.sound,
+            document: None,
         })
     }
 

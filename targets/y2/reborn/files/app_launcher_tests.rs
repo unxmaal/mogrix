@@ -106,6 +106,7 @@ impl Launcher {
                 user: None,
                 max_processes: None,
                 sound: false,
+                document: None,
             })
             .unwrap()
         };

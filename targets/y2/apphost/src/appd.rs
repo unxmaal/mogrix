@@ -418,6 +418,7 @@ impl Launcher {
             user,
             max_processes: self.config.max_processes,
             sound: start.sound,
+            document: None,
         };
         let ends = Ends {
             socket: handed.socket.as_fd(),

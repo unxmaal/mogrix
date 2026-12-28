@@ -239,6 +239,17 @@ impl Player {
     }
 
     pub fn ask_on(connection: OwnedFd, id: &str, sound: bool, key: Option<&File>) -> Player {
+        Player::ask_with(connection, id, sound, key, None)
+    }
+
+    /// Asks for an app, with a document of this name too.
+    pub fn ask_with(
+        connection: OwnedFd,
+        id: &str,
+        sound: bool,
+        key: Option<&File>,
+        document: Option<(&str, &File)>,
+    ) -> Player {
         let surface = Surface::new().unwrap();
         let (host, app) = sys::socket_pair().unwrap();
         let (read, write) = sys::sized_pipe(16 * 1024).unwrap();
@@ -246,10 +257,12 @@ impl Player {
             id: id.to_owned(),
             sound,
             key: key.is_some(),
+            document: document.map(|(name, _)| name.to_owned()),
         };
         let mut files = vec![app.as_fd(), surface.fd()];
         files.extend(sound.then(|| write.as_fd()));
         files.extend(key.map(AsFd::as_fd));
+        files.extend(document.map(|(_, file)| file.as_fd()));
         // The launcher may have refused the connection by now. Its answer is
         // then there to read all the same.
         match Request::start(start).send(connection.as_fd(), &files) {

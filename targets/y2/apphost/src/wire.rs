@@ -72,6 +72,9 @@ pub struct Start {
     pub id: String,
     pub sound: bool,
     pub key: bool,
+    /// The name of the document that comes with it, never a path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +241,7 @@ pub struct Handed {
     pub frame: OwnedFd,
     pub sound: Option<OwnedFd>,
     pub key: Option<File>,
+    pub document: Option<File>,
 }
 
 impl Handed {
@@ -275,6 +279,7 @@ impl Handed {
             frame,
             sound,
             key,
+            document: None,
         })
     }
 }

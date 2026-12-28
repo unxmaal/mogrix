@@ -5,7 +5,7 @@
 
 use crate::client::{Connection, Heard};
 use crate::proto::{FromApp, ProtoError, ToApp};
-use crate::spawn::{spawn, App, HostEnds, Process, SpawnSpec};
+use crate::spawn::{spawn, App, Document, HostEnds, Process, SpawnSpec};
 use crate::sys;
 use crate::wire::{self, Answer, End, Request};
 use std::fs::File;
@@ -263,6 +263,7 @@ impl Session {
         id: &str,
         sound: bool,
         key: Option<&File>,
+        _document: Option<&Document>,
         now: Instant,
     ) -> io::Result<Session> {
         // The app's ends are closed here on return. Until the launcher has taken
@@ -272,6 +273,7 @@ impl Session {
             id: id.to_owned(),
             sound,
             key: key.is_some(),
+            document: None,
         };
         let mut files = vec![given.socket.as_fd(), ends.surface.fd()];
         files.extend(given.sound.as_ref().map(AsFd::as_fd));

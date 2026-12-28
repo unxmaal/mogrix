@@ -312,6 +312,94 @@ fn a_key_is_handed_over_from_its_start() {
     Player::start(&folder.socket(), "key");
 }
 
+const OPENS: &str = r#","opens":{"folder":"Books","types":["epub","txt"]}"#;
+
+/// Writes a document and opens it as the player does, then moves on to its end.
+/// The place where it is read is shared with the player.
+fn write_document(folder: &Folder, contents: &str) -> File {
+    fs::write(folder.0.join("book"), contents).unwrap();
+    let mut file = File::open(folder.0.join("book")).unwrap();
+    file.seek(SeekFrom::End(0)).unwrap();
+    file
+}
+
+#[test]
+fn a_document_is_handed_over_as_the_next_file() {
+    let folder = Folder::new();
+    folder.install_testapp("plain", OPENS, "report");
+    folder.install_testapp("sound", &format!("{SOUND}{KEY}{OPENS}"), "report");
+    let _launcher = Launcher::start(folder.config());
+    let book = write_document(&folder, "Chapter 1");
+    let path = folder.0.join("book");
+    let key = write_key(&folder, b"secret");
+    for (id, sound, key, number) in [("plain", false, None, 5), ("sound", true, Some(&key), 6)] {
+        for name in [Some("\u{c9}t\u{e9} = $1.EPUB"), None] {
+            let document = name.map(|name| (name, &book));
+            let player = Player::ask_with(connect(&folder.socket()), id, sound, key, document);
+            player.expect_started();
+            assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(0))));
+            let home = folder.home(id);
+            let report = fs::read_to_string(home.join("report")).unwrap();
+            let lines = |start: &str| -> Vec<&str> {
+                let lines = report.lines().filter(|line| line.starts_with(start));
+                lines.collect()
+            };
+            let files = number + usize::from(name.is_some());
+            assert_eq!(lines("fd ").len(), files, "{report}");
+            let mut variables = lines("env MOGRIX_DOCUMENT");
+            variables.sort();
+            let Some(name) = name else {
+                assert!(variables.is_empty(), "{variables:?}");
+                assert!(!home.join("document").exists());
+                continue;
+            };
+            assert_eq!(
+                variables,
+                [
+                    format!("env MOGRIX_DOCUMENT_FD={number}"),
+                    format!("env MOGRIX_DOCUMENT_NAME={name}"),
+                ]
+            );
+            let last = format!("fd {number} {}", path.display());
+            assert!(report.lines().any(|line| line == last), "{report}");
+            let read = fs::read_to_string(home.join("document")).unwrap();
+            assert_eq!(read, "Chapter 1");
+            fs::remove_file(home.join("document")).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_document_must_be_in_the_manifest() {
+    let folder = Folder::new();
+    folder.install("plain", KEY, "exit 0");
+    folder.install("reader", &format!("{KEY}{OPENS}"), "exit 0");
+    let _launcher = Launcher::start(folder.config());
+    let book = write_document(&folder, "Chapter 1");
+    let key = write_key(&folder, b"secret");
+    let long = format!("{}.txt", "a".repeat(252));
+    for (id, name) in [
+        ("plain", "a.txt"),
+        ("reader", "a.pdf"),
+        ("reader", "txt"),
+        ("reader", ""),
+        ("reader", "../a.txt"),
+        ("reader", "/a.txt"),
+        ("reader", "a\n.txt"),
+        ("reader", "a\0.txt"),
+        ("reader", &long),
+    ] {
+        let peer = connect(&folder.socket());
+        let player = Player::ask_with(peer, id, false, Some(&key), Some((name, &book)));
+        assert_eq!(
+            refusal(player.answer()),
+            Reason::NotInManifest,
+            "{id} {name:?}"
+        );
+    }
+    assert!(!folder.0.join("apps/state").exists(), "a folder was made");
+}
+
 #[test]
 fn an_app_starts_without_a_key_that_is_too_long() {
     let folder = Folder::new();

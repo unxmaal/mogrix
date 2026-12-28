@@ -10,6 +10,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::ExitStatus;
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 /// The most of an app's output that is kept.
@@ -47,6 +48,15 @@ pub struct SpawnSpec {
     /// The app is given a pipe to write its sound to, as descriptor 5, which
     /// `MOGRIX_SOUND_FD` names: S16LE, stereo, 44100 Hz, no header.
     pub sound: bool,
+    /// The file the app is handed, as the first descriptor after those above.
+    pub document: Option<Document>,
+}
+
+/// A file that an app is handed.
+#[derive(Debug, Clone)]
+pub struct Document {
+    pub name: String,
+    pub file: Arc<File>,
 }
 
 /// The app's ends of what its host made for it.

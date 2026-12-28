@@ -66,6 +66,7 @@ fn alone(name: &str, test: fn()) {
         user: None,
         max_processes: None,
         sound: false,
+        document: None,
     };
     let mut child = {
         let _starting = starting();
