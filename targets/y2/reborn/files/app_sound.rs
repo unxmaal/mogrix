@@ -510,6 +510,12 @@ impl AppPlayer {
         self.last_sound().is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn stop_output(&self) {
+        let playback = self.playback.as_ref().expect("an output");
+        playback.stop_output(self.generation);
+    }
+
     /// `quiet`, and the device is free when this returns, for which it waits as
     /// long as a change of track may.
     pub(crate) fn release(&mut self, now: Instant) -> Result<(), String> {

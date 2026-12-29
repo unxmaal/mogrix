@@ -1084,3 +1084,16 @@ fn a_car_is_told_of_the_app_and_its_pause_starts_nothing() {
     rig.reborn.until_over();
     assert_eq!(shown(&rig), None);
 }
+
+#[test]
+fn a_bluetooth_stream_that_does_not_come_back_waits_for_play() {
+    let mut rig = Rig::heard(At::Bluetooth);
+    rig.reborn.rt.apps.stop_output();
+    rig.until_quiets(1);
+    // As music says it: the app has no fault.
+    assert_eq!(rig.notice(), "Bluetooth sound stopped. Press Play.");
+    let shown = rig.reborn.rt.apps.for_car(Instant::now());
+    assert_eq!(shown, Some(View::other("Clock", false)));
+    rig.play_key();
+    rig.until_heard(2, At::Bluetooth);
+}
