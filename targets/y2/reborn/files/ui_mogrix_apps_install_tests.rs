@@ -27,6 +27,7 @@ fn file(id: &str, name: &str, version: &str) -> WaitingRow {
         version: version.into(),
         unchecked: false,
         size: 3_400_000,
+        may: String::new(),
     }
 }
 
@@ -182,6 +183,28 @@ fn waiting_file_is_listed_as_install_or_update() {
         "LBreakoutHD | 1.2.4",
     ];
     assert_eq!(rows(&ui, &m), expected);
+}
+
+#[test]
+fn confirmation_shows_what_the_app_may_do() {
+    let may = "Can use the network, read the SD card and open files in Books.";
+    let asks = |id: &str, name: &str| WaitingRow {
+        may: may.into(),
+        ..file(id, name, "1.3")
+    };
+    let waiting = [asks("chess", "Chess"), asks("lbreakouthd", "LBreakoutHD")];
+    for (name, title) in [
+        ("Chess", "Install This App?"),
+        ("LBreakoutHD", "Update This App?"),
+    ] {
+        let (mut ui, mut m) = on_apps(&[breakout()], &waiting);
+        focus(&mut ui, &mut m, name);
+        assert_eq!(press(&mut ui, &mut m), Effect::None);
+        for skin in skins() {
+            ui.skin = skin;
+            assert_drawn(&ui, &m, &[title, name, "Can use the network", "Books."]);
+        }
+    }
 }
 
 #[test]

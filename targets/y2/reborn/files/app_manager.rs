@@ -1595,9 +1595,9 @@ fn not_removed(ui: &mut Ui, id: &str, why: &Failure, log: &Observer) {
 fn waiting_row(file: Waiting) -> WaitingRow {
     let name = file.name();
     let unchecked = file.trust == Trust::Unchecked;
-    let (trusted, id, version) = match file.trust {
-        Trust::Trusted(manifest) => (true, manifest.id, manifest.version),
-        Trust::Untrusted | Trust::Unchecked => (false, String::new(), String::new()),
+    let (trusted, may, id, version) = match file.trust {
+        Trust::Trusted(manifest) => (true, manifest.may(), manifest.id, manifest.version),
+        Trust::Untrusted | Trust::Unchecked => Default::default(),
     };
     WaitingRow {
         path: file.path,
@@ -1607,6 +1607,7 @@ fn waiting_row(file: Waiting) -> WaitingRow {
         version,
         unchecked,
         size: file.size,
+        may,
     }
 }
 

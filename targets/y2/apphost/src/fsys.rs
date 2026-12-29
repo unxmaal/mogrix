@@ -102,16 +102,45 @@ pub(crate) fn own_folder(
     let before = folder.metadata()?.uid();
     if before != user.uid && before != 0 {
         // The folder itself comes last: cut short, the next start does it again.
-        own_content(path, user, &|uid| uid == before || app(uid))?;
+        own_content(path, before, user, app)?;
     }
     fchown(&folder, Some(user.uid), Some(user.gid))?;
     folder.set_permissions(Permissions::from_mode(mode))?;
     folder.sync_all()
 }
 
-/// Gives what is `theirs` below `folder` to `user`. What is someone else's stays so: a hard
-/// link could make it seem the app's.
-fn own_content(folder: &Path, user: User, theirs: &dyn Fn(u32) -> bool) -> io::Result<()> {
+/// Puts a copy that is `user`'s in place of the file at `path`, whose other names keep it.
+fn own_copy(path: &Path, user: User) -> io::Result<()> {
+    let mut from = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    let mode = from.metadata()?.permissions().mode() & 0o777;
+    let beside = path.with_file_name(".mogrix-copy");
+    match fs::remove_file(&beside) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut to = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&beside)?;
+    io::copy(&mut from, &mut to)?;
+    fchown(&to, Some(user.uid), Some(user.gid))?;
+    to.set_permissions(Permissions::from_mode(mode))?;
+    to.sync_all()?;
+    fs::rename(&beside, path)
+}
+
+/// Gives what `before` or a user that is `app`s' has below `folder` to `user`. What is someone
+/// else's stays so: a hard link could make it seem the app's.
+fn own_content(
+    folder: &Path,
+    before: u32,
+    user: User,
+    app: &dyn Fn(u32) -> bool,
+) -> io::Result<()> {
     let mut folders = vec![folder.to_owned()];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder)? {
@@ -121,7 +150,11 @@ fn own_content(folder: &Path, user: User, theirs: &dyn Fn(u32) -> bool) -> io::R
             if found.is_dir() {
                 folders.push(entry.path());
             }
-            if theirs(found.uid()) {
+            // A file with a second name may be another app's too, from when all shared one user.
+            let shared = !found.is_dir() && found.nlink() > 1;
+            if shared && found.is_file() && found.uid() == before {
+                own_copy(&entry.path(), user)?;
+            } else if !shared && (found.uid() == before || app(found.uid())) {
                 lchown(entry.path(), Some(user.uid), Some(user.gid))?;
             }
         }

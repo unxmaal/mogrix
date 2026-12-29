@@ -232,6 +232,56 @@ fn an_app_cannot_read_what_another_saved() {
     assert!(!folder.home("two").join("link").exists());
 }
 
+/// While all apps shared a user, one could give another's file a second name. With users of
+/// their own each has the file as it was, and neither loses it to the other.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn a_second_name_for_a_file_gives_nothing_away() {
+    for order in [["one", "two"], ["two", "one"]] {
+        let folder = prepare();
+        for id in ["one", "two"] {
+            folder.install(id, "", "cat \"$HOME\"/*.txt >\"$HOME/seen\"");
+            fs::create_dir_all(folder.home(id)).unwrap();
+        }
+        let (one, two) = (folder.home("one"), folder.home("two"));
+        let outside = folder.0.join("outside");
+        fs::write(&outside, "the player's").unwrap();
+        fs::write(one.join("a.txt"), "score").unwrap();
+        for path in [&one, &two, &one.join("a.txt")] {
+            chown(path, Some(SHARED), Some(SHARED)).unwrap();
+        }
+        chown(&outside, Some(PLAYER), Some(PLAYER)).unwrap();
+        for path in [&outside, &one.join("a.txt")] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        fs::hard_link(one.join("a.txt"), one.join("b.txt")).unwrap();
+        fs::hard_link(one.join("a.txt"), two.join("a.txt")).unwrap();
+        fs::hard_link(&outside, two.join("outside")).unwrap();
+
+        let _launcher = Launcher::start(config(&folder));
+        let mut users = Vec::new();
+        for id in order {
+            let player = Player::start(&folder.socket(), id);
+            assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(0))));
+            users.push(fs::metadata(folder.home(id)).unwrap().uid());
+        }
+        assert_ne!(users[0], users[1]);
+        for (id, user) in order.into_iter().zip(users) {
+            let home = folder.home(id);
+            let expected = if id == "one" { "scorescore" } else { "score" };
+            assert_eq!(fs::read_to_string(home.join("seen")).unwrap(), expected);
+            let file = fs::metadata(home.join("a.txt")).unwrap();
+            assert_eq!(
+                (file.uid(), file.gid(), file.nlink()),
+                (user, user, 1),
+                "{id}"
+            );
+            assert_eq!(file.mode() & 0o7777, 0o600, "{id}");
+        }
+        assert_eq!(fs::metadata(&outside).unwrap().uid(), PLAYER);
+    }
+}
+
 /// What one app leaves running is ended before the next, though that is another user.
 #[test]
 #[ignore = "needs root in a container of its own"]

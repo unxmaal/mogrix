@@ -204,6 +204,21 @@ const ARCH: &str = "x86_64";
 const ARCH: &str = "armv7hf";
 
 impl Manifest {
+    /// What the app may do beyond what every app may, in one sentence for the owner. Empty
+    /// if that is nothing.
+    pub fn may(&self) -> String {
+        let network = self.network.then(|| "use the network".to_owned());
+        let reads = self.reads.then(|| "read the SD card".to_owned());
+        let opens = self.opens.as_ref();
+        let opens = opens.map(|opens| format!("open files in {}", opens.folder));
+        let may: Vec<String> = [network, reads, opens].into_iter().flatten().collect();
+        match may.split_last() {
+            None => String::new(),
+            Some((only, [])) => format!("Can {only}."),
+            Some((last, others)) => format!("Can {} and {last}.", others.join(", ")),
+        }
+    }
+
     /// Parses and checks manifest bytes. Trailing newlines are allowed.
     pub fn parse(bytes: &[u8]) -> Result<Manifest, ManifestError> {
         if bytes.len() > MAX_BYTES {

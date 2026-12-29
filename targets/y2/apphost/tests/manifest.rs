@@ -694,3 +694,35 @@ fn network_is_given_once() {
         Err(ManifestError::RepeatedField("network"))
     );
 }
+
+/// What the owner is told before an install.
+#[test]
+fn a_manifest_says_what_the_app_may_do() {
+    let books = json!({"folder": "Books", "types": ["txt"]});
+    let may = |fields: &[(&str, Value)]| {
+        let mut all = good();
+        for (name, value) in fields {
+            all[*name] = value.clone();
+        }
+        Manifest::parse(&bytes(&all)).unwrap().may()
+    };
+    let (network, reads) = (("network", json!(true)), ("reads", json!("sd")));
+    let opens = ("opens", books);
+    for (fields, expected) in [
+        (vec![], ""),
+        (vec![("sound", json!(true))], ""),
+        (vec![network.clone()], "Can use the network."),
+        (vec![("key_file", json!("a_key"))], "Can use the network."),
+        (vec![reads.clone()], "Can read the SD card."),
+        (
+            vec![network.clone(), reads.clone()],
+            "Can use the network and read the SD card.",
+        ),
+        (
+            vec![network, reads, opens],
+            "Can use the network, read the SD card and open files in Books.",
+        ),
+    ] {
+        assert_eq!(may(&fields), expected);
+    }
+}

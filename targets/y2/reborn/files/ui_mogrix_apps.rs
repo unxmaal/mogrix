@@ -34,6 +34,8 @@ pub struct WaitingRow {
     pub unchecked: bool,
     /// The file's length in bytes.
     pub size: u64,
+    /// What the app may do that not every app may, in a sentence, or nothing.
+    pub may: String,
 }
 
 /// A file in storage that an app can be started with.
@@ -272,16 +274,18 @@ impl Question {
             Question::Install(file) => match apps.app(&file.id) {
                 Some(old) => (
                     "Update This App?",
-                    vec![
+                    [
                         version(&file.version),
                         format!("Installed: {}", old.version),
                         size(file.size),
-                    ],
+                        file.may.clone(),
+                    ]
+                    .into(),
                     ["Cancel", "Update"],
                 ),
                 None => (
                     "Install This App?",
-                    vec![version(&file.version), size(file.size)],
+                    vec![version(&file.version), size(file.size), file.may.clone()],
                     ["Cancel", "Install"],
                 ),
             },
@@ -324,7 +328,7 @@ pub(crate) fn draw_question(c: &mut Canvas, ui: &Ui, m: &AppModel) -> bool {
     for line in text::wrap(Face::S15, question.name(), 300., 2) {
         lines.push((line, Face::S15, color::TEXT));
     }
-    for fact in &facts {
+    for fact in facts.iter().filter(|fact| !fact.is_empty()) {
         for line in text::wrap(Face::R13, fact, 300., 2) {
             lines.push((line, Face::R13, color::MUTED));
         }

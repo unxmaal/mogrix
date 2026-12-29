@@ -690,6 +690,7 @@ fn waiting_files_reach_the_ui() {
         version: "1".into(),
         unchecked: false,
         size,
+        may: String::new(),
     };
     // Nothing that an unsigned file says of itself is shown.
     let unsigned = WaitingRow {
