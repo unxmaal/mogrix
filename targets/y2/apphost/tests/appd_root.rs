@@ -17,7 +17,7 @@ use mogrix_apphost::testkit::{Builder, TestKey};
 use mogrix_apphost::wire::{Answer, End, Reason, Remove, Request};
 use std::fs::{self, File};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{chown, lchown, symlink, MetadataExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -129,6 +129,48 @@ fn an_app_runs_as_990_with_its_key() {
 }
 
 /// The app has no rights on the card, and the launcher does not look at it.
+/// A later image may give each app a user of its own. The one before it must still find what
+/// was saved when the owner goes back.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn what_another_user_saved_for_the_app_is_its_own_again() {
+    const OTHER: u32 = 20_001;
+    let folder = prepare();
+    folder.install("app", "", "cat \"$HOME/songs/token\" >\"$HOME/seen\"");
+    let home = folder.home("app");
+    fs::create_dir_all(home.join("songs/deep")).unwrap();
+    fs::write(home.join("songs/token"), "secret").unwrap();
+    fs::write(home.join("songs/deep/one"), "a song").unwrap();
+    let outside = folder.0.join("outside");
+    fs::write(&outside, "not the app's").unwrap();
+    symlink(&outside, home.join("link")).unwrap();
+    // The app's folder and all in it, but for one file that root put there.
+    fs::write(home.join("root"), "").unwrap();
+    for name in ["songs/token", "songs/deep/one", "songs/deep", "songs", "link", ""] {
+        let path = home.join(name);
+        if !path.is_symlink() {
+            let mode = if path.is_dir() { 0o700 } else { 0o600 };
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        lchown(&path, Some(OTHER), Some(OTHER)).unwrap();
+    }
+
+    let _launcher = Launcher::start(config(&folder));
+    let player = Player::ask_with(connect(&folder.socket()), "app", false, None, None);
+    player.expect_started();
+    assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(0))));
+    assert_eq!(fs::read(home.join("seen")).unwrap(), b"secret");
+    let owner = |path: &Path| {
+        let found = fs::symlink_metadata(path).unwrap();
+        (found.uid(), found.gid())
+    };
+    for name in ["", "songs", "songs/token", "songs/deep", "songs/deep/one", "link"] {
+        assert_eq!(owner(&home.join(name)), (APP, APP), "{name}");
+    }
+    assert_eq!(owner(&outside), (0, 0));
+    assert_eq!(owner(&home.join("root")), (0, 0));
+}
+
 #[test]
 #[ignore = "needs root in a container of its own"]
 fn an_app_from_a_package_reads_a_card_that_it_cannot_open() {
