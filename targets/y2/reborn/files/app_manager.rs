@@ -1153,12 +1153,17 @@ impl AppManager {
             .borrow_mut()
             .player
             .as_mut()
-            .map(|p| p.tick(now, output));
-        let Some(Err(error)) = played else {
+            .map(|p| p.tick(now, output).map_err(|e| (e, p.output_stopped())));
+        let Some(Err((error, stopped))) = played else {
             return false;
         };
         running.quiet(now);
-        ui.flash(format!("{} has no sound: {error}", running.name));
+        ui.flash(if stopped {
+            // No fault of the app: it waits for Play, as music does.
+            error.clone()
+        } else {
+            format!("{} has no sound: {error}", running.name)
+        });
         let (message, fields) = ("An app's sound failed", json!({"why": error}));
         log.emit(Level::Warn, "audio", "app_sound", message, None, fields);
         true

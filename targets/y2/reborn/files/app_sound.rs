@@ -510,6 +510,12 @@ impl AppPlayer {
         self.last_sound().is_some()
     }
 
+    /// Whether the far side ended the Bluetooth stream, and it did not come back.
+    pub(crate) fn output_stopped(&self) -> bool {
+        let playback = self.playback.as_ref();
+        playback.is_some_and(|playback| playback.output_stopped(self.generation))
+    }
+
     #[cfg(test)]
     pub(crate) fn stop_output(&self) {
         let playback = self.playback.as_ref().expect("an output");
