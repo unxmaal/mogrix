@@ -524,11 +524,13 @@ fn run(mode: Mode) -> io::Result<()> {
 /// nothing where it is allowed.
 fn calls() -> io::Result<()> {
     let mut lines = String::new();
-    let mut note = |name: &str, failed: bool| {
-        let error = if failed {
-            io::Error::last_os_error().raw_os_error().unwrap_or(-1)
-        } else {
-            0
+    let none: libc::c_long = 0;
+    let mut ask = |name: &str, call: libc::c_long, [first, second]: [libc::c_long; 2]| {
+        // SAFETY: every pointer among the arguments is null, which the kernel refuses. A
+        // socket that opens is closed when this ends.
+        let error = match unsafe { libc::syscall(call, first, second, none, none, none, none) } {
+            -1 => io::Error::last_os_error().raw_os_error().unwrap_or(-1),
+            _ => 0,
         };
         lines.push_str(&format!("{name} {error}\n"));
     };
@@ -541,11 +543,12 @@ fn calls() -> io::Result<()> {
         ("bluetooth", libc::AF_BLUETOOTH),
     ] {
         let kind = libc::SOCK_DGRAM | libc::SOCK_CLOEXEC;
-        // SAFETY: socket takes only integers. What it opens is closed when this ends.
-        let answer = unsafe { libc::socket(family, kind, 0) };
-        note(&format!("socket-{name}"), answer == -1);
+        ask(
+            &format!("socket-{name}"),
+            libc::SYS_socket,
+            [family as libc::c_long, kind as libc::c_long],
+        );
     }
-    let none: libc::c_long = 0;
     for (name, call, first) in [
         // Of a process that is not there.
         ("ptrace", libc::SYS_ptrace, 16),
@@ -565,9 +568,7 @@ fn calls() -> io::Result<()> {
         ("quotactl", libc::SYS_quotactl, none),
         ("adjtimex", libc::SYS_adjtimex, none),
     ] {
-        // SAFETY: every pointer among the arguments is null, which the kernel refuses.
-        let answer = unsafe { libc::syscall(call, first, none, none, none, none, none) };
-        note(name, answer == -1);
+        ask(name, call, [first, none]);
     }
     let home = std::env::var_os("HOME").ok_or(ErrorKind::NotFound)?;
     fs::write(Path::new(&home).join("calls"), lines)
