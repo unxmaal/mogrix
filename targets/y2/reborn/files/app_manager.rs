@@ -588,6 +588,7 @@ impl AppManager {
             max_processes: self.user.map(|_| PROCESS_LIMIT),
             sound: app.manifest.sound,
             reads: app.manifest.reads,
+            network: app.manifest.network,
             document: None,
         })
     }

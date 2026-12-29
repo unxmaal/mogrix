@@ -1,6 +1,7 @@
 //! Calls into the system for processes, sockets and memory: the host's side,
 //! and the side an app uses on what it inherited.
 
+use crate::filter::Filter;
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::io::{self, Read};
@@ -261,6 +262,8 @@ pub struct Exec<'a> {
     pub files: &'a [BorrowedFd<'a>],
     pub user: Option<(libc::uid_t, libc::gid_t)>,
     pub max_processes: Option<u32>,
+    /// It may use the network.
+    pub network: bool,
 }
 
 /// Copies are numbered from here, so that putting one on its number cannot
@@ -299,6 +302,7 @@ pub fn fork_exec(exec: &Exec<'_>) -> io::Result<libc::pid_t> {
     }
     let args = pointers(exec.args);
     let env = pointers(exec.env);
+    let filter = Filter::new(exec.network);
     // Both ends close on exec, so end of file means the program is running.
     let (mut failure, report) = io::pipe()?;
     let copy = high_copy(report.as_fd())?;
@@ -311,7 +315,7 @@ pub fn fork_exec(exec: &Exec<'_>) -> io::Result<libc::pid_t> {
     // async-signal-safe functions and never returns.
     let pid = check(unsafe { libc::fork() })?;
     if pid == 0 {
-        let errno = run_child(exec, &files, &args, &env, parent).to_ne_bytes();
+        let errno = run_child(exec, &files, &args, &env, &filter, parent).to_ne_bytes();
         // SAFETY: the buffer is valid for its length. _exit does not return.
         unsafe {
             libc::write(report.as_raw_fd(), errno.as_ptr().cast(), errno.len());
@@ -346,6 +350,7 @@ fn run_child(
     files: &[OwnedFd],
     args: &[*const libc::c_char],
     env: &[*const libc::c_char],
+    filter: &Filter,
     parent: libc::pid_t,
 ) -> libc::c_int {
     macro_rules! must {
@@ -418,6 +423,8 @@ fn run_child(
         if libc::getppid() != parent {
             libc::_exit(127);
         }
+        // Last, as it would also hold for what is done above.
+        must!(filter.install());
         libc::execve(exec.program.as_ptr(), args.as_ptr(), env.as_ptr());
     }
     errno()

@@ -433,6 +433,7 @@ impl Launcher {
             max_processes: self.config.max_processes,
             sound: start.sound,
             reads: start.reads,
+            network: app.manifest.network,
             document: document.map(|(file, name)| Document {
                 name,
                 file: Arc::new(file),

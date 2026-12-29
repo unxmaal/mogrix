@@ -21,6 +21,9 @@ pub struct Manifest {
     pub opens: Option<Opens>,
     /// The app may read what is on the SD card.
     pub reads: bool,
+    /// The app may use the network. One with a `key_file` may without asking: before
+    /// there was `network`, those were the apps that needed it.
+    pub network: bool,
 }
 
 /// Which files an app can be handed.
@@ -168,6 +171,13 @@ struct ReadsOnce {
     _reads: Option<serde::de::IgnoredAny>,
 }
 
+/// The same for `network`.
+#[derive(serde::Deserialize)]
+struct NetworkOnce {
+    #[serde(rename = "network")]
+    _network: Option<serde::de::IgnoredAny>,
+}
+
 /// The same for what is in `opens`, which must be an object.
 #[derive(serde::Deserialize)]
 struct InOpens<T> {
@@ -217,8 +227,12 @@ impl Manifest {
         if serde_json::from_slice::<ReadsOnce>(bytes).is_err() {
             return Err(ManifestError::RepeatedField("reads"));
         }
+        if serde_json::from_slice::<NetworkOnce>(bytes).is_err() {
+            return Err(ManifestError::RepeatedField("network"));
+        }
         let known = |key: &str| {
-            matches!(key, "sound" | "key_file" | "opens" | "reads") || REQUIRED.contains(&key)
+            matches!(key, "sound" | "key_file" | "opens" | "reads" | "network")
+                || REQUIRED.contains(&key)
         };
         if let Some(key) = obj.keys().find(|k| !known(k)) {
             return Err(ManifestError::UnknownField(key.clone()));
@@ -312,6 +326,12 @@ impl Manifest {
             Some(_) => return Err(ManifestError::WrongType("reads")),
         };
 
+        let network = match obj.get("network") {
+            None => key_file.is_some(),
+            Some(serde_json::Value::Bool(true)) => true,
+            Some(_) => return Err(ManifestError::WrongType("network")),
+        };
+
         Ok(Manifest {
             schema: 1,
             id: id.to_string(),
@@ -327,6 +347,7 @@ impl Manifest {
             key_file,
             opens,
             reads,
+            network,
         })
     }
 }

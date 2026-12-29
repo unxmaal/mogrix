@@ -38,6 +38,7 @@ class App:
     key_file: str | None = None  # a key the owner copies over, by file name
     opens: dict | None = None  # the documents it can be handed: folder and types
     reads: str | None = None  # "sd": it may read the SD card
+    network: bool = False  # it may use the network, as one with a key_file may
 
 
 @dataclass(frozen=True)
@@ -193,13 +194,15 @@ def load(name: str) -> Recipe:
         fields = data["app"]
         if not isinstance(fields, dict):
             fail("'app' must have the fields id, name and exec")
-        optional = ("sound", "key_file", "opens", "reads")
+        optional = ("sound", "key_file", "opens", "reads", "network")
         check_fields(fields, (*_APP_FIELDS, *optional), _APP_FIELDS, "app.")
         for path in (*((f,) for f in optional), ("opens", "folder"), ("opens", "types")):
             if _app_twice(source, *path):
                 fail(f"'app.{'.'.join(path)}' is given twice")
         if "sound" in fields and fields["sound"] is not True:
             fail("'app.sound' must be true or left out")
+        if "network" in fields and fields["network"] is not True:
+            fail("'app.network' must be true or left out")
         key_file = fields.get("key_file")
         if "key_file" in fields and not (
             isinstance(key_file, str) and re.fullmatch(KEY_FILE, key_file)
@@ -215,6 +218,7 @@ def load(name: str) -> Recipe:
             key_file=key_file,
             opens=fields.get("opens"),
             reads=fields.get("reads"),
+            network="network" in fields,
         )
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", app.id) or app.id in (
             "state", "y2player",

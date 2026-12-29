@@ -77,6 +77,7 @@ fn spec_for(folder: &Path, program: &str, args: &[&str]) -> SpawnSpec {
         max_processes: None,
         sound: false,
         reads: false,
+        network: false,
         document: None,
     }
 }
@@ -868,4 +869,55 @@ fn nothing_starts_with_a_bad_document() {
         assert_eq!(error.kind(), ErrorKind::InvalidInput, "{what}");
     }
     assert!(!folder.0.join("app.log").exists());
+}
+
+/// What the kernel answers the app, by name: 0, or the error's number.
+fn calls_of(folder: &Folder, network: bool) -> Vec<(String, i32)> {
+    let program = env!("CARGO_BIN_EXE_mogrix-testapp");
+    let mut app = spawn(SpawnSpec {
+        network,
+        ..spec_for(&folder.0, program, &["calls"])
+    })
+    .unwrap();
+    finish_with_0(&mut app, folder);
+    let line = |line: &str| {
+        let (name, error) = line.split_once(' ').unwrap();
+        (name.to_owned(), error.parse().unwrap())
+    };
+    folder.read("calls").lines().map(line).collect()
+}
+
+#[test]
+fn an_app_gets_on_the_network_only_if_it_asked() {
+    for network in [false, true] {
+        let folder = Folder::new();
+        let calls = calls_of(&folder, network);
+        let asked = if network { 0 } else { libc::EACCES };
+        for (name, expected) in [
+            ("socket-unix", 0),
+            ("socket-inet", asked),
+            ("socket-inet6", asked),
+            // Which addresses there are, for names to be looked up.
+            ("socket-netlink", asked),
+            // Everything on the wire, and other radios.
+            ("socket-packet", libc::EACCES),
+            ("socket-bluetooth", libc::EACCES),
+        ] {
+            let found = calls.iter().find(|(found, _)| found == name).unwrap();
+            assert_eq!(found.1, expected, "{name}, network {network}");
+        }
+    }
+}
+
+/// Asked for in a way that is answered with something else where it is allowed.
+#[test]
+fn what_no_app_needs_is_refused_by_the_kernel() {
+    let folder = Folder::new();
+    let calls = calls_of(&folder, true);
+    let other: Vec<_> = calls
+        .iter()
+        .filter(|(name, error)| !name.starts_with("socket-") && *error != libc::EPERM)
+        .collect();
+    assert_eq!(other, [] as [&(String, i32); 0]);
+    assert!(calls.len() > 12, "{calls:?}");
 }

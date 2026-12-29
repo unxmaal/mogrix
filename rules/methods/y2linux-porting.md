@@ -78,6 +78,11 @@ More for the app, all optional:
 | `key_file: some_name` | A file that the owner copies to Internal Storage, such as a login key, in `HOME`. No dot in the name. |
 | `opens: {folder: Books, types: [epub, txt]}` | One file that the owner picks from a list, open for reading: `MOGRIX_DOCUMENT_FD`, `MOGRIX_DOCUMENT_NAME`. |
 | `reads: sd` | The files on the SD card, read-only, asked for over a socket: [Reading the SD card](../../docs/y2/app-files.md). |
+| `network: true` | The network. An app with a `key_file` has it without asking. Any other gets "permission denied" for a socket that is not local. |
+
+Each app runs as a user of its own and cannot read what another has saved. It gets
+"operation not permitted" for what no app needs, such as `ptrace` and `mount`: the list
+is in `targets/y2/apphost/src/filter.rs`.
 
 The player refuses a bundle with a field that its image does not know yet, so an
 app with a new field needs a new image first.

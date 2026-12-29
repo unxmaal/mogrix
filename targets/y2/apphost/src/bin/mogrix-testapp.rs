@@ -17,6 +17,9 @@
 //! the start of buffer 0, sends HELLO and exits 0. If it was handed a document,
 //! what is still to be read of it goes to `$HOME/document`.
 //!
+//! `calls` asks the kernel for what an app may not have, writes what it was
+//! answered, 0 or the error's number, to `$HOME/calls`, and exits 0.
+//!
 //! Every mode but `freeze` appends each host message to `$HOME/messages`. All
 //! but `freeze` and `crash` exit 0 on CLOSE; all but `freeze`, `crash` and
 //! `fork` also exit 0 when the socket closes.
@@ -62,6 +65,7 @@ enum Mode {
     Sound,
     Reads,
     Keeps,
+    Calls,
 }
 
 impl Mode {
@@ -81,6 +85,7 @@ impl Mode {
             "sound" => Mode::Sound,
             "reads" => Mode::Reads,
             "keeps" => Mode::Keeps,
+            "calls" => Mode::Calls,
             _ => return None,
         })
     }
@@ -515,14 +520,71 @@ fn run(mode: Mode) -> io::Result<()> {
     )
 }
 
+/// Asks the kernel for what an app may not have. Each is asked for in a way that does
+/// nothing where it is allowed.
+fn calls() -> io::Result<()> {
+    let mut lines = String::new();
+    let mut note = |name: &str, failed: bool| {
+        let error = if failed {
+            io::Error::last_os_error().raw_os_error().unwrap_or(-1)
+        } else {
+            0
+        };
+        lines.push_str(&format!("{name} {error}\n"));
+    };
+    for (name, family) in [
+        ("unix", libc::AF_UNIX),
+        ("inet", libc::AF_INET),
+        ("inet6", libc::AF_INET6),
+        ("netlink", libc::AF_NETLINK),
+        ("packet", libc::AF_PACKET),
+        ("bluetooth", libc::AF_BLUETOOTH),
+    ] {
+        let kind = libc::SOCK_DGRAM | libc::SOCK_CLOEXEC;
+        // SAFETY: socket takes only integers. What it opens is closed when this ends.
+        let answer = unsafe { libc::socket(family, kind, 0) };
+        note(&format!("socket-{name}"), answer == -1);
+    }
+    let none: libc::c_long = 0;
+    for (name, call, first) in [
+        // Of a process that is not there.
+        ("ptrace", libc::SYS_ptrace, 16),
+        ("process_vm_readv", libc::SYS_process_vm_readv, none),
+        ("perf_event_open", libc::SYS_perf_event_open, none),
+        ("add_key", libc::SYS_add_key, none),
+        ("keyctl", libc::SYS_keyctl, none),
+        ("bpf", libc::SYS_bpf, 9999),
+        ("userfaultfd", libc::SYS_userfaultfd, 9999),
+        ("io_uring_setup", libc::SYS_io_uring_setup, none),
+        ("mount", libc::SYS_mount, none),
+        ("chroot", libc::SYS_chroot, none),
+        ("unshare", libc::SYS_unshare, none),
+        ("setns", libc::SYS_setns, -1),
+        ("open_tree", libc::SYS_open_tree, -1),
+        ("name_to_handle_at", libc::SYS_name_to_handle_at, -1),
+        ("quotactl", libc::SYS_quotactl, none),
+        ("adjtimex", libc::SYS_adjtimex, none),
+    ] {
+        // SAFETY: every pointer among the arguments is null, which the kernel refuses.
+        let answer = unsafe { libc::syscall(call, first, none, none, none, none, none) };
+        note(name, answer == -1);
+    }
+    let home = std::env::var_os("HOME").ok_or(ErrorKind::NotFound)?;
+    fs::write(Path::new(&home).join("calls"), lines)
+}
+
 fn main() -> ExitCode {
     let Some(mode) = std::env::args().nth(1).and_then(|name| Mode::parse(&name)) else {
         eprintln!(
-            "usage: mogrix-testapp good|crash|freeze|badmsg|nohello|fork|reuse|early|badbuffer|badversion|report|sound|reads|keeps"
+            "usage: mogrix-testapp good|crash|freeze|badmsg|nohello|fork|reuse|early|badbuffer|badversion|report|sound|reads|keeps|calls"
         );
         return ExitCode::from(2);
     };
-    match run(mode) {
+    match if mode == Mode::Calls {
+        calls()
+    } else {
+        run(mode)
+    } {
         Ok(()) => ExitCode::SUCCESS,
         // The host hanging up with messages still unread is also a closed socket.
         Err(error)

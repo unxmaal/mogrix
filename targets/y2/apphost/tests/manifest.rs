@@ -667,3 +667,30 @@ fn reads_is_given_once() {
         );
     }
 }
+
+/// Before there was `network`, the apps that needed it were those with a key.
+#[test]
+fn network_is_asked_for_or_comes_with_a_key() {
+    let network = |fields: &Value| Manifest::parse(&bytes(fields)).unwrap().network;
+    assert!(!network(&good()));
+    assert!(!network(&with("sound", json!(true))));
+    assert!(network(&with("network", json!(true))));
+    assert!(network(&with("key_file", json!("a_key"))));
+    for value in [json!(false), json!(null), json!("wifi"), json!(1)] {
+        assert_eq!(
+            refused(&with("network", value.clone())),
+            ManifestError::WrongType("network"),
+            "network {value}"
+        );
+    }
+}
+
+#[test]
+fn network_is_given_once() {
+    let whole = String::from_utf8(bytes(&good())).unwrap();
+    let twice = whole.replacen('{', r#"{"network":null,"network":true,"#, 1);
+    assert_eq!(
+        Manifest::parse(twice.as_bytes()),
+        Err(ManifestError::RepeatedField("network"))
+    );
+}

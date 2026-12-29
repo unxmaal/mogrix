@@ -53,6 +53,8 @@ pub struct SpawnSpec {
     /// The app is given a socket to ask for files on the SD card, as its last
     /// descriptor, which `MOGRIX_FILES_FD` names. `files` tells what is said.
     pub reads: bool,
+    /// The app may use the network.
+    pub network: bool,
     /// The file the app is handed as descriptor 5, or 6 with sound, which `MOGRIX_DOCUMENT_FD` says. `MOGRIX_DOCUMENT_NAME` has its name.
     pub document: Option<Document>,
 }
@@ -430,6 +432,7 @@ pub fn start(spec: &SpawnSpec, ends: &Ends<'_>) -> io::Result<Process> {
         files: &files,
         user: spec.user.map(|user| (user.uid, user.gid)),
         max_processes: spec.max_processes,
+        network: spec.network,
     })?;
 
     let mut process = Process {

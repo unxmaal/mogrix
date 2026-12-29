@@ -103,6 +103,7 @@ fn spec(folder: &Folder, program: &str, args: &[&str]) -> SpawnSpec {
         max_processes: None,
         sound: false,
         reads: false,
+        network: false,
         document: None,
     }
 }

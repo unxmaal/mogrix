@@ -197,6 +197,15 @@ def test_bundle_reads_the_card_or_nothing(staged, key, tmp_path):
     assert manifest_of(data)["reads"] == "sd"
 
 
+def test_bundle_network_is_true_or_nothing(staged, key, tmp_path):
+    for value in [False, 1, "true", None]:
+        with pytest.raises(BundleError, match="'network' must be true"):
+            build(staged, key, tmp_path, network=value)
+        assert not (tmp_path / "game.run").exists()
+    data = build(staged, key, tmp_path, network=True).path.read_bytes()
+    assert manifest_of(data)["network"] is True
+
+
 # The payload
 
 

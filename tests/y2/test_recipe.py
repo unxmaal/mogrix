@@ -225,14 +225,14 @@ def test_recipe_opens_reaches_the_manifest(tmp_path, monkeypatch):
     ]
     app = {"id": "demo", "name": "Demo", "exec": "bin/demo"}
     opens = {"types": ["epub", "txt"], "folder": "Books"}
-    for asked in ({"key_file": "k", "opens": opens, "reads": "sd"}, {}):
+    for asked in ({"key_file": "k", "opens": opens, "reads": "sd", "network": True}, {}):
         make(tmp_path, "demo", {"COPYING": "licence\n"}, steps, app=app | asked)
         assert recipe.load("demo").app.opens == asked.get("opens")
         build.build("demo", "host", say=lambda text: None)
         made = bundle.bundle_app("demo", say=lambda text: None)
         manifest = manifest_of(made.path)
         assert manifest.get("opens") == asked.get("opens")
-        after = ["exec", "key_file", "opens", "reads"] if asked else ["exec"]
+        after = ["exec", "key_file", "opens", "reads", "network"] if asked else ["exec"]
         assert list(manifest)[7:] == [*after, "payload_size", "payload_sha256"]
         if asked:
             assert list(manifest["opens"]) == ["folder", "types"]
@@ -294,6 +294,16 @@ def test_opens_given_twice_is_refused(lines, field):
 
 
 BAD_READS = [None, True, "", "SD", "sd ", "internal", ["sd"], {"sd": True}]
+
+
+def test_recipe_network():
+    app = {"id": "demo", "name": "Demo", "exec": "bin/demo"}
+    for asked in ({"network": True}, {}):
+        write("demo", good(app=app | asked))
+        assert recipe.load("demo").app.network is bool(asked)
+    for value in (None, False, 1, "wifi"):
+        write("demo", good(app=app | {"network": value}))
+        refused("demo", "'app.network' must be true or left out")
 
 
 def test_recipe_reads_the_card():
