@@ -200,3 +200,20 @@ fn a_covered_app_leaves_no_way_back() {
     ui.model_action(&mut m, Action::Back);
     assert_eq!(m.screen, Screen::Apps);
 }
+
+#[test]
+fn apps_and_a_running_app_never_give_way_to_now_playing() {
+    let hours = std::time::Duration::from_secs(36_000);
+    for (screen, leaves) in [
+        (Screen::Tracks, true),
+        (Screen::Apps, false),
+        (Screen::AppRunning, false),
+    ] {
+        let mut m = crate::tests::app(screen);
+        m.replace_queue(m.library.tracks.clone(), 0).unwrap();
+        m.playback = reborn_core::PlaybackState::Playing;
+        let mut ui = Ui::default();
+        assert_eq!(ui.return_to_playing(&mut m, hours), leaves, "{screen:?}");
+        assert_eq!(m.screen != screen, leaves);
+    }
+}
