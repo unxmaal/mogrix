@@ -146,7 +146,14 @@ fn what_another_user_saved_for_the_app_is_its_own_again() {
     symlink(&outside, home.join("link")).unwrap();
     // The app's folder and all in it, but for one file that root put there.
     fs::write(home.join("root"), "").unwrap();
-    for name in ["songs/token", "songs/deep/one", "songs/deep", "songs", "link", ""] {
+    for name in [
+        "songs/token",
+        "songs/deep/one",
+        "songs/deep",
+        "songs",
+        "link",
+        "",
+    ] {
         let path = home.join(name);
         if !path.is_symlink() {
             let mode = if path.is_dir() { 0o700 } else { 0o600 };
@@ -164,7 +171,14 @@ fn what_another_user_saved_for_the_app_is_its_own_again() {
         let found = fs::symlink_metadata(path).unwrap();
         (found.uid(), found.gid())
     };
-    for name in ["", "songs", "songs/token", "songs/deep", "songs/deep/one", "link"] {
+    for name in [
+        "",
+        "songs",
+        "songs/token",
+        "songs/deep",
+        "songs/deep/one",
+        "link",
+    ] {
         assert_eq!(owner(&home.join(name)), (APP, APP), "{name}");
     }
     assert_eq!(owner(&outside), (0, 0));

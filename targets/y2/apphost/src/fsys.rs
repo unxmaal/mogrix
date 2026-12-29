@@ -2,11 +2,11 @@
 
 use crate::spawn::User;
 use std::ffi::CString;
-use std::fs::{File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{fchown, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{fchown, lchown, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 fn c_path(path: &Path) -> io::Result<CString> {
@@ -69,15 +69,41 @@ impl Drop for Lock {
     }
 }
 
-/// Gives the folder at `path`, never what a link there leads to, to `user`.
+/// Gives the folder at `path`, never what a link there leads to, to `user`. If it was another
+/// user's, as after going back from a later image, so is all that this one had in it.
 pub(crate) fn own_folder(path: &Path, user: User, mode: u32) -> io::Result<()> {
     let folder = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
         .open(path)?;
+    let before = folder.metadata()?.uid();
+    if before != user.uid && before != 0 {
+        // The folder itself comes last: cut short, the next start does it again.
+        own_content(path, before, user)?;
+    }
     fchown(&folder, Some(user.uid), Some(user.gid))?;
     folder.set_permissions(Permissions::from_mode(mode))?;
     folder.sync_all()
+}
+
+/// Gives what `before` has below `folder` to `user`. What is someone else's stays so: a hard
+/// link could make it seem the app's.
+fn own_content(folder: &Path, before: u32, user: User) -> io::Result<()> {
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            // Neither this nor `lchown` follows a link.
+            let found = entry.metadata()?;
+            if found.is_dir() {
+                folders.push(entry.path());
+            }
+            if found.uid() == before {
+                lchown(entry.path(), Some(user.uid), Some(user.gid))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Swaps what two paths name, in one step.
