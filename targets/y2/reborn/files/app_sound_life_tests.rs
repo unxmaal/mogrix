@@ -599,7 +599,10 @@ fn music_after_an_app_is_watched_again() {
     let mut reborn = Reborn::playing();
     reborn.started(true, TONE);
     reborn.until_app_sounds();
-    reborn.rt.effect(Effect::MogrixApps(AppsRequest::Close)).unwrap();
+    reborn
+        .rt
+        .effect(Effect::MogrixApps(AppsRequest::Close))
+        .unwrap();
     reborn.until_over();
     reborn.rt.effect(Effect::TogglePlayback).unwrap();
     reborn.until_music();

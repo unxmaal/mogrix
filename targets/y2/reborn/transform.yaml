@@ -292,12 +292,7 @@ text_replacements:
     match: |2
           pub(crate) fn keep_home_focus(m: &mut AppModel, tracks: &[Track], effect: &Effect) {
     replace: |2
-          pub(crate) fn keep_home_focus(
-              m: &mut AppModel,
-              tracks: &[Track],
-              effect: &Effect,
-              ours: bool,
-          ) {
+          pub(crate) fn keep_home_focus(m: &mut AppModel, tracks: &[Track], effect: &Effect, ours: bool) {
     expected_count: 1
   - file: crates/reborn-ui/src/navigation.rs
     match: |2
@@ -310,6 +305,16 @@ text_replacements:
                   Self::keep_home_focus(m, tracks, &effect);
     replace: |2
                   Self::keep_home_focus(m, tracks, &effect, self.apps.any());
+    expected_count: 1
+
+  # Their page of the same key only where their apps are offered.
+  - file: crates/reborn-ui/src/apps_page.rs
+    match: |2
+              if is_page(key) {
+                  Self::go(m, Screen::SettingsSystem, key);
+    replace: |2
+              if is_page(key) && (key != APPS || apps(m).is_some()) {
+                  Self::go(m, Screen::SettingsSystem, key);
     expected_count: 1
 
   # The Apps screen (task R5): its tests borrow upstream's small test skin.

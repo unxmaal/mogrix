@@ -333,7 +333,8 @@ fn apps_row_shows_on_home_when_a_file_is_waiting() {
         focus(&mut ui, &mut m, "Settings");
         assert!(ui.set_waiting(&mut m, vec![waiting]));
         let mut expected = before.clone();
-        expected.insert(before.len() - 1, "Apps | ".into());
+        // Before Search and Settings, in the place Home has for it.
+        expected.insert(before.len() - 2, "Apps | ".into());
         assert_eq!(rows(&ui, &m), expected);
         assert_eq!(focused(&ui, &m), "Settings | ", "the same row in focus");
         ui.set_waiting(&mut m, vec![]);

@@ -139,7 +139,10 @@ fn select_starts_the_app_with_that_document() {
         id: "reader".into(),
         document: "/internal/Books/Emma.epub".into(),
     };
-    assert_eq!(ui.model_action(&mut m, Action::Select), Effect::MogrixApps(open));
+    assert_eq!(
+        ui.model_action(&mut m, Action::Select),
+        Effect::MogrixApps(open)
+    );
     // It has no menu.
     ui.model_action(&mut m, Action::ContextMenu);
     assert_eq!(m.navigation.modal, None);

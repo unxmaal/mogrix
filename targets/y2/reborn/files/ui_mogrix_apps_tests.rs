@@ -111,11 +111,17 @@ fn apps_can_be_moved_and_hidden_like_the_other_places() {
         ui.home_menu_places(m).iter().map(|(key, _)| *key).collect()
     };
     assert!(!places(&Ui::default(), &m).contains(&"apps"));
-    let at = places(&ui, &m).iter().position(|key| *key == "apps").unwrap();
+    let at = places(&ui, &m)
+        .iter()
+        .position(|key| *key == "apps")
+        .unwrap();
     Ui::go(&mut m, Screen::HomeMenu, "");
     m.navigation.focus = at;
     let row = &ui.rows(&m, &[])[at];
-    assert_eq!((row.key.as_str(), row.secondary.as_str()), ("home_show:apps", ""));
+    assert_eq!(
+        (row.key.as_str(), row.secondary.as_str()),
+        ("home_show:apps", "")
+    );
     ui.start_home_move(&m);
     for _ in 0..at {
         ui.model_action(&mut m, Action::NavigateUp);
