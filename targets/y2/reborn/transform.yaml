@@ -623,6 +623,17 @@ text_replacements:
                   rt.apps.input_reset(Instant::now());
     expected_count: 1
 
+  # A car hears of the app that has its buttons, not of the paused music.
+  - file: app/reborn/src/main_loop.rs
+    match: |2
+                      player.publish(&rt.model);
+    replace: |2
+                      match rt.apps.for_car(Instant::now()) {
+                          Some(view) => player.publish_view(view),
+                          None => player.publish(&rt.model),
+                      }
+    expected_count: 1
+
   # Sleep and shutdown for the running app (task R14).
   - file: app/reborn/src/runtime/idle.rs
     match: |2

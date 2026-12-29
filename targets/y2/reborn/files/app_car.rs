@@ -18,12 +18,24 @@ pub(crate) struct Car(Option<(bool, Instant)>);
 
 impl Car {
     /// `heard`: when the app was last heard.
-    pub(crate) fn plays(&self, _heard: Option<Instant>, _now: Instant) -> bool {
-        false
+    pub(crate) fn plays(&self, heard: Option<Instant>, now: Instant) -> bool {
+        let within = |at: Instant, limit| now.saturating_duration_since(at) < limit;
+        let heard = heard.filter(|&at| within(at, GAP));
+        match self.0 {
+            Some((true, at)) if within(at, LOAD) => true,
+            Some((false, at)) => heard.is_some_and(|heard| heard >= at + DRAIN),
+            _ => heard.is_some(),
+        }
     }
 
     /// The app gets this button, and played until now or not.
-    pub(crate) fn pressed(&mut self, _key: Key, _played: bool, _now: Instant) {}
+    pub(crate) fn pressed(&mut self, key: Key, played: bool, now: Instant) {
+        match key {
+            Key::PlayPause => self.0 = Some((!played, now)),
+            Key::Next | Key::Previous if played => self.0 = Some((true, now)),
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]

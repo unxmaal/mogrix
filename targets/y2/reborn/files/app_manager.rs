@@ -715,9 +715,20 @@ impl AppManager {
         Some(self.act(routed, now))
     }
 
-    /// A button of Bluetooth headphones, which see Reborn's paused music and so
-    /// may ask for either of Play and Pause. Returns whether it was for an app.
+    /// A button of a car or Bluetooth headphones. Returns whether it was for an app.
+    ///
+    /// An app has one key for play and pause: what it does already is not asked of it, or
+    /// a car's Pause would start it.
     pub(crate) fn remote(&mut self, request: RemoteAction, now: Instant) -> bool {
+        let wanted = match request {
+            RemoteAction::Play => Some(true),
+            RemoteAction::Pause => Some(false),
+            _ => None,
+        };
+        let desk = self.running.as_ref().and_then(|app| app.desk.as_ref());
+        if desk.is_some_and(|desk| wanted == Some(desk.borrow().plays(now))) {
+            return true;
+        }
         let action = match request {
             RemoteAction::Play | RemoteAction::Pause | RemoteAction::Toggle => Action::PlayPause,
             RemoteAction::Next => Action::NextTrack,
@@ -1070,8 +1081,10 @@ impl AppManager {
     }
 
     /// What a car or headphones are told while the media buttons are an app's.
-    pub(crate) fn for_car(&self, _now: Instant) -> Option<View> {
-        None
+    pub(crate) fn for_car(&self, now: Instant) -> Option<View> {
+        let app = self.running.as_ref()?;
+        let plays = app.desk.as_ref()?.borrow().plays(now);
+        Some(View::other(&app.name, plays))
     }
 
     /// Whether an app can be heard, which keeps the player awake as music does.
