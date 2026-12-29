@@ -335,7 +335,9 @@ fn the_main_loop_wakes_for_it() {
     lend_card(&mut reborn);
     reborn.rt.apps_pass();
     let end = Instant::now() + LIMIT;
-    while !ready(&reborn) {
+    // One that let go within that pass was heard in it, and wakes nothing.
+    let waits = |reborn: &Reborn| reborn.rt.apps.wait(LIMIT, Instant::now()).0 < LIMIT;
+    while waits(&reborn) && !ready(&reborn) {
         assert!(Instant::now() < end, "nothing wakes it");
         sleep(MS);
     }
