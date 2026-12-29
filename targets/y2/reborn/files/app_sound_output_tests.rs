@@ -1088,7 +1088,7 @@ fn a_car_is_told_of_the_app_and_its_pause_starts_nothing() {
 #[test]
 fn a_bluetooth_stream_that_does_not_come_back_waits_for_play() {
     let mut rig = Rig::heard(At::Bluetooth);
-    rig.reborn.rt.apps.stop_output();
+    rig.reborn.rt.apps.stop_output().expect("an output");
     rig.until_quiets(1);
     // As music says it: the app has no fault.
     assert_eq!(rig.notice(), "Bluetooth sound stopped. Press Play.");

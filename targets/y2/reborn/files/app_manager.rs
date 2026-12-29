@@ -1098,10 +1098,9 @@ impl AppManager {
 
     /// For tests: as the app's output gives up a Bluetooth stream.
     #[cfg(test)]
-    pub(crate) fn stop_output(&self) {
-        let desk = self.running.as_ref().and_then(|app| app.desk.as_ref());
-        let desk = desk.unwrap().borrow();
-        desk.player.as_ref().unwrap().stop_output();
+    pub(crate) fn stop_output(&self) -> Option<()> {
+        let desk = self.running.as_ref()?.desk.as_ref()?.borrow();
+        desk.player.as_ref()?.stop_output()
     }
 
     /// For tests: as after the app's sound has failed.

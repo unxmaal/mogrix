@@ -517,9 +517,9 @@ impl AppPlayer {
     }
 
     #[cfg(test)]
-    pub(crate) fn stop_output(&self) {
-        let playback = self.playback.as_ref().expect("an output");
-        playback.stop_output(self.generation);
+    pub(crate) fn stop_output(&self) -> Option<()> {
+        self.playback.as_ref()?.stop_output(self.generation);
+        Some(())
     }
 
     /// `quiet`, and the device is free when this returns, for which it waits as
