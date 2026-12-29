@@ -627,15 +627,6 @@ text_replacements:
                   rt.apps.input_reset(Instant::now());
     expected_count: 1
 
-  # The lock takes every input but Power's: a key the app has down comes up all the same.
-  - file: app/reborn/src/main_loop.rs
-    match: |2
-                      if rt.locked_out(event.input) {
-    replace: |2
-                      if rt.locked_out(event.input) {
-                          rt.apps.input_reset(Instant::now());
-    expected_count: 1
-
   # Sleep and shutdown for the running app (task R14).
   - file: app/reborn/src/runtime/idle.rs
     match: |2

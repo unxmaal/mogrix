@@ -138,8 +138,7 @@ impl Main {
 
     /// One input, as the main loop handles it. Returns Reborn's actions.
     fn feed(&mut self, input: NormalizedInput) -> Vec<Action> {
-        if self.player.ui.locked && !input.is_power() {
-            self.locked_out();
+        if self.player.ui.lock_takes(input) {
             return Vec::new();
         }
         let ours = self.button(input);
@@ -160,11 +159,6 @@ impl Main {
             }
         }
         actions
-    }
-
-    /// What the main loop does for apps with an input that the lock takes.
-    fn locked_out(&mut self) {
-        self.player.apps.input_reset(Instant::now());
     }
 
     /// Locks the buttons in the Quick Menu, over the app.
@@ -592,8 +586,19 @@ fn a_key_that_is_down_when_the_buttons_lock_comes_up() {
     main.feed(Press(Next));
     main.assert_told(&["KEY 4 1"]);
     main.lock();
-    main.feed(Release(Next));
+    // Another key, which the lock takes, does not end it.
+    main.feed(Press(PlayPause));
+    main.feed(Release(PlayPause));
+    main.pass();
+    assert_eq!(main.told(), ["KEY 4 1"]);
+    assert_eq!(main.feed(Release(Next)), NOTHING);
     main.assert_told(&["KEY 4 1", "KEY 4 0"]);
+    // One that went down under the lock is not the app's, nor the music's, when it comes up.
+    main.feed(Press(Next));
+    main.player.ui.locked = false;
+    assert_eq!(main.feed(Release(Next)), NOTHING);
+    main.feed(Press(Previous));
+    main.assert_told(&["KEY 4 1", "KEY 4 0", "KEY 5 1"]);
 }
 
 #[test]
@@ -606,7 +611,7 @@ fn input_hooks_are_applied() {
          .unwrap_or_else(|| self.action_router.route(&event, !rt.model.screen_off)); \
          for &action in &actions {",
         "self.action_router.reset(); rt.apps.input_reset(Instant::now());",
-        "if rt.locked_out(event.input) { rt.apps.input_reset(Instant::now()); continue; }",
+        "if rt.locked_out(event.input) { continue; }",
     ] {
         assert_eq!(main_loop.matches(hook).count(), 1, "{hook}");
     }
