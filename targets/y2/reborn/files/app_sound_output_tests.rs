@@ -572,7 +572,7 @@ fn a_media_key_brings_wifi_back() {
     let ways: [(&str, Key); 3] = [
         ("the button", |rt| {
             let press = NormalizedInput::Press(PhysicalControl::PlayPause);
-            assert_eq!(rt.app_input(press), Some(Vec::new()));
+            assert_eq!(rt.app_input(press), Some(vec![Action::ScreenWake]));
         }),
         ("the headphones", |rt| {
             assert!(rt.app_remote(RemoteAction::Next));

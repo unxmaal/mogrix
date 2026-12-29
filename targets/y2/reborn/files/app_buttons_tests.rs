@@ -8,7 +8,7 @@ use crate::playback::Playback;
 use reborn_audio::{AudioSink, Parameters, SinkSpec};
 use reborn_core::{
     Action, AppsRequest, AudioOutput, Effect, Modal, NormalizedInput, PcmFormat, PhysicalControl,
-    PlatformTask, Screen,
+    Screen,
 };
 use reborn_observability::Observer;
 use reborn_platform::avrcp::RemoteAction;
@@ -141,18 +141,20 @@ impl Main {
         if self.player.ui.lock_takes(input) {
             return Vec::new();
         }
-        let ours = self.button(input);
+        let event = event(input);
         let p = &mut self.player;
         self.router.set_context(p.ui.button_context(&p.model));
         let lit = !p.model.screen_off;
-        let actions = ours.unwrap_or_else(|| self.router.route(&event(input), lit));
+        let begun = self.router.began_dark(&event);
+        let ours = if begun { None } else { self.button(input) };
+        let actions = ours.unwrap_or_else(|| self.router.route(&event, lit));
         for &action in &actions {
             let p = &mut self.player;
             match p.ui.model_action(&mut p.model, action) {
                 Effect::None => {}
                 Effect::Apps(request) => self.request(request),
                 Effect::ScreenWake => p.model.screen_off = false,
-                Effect::ScreenSleep | Effect::Platform(PlatformTask::SleepRequest) => {
+                Effect::ScreenSleep | Effect::PowerSleep => {
                     p.model.screen_off = true;
                 }
                 effect => self.effects.push(effect),
@@ -483,9 +485,7 @@ fn a_held_select_is_released_when_the_screen_goes_off() {
     assert_eq!(main.feed(Release(Select)), NOTHING);
 
     // Select goes down in the dark, and the screen comes on.
-    main.feed(Press(Select));
-    main.feed(Press(Power));
-    assert_eq!(main.feed(Release(Power)), [Action::ScreenWake]);
+    assert_eq!(main.feed(Press(Select)), [Action::ScreenWake]);
     told.push("VISIBLE 1");
     main.assert_told(&told);
     assert_eq!(main.feed(Release(Select)), NOTHING);
@@ -532,6 +532,7 @@ fn media_buttons_go_the_way_of_reborns_own() {
         app.player.model.screen_off = screen_off;
         let (actions, effects) = run(&mut app);
         assert_eq!((actions, effects.clone()), run(&mut plain));
+        assert!(!app.player.model.screen_off, "it stays dark");
         let first = [
             Effect::TogglePlayback,
             Effect::NextTrack,
@@ -568,16 +569,35 @@ fn an_app_gets_no_button_while_they_are_locked() {
         assert_eq!(main.feed(input), NOTHING);
     }
     assert!(main.player.apps.running.is_some(), "Back closed it");
-    // Power, held, unlocks them: the app is still there and no menu opens.
-    for input in [Press(Power), LongPress(Power), Release(Power)] {
-        main.feed(input);
+    // Power shows the lock screen over the app, short or held, and no menu opens.
+    for held in [false, true] {
+        main.player.ui.lock_page = None;
+        main.pass();
+        assert!(!main.dialog());
+        main.feed(Press(Power));
+        if held {
+            main.feed(LongPress(Power));
+        }
+        main.feed(Release(Power));
+        assert!(main.player.ui.lock_page_shows() && main.player.ui.locked);
+        assert_eq!(main.player.model.navigation.modal, None);
+        assert!(main.dialog(), "the app draws under it");
     }
-    assert!(!main.player.ui.locked);
-    assert!(!main.dialog());
+    main.pass();
+    let mut told = vec!["VISIBLE 0"];
+    main.assert_told(&told);
+    // Three short presses unlock.
+    for _ in 0..3 {
+        main.feed(Press(Power));
+        main.feed(Release(Power));
+    }
+    assert!(!main.player.ui.locked && !main.dialog());
+    main.pass();
     assert_eq!(main.player.model.screen, Screen::AppRunning);
     main.feed(Press(Select));
     main.feed(Release(Select));
-    main.assert_told(&["KEY 1 1", "KEY 1 0"]);
+    told.extend(["VISIBLE 1", "KEY 1 1", "KEY 1 0"]);
+    main.assert_told(&told);
 }
 
 #[test]
@@ -607,8 +627,9 @@ fn input_hooks_are_applied() {
     for hook in [
         // The router runs only for what is not the app's, and the actions of
         // both go on together, through `Runtime::effect`.
-        "let actions = rt .app_input(event.input) \
-         .unwrap_or_else(|| self.action_router.route(&event, !rt.model.screen_off)); \
+        "let begun = self.action_router.began_dark(&event); \
+         let ours = (!begun).then(|| rt.app_input(event.input)).flatten(); \
+         let actions = ours.unwrap_or_else(|| self.action_router.route(&event, !rt.model.screen_off)); \
          for &action in &actions {",
         "self.action_router.reset(); rt.apps.input_reset(Instant::now());",
         "if rt.locked_out(event.input) { continue; }",
@@ -679,8 +700,68 @@ fn media_keys_reach_a_sound_app() {
 }
 
 #[test]
-fn also_with_the_screen_off() {
+fn a_media_key_lights_the_dark_and_reaches_the_app() {
+    for sound in [true, false] {
+        let mut main = if sound {
+            Main::sound()
+        } else {
+            Main::playing()
+        };
+        for (control, key) in MEDIA {
+            let from = main.told().len();
+            main.player.model.screen_off = true;
+            main.pass();
+            assert_eq!(main.feed(Press(control)), [Action::ScreenWake]);
+            assert!(!main.player.model.screen_off, "{control:?}");
+            main.pass();
+            // Its release acts as in the dark: nothing lights twice.
+            let rest = main.feed(Release(control));
+            assert_eq!(rest.len(), usize::from(!sound), "{control:?}");
+            assert!(!rest.contains(&Action::ScreenWake));
+            let (down, up) = (format!("KEY {key} 1"), format!("KEY {key} 0"));
+            let mut told = vec!["VISIBLE 0", "VISIBLE 1"];
+            if sound {
+                told = vec!["VISIBLE 0", &down, "VISIBLE 1", &up];
+            }
+            let count = from + told.len();
+            main.until("its messages", |main| main.told().len() >= count);
+            assert_eq!(main.told()[from..], told, "{control:?}");
+        }
+    }
+}
+
+#[test]
+fn what_only_lights_the_dark_does_not_reach_the_app() {
     let mut main = Main::sound();
+    let mut told = Vec::new();
+    let presses = [Select, Back].map(|key| [Press(key), LongPress(key), Release(key)]);
+    let (on, back) = (WheelClockwise(1), WheelCounterClockwise(1));
+    let turn = [on, on, back];
+    for inputs in presses.into_iter().chain([turn]) {
+        main.player.model.screen_off = true;
+        main.pass();
+        assert_eq!(main.feed(inputs[0]), [Action::ScreenWake]);
+        assert!(!main.player.model.screen_off);
+        main.pass();
+        told.extend(["VISIBLE 0", "VISIBLE 1"]);
+        // The rest of the same press or turn.
+        for input in &inputs[1..] {
+            assert_eq!(main.feed(*input), NOTHING, "{input:?}");
+        }
+        main.assert_told(&told);
+    }
+    assert!(main.player.apps.running.is_some(), "Back closed it");
+    // The next turn is the app's.
+    sleep(Duration::from_millis(450));
+    main.feed(WheelClockwise(1));
+    told.push("WHEEL 1");
+    main.assert_told(&told);
+}
+
+#[test]
+fn the_setting_keeps_the_dark() {
+    let mut main = Main::sound();
+    main.player.model.settings.buttons_wake = false;
     main.player.model.screen_off = true;
     main.pass();
     let (before, full_speed) = (main.last_activity, main.full_speed);
@@ -840,7 +921,7 @@ fn every_down_has_its_up() {
     main.player.apps.input_reset(Instant::now());
     main.router.reset();
     assert_eq!(main.button(Release(Previous)), None);
-    told.extend(["KEY 5 1", "KEY 5 0"]);
+    told.extend(["KEY 5 1", "KEY 5 0", "VISIBLE 1"]);
     main.assert_told(&told);
     assert_eq!(main.effects, []);
 }
@@ -890,7 +971,7 @@ fn no_media_key_before_hello_or_after_close() {
     main.assert_told(&["VISIBLE 0"]);
     main.feed(Press(Next));
     main.feed(Release(Next));
-    main.assert_told(&["VISIBLE 0", "KEY 4 1", "KEY 4 0"]);
+    main.assert_told(&["VISIBLE 0", "KEY 4 1", "KEY 4 0", "VISIBLE 1"]);
     assert!(!main.player.ui.apps.has_frame);
 }
 

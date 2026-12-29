@@ -712,7 +712,13 @@ impl AppManager {
             *last_activity = now;
             full_speed();
         }
-        Some(self.act(routed, now))
+        let mut actions = self.act(routed, now);
+        // The router does this for the buttons that are its own.
+        let press = matches!(input, NormalizedInput::Press(_));
+        if m.screen_off && press && ui.button_context(m).lights {
+            actions.insert(0, Action::ScreenWake);
+        }
+        Some(actions)
     }
 
     /// A button of a car or Bluetooth headphones. Returns whether it was for an app.
@@ -1540,6 +1546,7 @@ pub(crate) fn dialog_open(ui: &Ui, m: &AppModel) -> bool {
         || ui.alert.is_some()
         || ui.pairing.is_some()
         || ui.keyboard.is_some()
+        || ui.lock_page_shows()
 }
 
 /// The action that Reborn's router has for this effect of a music button.

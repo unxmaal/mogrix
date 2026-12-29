@@ -597,10 +597,12 @@ text_replacements:
     match: |2
                       let actions = self.action_router.route(&event, !rt.model.screen_off);
     replace: |2
-                      // A button that is a running app's never reaches the router (mogrix).
-                      let actions = rt
-                          .app_input(event.input)
-                          .unwrap_or_else(|| self.action_router.route(&event, !rt.model.screen_off));
+                      // A button that is a running app's never reaches the router (mogrix), but the
+                      // rest of a press or turn that lit the screen is the router's.
+                      let begun = self.action_router.began_dark(&event);
+                      let ours = (!begun).then(|| rt.app_input(event.input)).flatten();
+                      let actions =
+                          ours.unwrap_or_else(|| self.action_router.route(&event, !rt.model.screen_off));
     expected_count: 1
   - file: app/reborn/src/main_loop.rs
     match: |2
