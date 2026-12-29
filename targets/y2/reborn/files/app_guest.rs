@@ -3,8 +3,10 @@
 //! `rt.listening.sound` owns the guest, so it is a handle on the `Desk` that `rt.apps`
 //! shares. Nothing here calls into `rt.listening.sound`, and whoever borrows the desk lets
 //! go before calling it, as it calls the guest back at once.
+use crate::app_car::Car;
 use crate::app_party::{Stage, Voice};
 use crate::app_sound::AppPlayer;
+use mogrix_apphost::session::Key;
 use reborn_platform::sound::{Guest, Quiet};
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
 
@@ -28,6 +30,7 @@ pub(crate) struct Desk {
     untold: bool,
     /// When it last sounded, kept for Reborn once the player has gone.
     sounded: Option<Instant>,
+    car: Car,
     /// Tells how much later it is in a test.
     #[cfg_attr(not(test), allow(dead_code))]
     stage: Rc<Stage>,
@@ -46,6 +49,7 @@ impl Desk {
             closing: false,
             untold: false,
             sounded: None,
+            car: Car::default(),
             stage,
         }))
     }
@@ -79,6 +83,21 @@ impl Desk {
         let now = now + self.stage.later.get();
         let player = self.player.as_ref();
         !self.closing && !self.quieted && player.is_some_and(|player| player.sounding(now))
+    }
+
+    /// Whether the app plays, for a car. Not the same as `sounding`, which is slow to end.
+    pub(crate) fn plays(&self, now: Instant) -> bool {
+        #[cfg(test)]
+        let now = now + self.stage.later.get();
+        !self.closing && !self.quieted && self.car.plays(self.heard(), now)
+    }
+
+    /// Before `key`, with the button that the app gets.
+    pub(crate) fn pressed(&mut self, key: Key, now: Instant) {
+        let played = self.plays(now);
+        #[cfg(test)]
+        let now = now + self.stage.later.get();
+        self.car.pressed(key, played, now);
     }
 
     /// Stops the sound at once. The app is told in its pass.

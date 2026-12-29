@@ -628,6 +628,10 @@ fn media_hooks_are_applied() {
     // After it is logged, before Reborn does it itself.
     let hook = "); if self.app_remote(button) { return Ok(()); } match action {";
     assert_eq!(remote.matches(hook).count(), 1, "{hook}");
+    let hook = "match rt.apps.for_car(Instant::now()) { \
+                Some(view) => player.publish_view(view), \
+                None => player.publish(&rt.model), }";
+    assert_eq!(main_loop.matches(hook).count(), 1, "{hook}");
     let idle = code(include_str!("runtime/idle.rs"));
     for hook in [
         "PlaybackAction::Next if self.app_action(reborn_core::Action::NextTrack) => Ok(()),",
@@ -695,16 +699,21 @@ fn bluetooth_buttons_too() {
     main.pass();
     let before = main.last_activity;
     let mut told = vec!["VISIBLE 0".to_owned()];
-    // To headphones Reborn is paused, so which of the first three comes says
-    // nothing.
+    // The app has one key for the first three, so what it does already is not asked of it.
     for (request, key) in [
-        (Remote::Play, 3),
-        (Remote::Pause, 3),
-        (Remote::Toggle, 3),
-        (Remote::Next, 4),
-        (Remote::Previous, 5),
+        (Remote::Pause, None),
+        (Remote::Play, Some(3)),
+        (Remote::Play, None),
+        (Remote::Pause, Some(3)),
+        (Remote::Pause, None),
+        (Remote::Toggle, Some(3)),
+        (Remote::Toggle, Some(3)),
+        (Remote::Pause, None),
+        (Remote::Next, Some(4)),
+        (Remote::Previous, Some(5)),
     ] {
         assert!(main.remote(request), "{request:?}");
+        let Some(key) = key else { continue };
         told.extend([format!("KEY {key} 1"), format!("KEY {key} 0")]);
     }
     main.assert_told(&told.iter().map(String::as_str).collect::<Vec<_>>());
@@ -770,6 +779,7 @@ fn an_app_without_the_key_is_as_before() {
     assert_eq!(main.effects, expected);
     assert!(!expected.iter().any(|effect| main.player.apps.drops(effect)));
     assert!(!main.remote(RemoteAction::Pause));
+    assert_eq!(main.player.apps.for_car(Instant::now()), None);
     main.feed(WheelClockwise(1));
     main.assert_told(&["WHEEL 1"]);
 

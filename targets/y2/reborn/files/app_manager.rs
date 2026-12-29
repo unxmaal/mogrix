@@ -27,7 +27,7 @@ use reborn_core::{
     Source,
 };
 use reborn_observability::{Level, Observer};
-use reborn_platform::avrcp::RemoteAction;
+use reborn_platform::avrcp::{RemoteAction, View};
 use reborn_ui::{AppRow, Ui, WaitingRow};
 use serde_json::json;
 use std::{
@@ -193,6 +193,7 @@ impl Running {
         self.tell_quiet();
         if let Some(desk) = self.desk.as_ref().filter(|_| down) {
             let mut desk = desk.borrow_mut();
+            desk.pressed(key, now);
             // The rest of a song that is skipped is not to be heard. Play/Pause
             // leaves what waits: it would be missing when the app goes on.
             let skip = drawn && matches!(key, Key::Next | Key::Previous);
@@ -1066,6 +1067,11 @@ impl AppManager {
     /// Whether an app runs that may play sound.
     pub(crate) fn has_sound(&self) -> bool {
         self.running.as_ref().is_some_and(|app| app.desk.is_some())
+    }
+
+    /// What a car or headphones are told while the media buttons are an app's.
+    pub(crate) fn for_car(&self, _now: Instant) -> Option<View> {
+        None
     }
 
     /// Whether an app can be heard, which keeps the player awake as music does.

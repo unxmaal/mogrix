@@ -59,6 +59,8 @@ add_files:
   - from: files/app_sound_awake_tests.rs
     to: app/reborn/src/app_sound_awake_tests.rs
   # Our apps as one of Reborn's parties (task R22).
+  - from: files/app_car.rs
+    to: app/reborn/src/app_car.rs
   - from: files/app_party.rs
     to: app/reborn/src/app_party.rs
   - from: files/app_party_tests.rs
@@ -152,13 +154,13 @@ text_replacements:
       version
     expected_count: 1
   - file: Cargo.lock
-    match: |
-      dependencies = [
+    match: |2
        "reborn-audio",
-    replace: |
-      dependencies = [
+       "reborn-control",
+    replace: |2
        "mogrix-apphost",
        "reborn-audio",
+       "reborn-control",
     expected_count: 1
 
   # Shared types for apps (task R3): the request, its effect and two screens.
@@ -666,17 +668,11 @@ text_replacements:
       mod app_manager;
     expected_count: 1
   - file: app/reborn/Cargo.toml
-    match: |-
-      [[bin]]
-      name = "reborn"
-      path
-    replace: |-
+    match: |
+      [dev-dependencies]
+    replace: |
       [dev-dependencies]
       mogrix-apphost = { path = "../../crates/mogrix-apphost", features = ["testkit"] }
-
-      [[bin]]
-      name = "reborn"
-      path
     expected_count: 1
 
   # Installing, updating and removing on the player (task D3): the menu of an app, whose
@@ -1062,6 +1058,7 @@ text_replacements:
       mod app_input;
       mod app_installer;
     replace: |
+      mod app_car;
       mod app_documents;
       mod app_files;
       mod app_guest;

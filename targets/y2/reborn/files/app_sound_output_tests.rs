@@ -13,7 +13,7 @@ use reborn_audio::{AudioSink, Parameters, SinkSpec};
 use reborn_core::platform::ChargingState;
 use reborn_core::{volume_gain, Action, AppsRequest, HpLevel, PcmFormat, SleepChoice};
 use reborn_core::{NormalizedInput, PhysicalControl};
-use reborn_platform::avrcp::RemoteAction;
+use reborn_platform::avrcp::{RemoteAction, View};
 use std::rc::Rc;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -1055,4 +1055,32 @@ fn an_app_without_sound_stays_and_gets_its_keys_after_the_timer() {
     assert_eq!(rig.keys(), Vec::<String>::new());
     rig.reborn.select();
     rig.ringing_until("its keys", |rig| rig.keys() == ["KEY 1 1", "KEY 1 0"]);
+}
+
+#[test]
+fn a_car_is_told_of_the_app_and_its_pause_starts_nothing() {
+    let mut rig = Rig::heard(At::Bluetooth);
+    let shown = |rig: &Rig| rig.reborn.rt.apps.for_car(Instant::now());
+    let clock = |plays| Some(View::other("Clock", plays));
+    assert_eq!(shown(&rig), clock(true));
+    let press = |rig: &mut Rig, button| rig.reborn.rt.remote_button(button).unwrap();
+    press(&mut rig, RemoteAction::Play);
+    press(&mut rig, RemoteAction::Pause);
+    assert_eq!(shown(&rig), clock(false));
+    press(&mut rig, RemoteAction::Pause);
+    rig.reborn.until("the key", |r| r.told("KEY 3 0"));
+    rig.reborn.a_while();
+    assert_eq!(rig.keys(), ["KEY 3 1", "KEY 3 0"]);
+    // The test app plays on whatever it is told, and the car hears that.
+    let end = Instant::now() + LIMIT;
+    while shown(&rig) != clock(true) {
+        assert!(Instant::now() < end, "it plays and the car is not told");
+        rig.reborn.pass();
+        std::thread::sleep(MS);
+    }
+    rig.quiet_app();
+    assert_eq!(shown(&rig), clock(false));
+    rig.reborn.rt.apps.close(Instant::now());
+    rig.reborn.until_over();
+    assert_eq!(shown(&rig), None);
 }
