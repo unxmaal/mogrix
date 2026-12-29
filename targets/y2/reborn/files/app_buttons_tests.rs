@@ -138,6 +138,10 @@ impl Main {
 
     /// One input, as the main loop handles it. Returns Reborn's actions.
     fn feed(&mut self, input: NormalizedInput) -> Vec<Action> {
+        if self.player.ui.locked && !input.is_power() {
+            self.locked_out();
+            return Vec::new();
+        }
         let ours = self.button(input);
         let p = &mut self.player;
         self.router.set_context(p.ui.button_context(&p.model));
@@ -156,6 +160,22 @@ impl Main {
             }
         }
         actions
+    }
+
+    /// What the main loop does for apps with an input that the lock takes.
+    fn locked_out(&mut self) {
+        self.player.apps.input_reset(Instant::now());
+    }
+
+    /// Locks the buttons in the Quick Menu, over the app.
+    fn lock(&mut self) {
+        self.feed(Press(Power));
+        self.feed(LongPress(Power));
+        self.feed(Release(Power));
+        let p = &mut self.player;
+        assert_eq!(p.model.navigation.modal, Some(Modal::QuickMenu));
+        p.ui.model_action(&mut p.model, Action::PowerShort);
+        p.ui.locked = true;
     }
 
     fn pass(&mut self) {
@@ -544,6 +564,39 @@ fn code(source: &str) -> String {
 }
 
 #[test]
+fn an_app_gets_no_button_while_they_are_locked() {
+    let mut main = Main::playing();
+    main.lock();
+    for input in [Press(Select), Release(Select), WheelClockwise(1)] {
+        assert_eq!(main.feed(input), NOTHING);
+    }
+    for input in [Press(Back), LongPress(Back), Release(Back)] {
+        assert_eq!(main.feed(input), NOTHING);
+    }
+    assert!(main.player.apps.running.is_some(), "Back closed it");
+    // Power, held, unlocks them: the app is still there and no menu opens.
+    for input in [Press(Power), LongPress(Power), Release(Power)] {
+        main.feed(input);
+    }
+    assert!(!main.player.ui.locked);
+    assert!(!main.dialog());
+    assert_eq!(main.player.model.screen, Screen::AppRunning);
+    main.feed(Press(Select));
+    main.feed(Release(Select));
+    main.assert_told(&["KEY 1 1", "KEY 1 0"]);
+}
+
+#[test]
+fn a_key_that_is_down_when_the_buttons_lock_comes_up() {
+    let mut main = Main::sound();
+    main.feed(Press(Next));
+    main.assert_told(&["KEY 4 1"]);
+    main.lock();
+    main.feed(Release(Next));
+    main.assert_told(&["KEY 4 1", "KEY 4 0"]);
+}
+
+#[test]
 fn input_hooks_are_applied() {
     let main_loop = code(include_str!("main_loop.rs"));
     for hook in [
@@ -553,6 +606,7 @@ fn input_hooks_are_applied() {
          .unwrap_or_else(|| self.action_router.route(&event, !rt.model.screen_off)); \
          for &action in &actions {",
         "self.action_router.reset(); rt.apps.input_reset(Instant::now());",
+        "if rt.locked_out(event.input) { rt.apps.input_reset(Instant::now()); continue; }",
     ] {
         assert_eq!(main_loop.matches(hook).count(), 1, "{hook}");
     }

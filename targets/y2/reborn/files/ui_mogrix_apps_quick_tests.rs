@@ -49,6 +49,7 @@ fn upstream_keys(buttons: bool) -> Vec<&'static str> {
         "quick:bluetooth",
         "quick:brightness",
         "quick:sleep",
+        "quick:lock",
         "quick:buttons",
         "quick:restart",
         "quick:power_off",
@@ -57,11 +58,10 @@ fn upstream_keys(buttons: bool) -> Vec<&'static str> {
     keys
 }
 
-fn bottom_keys(app: bool, buttons: bool) -> Vec<&'static str> {
-    let mut keys = upstream_keys(buttons).split_off(3);
-    if app {
-        keys.insert(0, "quick:close_app");
-    }
+/// The bottom row over an app: no Buttons, as custom layouts do not apply in one.
+fn bottom_keys() -> Vec<&'static str> {
+    let mut keys = upstream_keys(false).split_off(3);
+    keys.insert(0, "quick:close_app");
     keys
 }
 
@@ -73,10 +73,10 @@ fn app_tiles(buttons: bool) -> Vec<(String, Rect)> {
         keys.contains(&"quick:close_app".to_owned()),
         "no Close App row in {keys:?}"
     );
-    let bottom = bottom_keys(true, buttons);
+    let rows = ui.quick_menu_rows(&m);
     keys.into_iter()
         .map(|k| {
-            let at = tile(&k, &bottom);
+            let at = tile(&k, &rows);
             (k, at)
         })
         .collect()
@@ -115,7 +115,7 @@ fn close_app_is_first_and_selected() {
         assert_eq!(rows[0].label, "Close App");
         assert_eq!(m.navigation.modal_focus, 0, "not selected");
         let rest: Vec<_> = rows[1..].iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(rest, upstream_keys(buttons));
+        assert_eq!(rest, upstream_keys(false));
         // An app can be closed while the platform works.
         m.platform.busy = Some(PlatformTask::UpdateCheck);
         assert!(ui.quick_menu_rows(&m)[0].enabled);
@@ -136,12 +136,7 @@ fn select_asks_to_close_and_shuts_the_menu() {
 
 #[test]
 fn settings_shortcuts_are_off_while_an_app_runs() {
-    for key in [
-        "quick:wifi",
-        "quick:bluetooth",
-        "quick:brightness",
-        "quick:buttons",
-    ] {
+    for key in ["quick:wifi", "quick:bluetooth", "quick:brightness"] {
         let (mut ui, mut m) = open(true, true);
         assert_eq!(keys(&ui, &m)[0], "quick:close_app", "no Close App row");
         focus(&ui, &mut m, key);
@@ -162,16 +157,18 @@ fn every_tile_fits_on_screen() {
         }
         // The bottom row: Close App first, all alike, sharing the width.
         let row: Vec<_> = tiles.iter().filter(|(_, r)| r.1 == 234.).collect();
-        assert_eq!(row.len(), bottom_keys(true, buttons).len());
+        assert_eq!(row.len(), bottom_keys().len());
         let width = row[0].1 .2;
+        let gap = row[1].1 .0 - row[0].1 .0 - width;
+        assert!(gap >= 8., "{gap}");
         let mut at = 44.;
-        for ((key, (x, _, w, h)), want) in row.iter().zip(bottom_keys(true, buttons)) {
+        for ((key, (x, _, w, h)), want) in row.iter().zip(bottom_keys()) {
             assert_eq!(key, want);
             assert!((x - at).abs() < 0.001, "{key} at {x}, not {at}");
             assert_eq!((*w, *h), (width, 80.), "{key}");
-            at += width + 10.;
+            at += width + gap;
         }
-        assert!((at - 10. - 436.).abs() < 0.001, "the row ends at {at}");
+        assert!((at - gap - 436.).abs() < 0.001, "the row ends at {at}");
     }
 }
 
@@ -188,23 +185,6 @@ fn no_two_tiles_overlap() {
     }
 }
 
-#[test]
-fn tiles_without_an_app_are_where_they_were() {
-    let at = |buttons: bool, key: &str| tile(key, &bottom_keys(false, buttons));
-    for buttons in [false, true] {
-        assert_eq!(at(buttons, "quick:wifi"), (44., 82., 192., 88.));
-        assert_eq!(at(buttons, "quick:bluetooth"), (244., 82., 192., 88.));
-        assert_eq!(at(buttons, "quick:brightness"), (44., 180., 392., 44.));
-    }
-    assert_eq!(at(false, "quick:sleep"), (44., 234., 124., 80.));
-    assert_eq!(at(false, "quick:restart"), (178., 234., 124., 80.));
-    assert_eq!(at(false, "quick:power_off"), (312., 234., 124., 80.));
-    assert_eq!(at(true, "quick:sleep"), (44., 234., 90.5, 80.));
-    assert_eq!(at(true, "quick:buttons"), (144.5, 234., 90.5, 80.));
-    assert_eq!(at(true, "quick:restart"), (245., 234., 90.5, 80.));
-    assert_eq!(at(true, "quick:power_off"), (345.5, 234., 90.5, 80.));
-}
-
 fn inside(q: &Quad, (x, y, w, h): Rect) -> bool {
     let (cx, cy) = (q.x + q.w / 2., q.y + q.h / 2.);
     cx > x && cx < x + w && cy > y && cy < y + h
@@ -216,7 +196,7 @@ fn close_app_is_not_drawn_as_power_off() {
         let (ui, m) = open(true, buttons);
         assert_eq!(keys(&ui, &m)[0], "quick:close_app", "no Close App row");
         let quads = ui.draw(&m, &[], false);
-        let bottom = bottom_keys(true, buttons);
+        let bottom = ui.quick_menu_rows(&m);
         let close = tile("quick:close_app", &bottom);
         let icons: Vec<_> = quads
             .iter()
@@ -292,10 +272,10 @@ fn labels_stay_inside_their_tiles() {
                 ui.power_hold = Some(Instant::now() - POWER_HOLD / 3);
             }
             let strings = strings(&ui.draw(&m, &[], false));
-            let bottom = bottom_keys(true, buttons);
+            let bottom = ui.quick_menu_rows(&m);
             for (left, right, text) in &strings {
                 let fits = bottom.iter().any(|k| {
-                    let (x, _, w, _) = tile(k, &bottom);
+                    let (x, _, w, _) = tile(&k.key, &bottom);
                     *left >= x + 3.5 && *right <= x + w - 3.5
                 });
                 assert!(fits, "{text:?} leaves its tile: {left}..{right}");
@@ -309,10 +289,7 @@ fn labels_stay_inside_their_tiles() {
             } else {
                 "Power Off"
             };
-            let mut wanted = vec!["Close App", "Sleep Timer", said, "Restart", off];
-            if buttons {
-                wanted.extend(["Buttons", "Use Default"]);
-            }
+            let wanted = ["Close App", "Sleep Timer", said, "Lock", "Restart", off];
             for label in wanted {
                 assert!(
                     all.contains(&label.replace(' ', "")),

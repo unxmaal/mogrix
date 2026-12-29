@@ -426,6 +426,14 @@ text_replacements:
                       // Close App, first while an app runs, comes before Brightness (mogrix).
                       .position(|r| r.key == "quick:close_app" || r.key == "quick:brightness")
     expected_count: 1
+  # Custom layouts do not apply in an app, and the row has no room for a sixth tile.
+  - file: crates/reborn-ui/src/quick_menu.rs
+    match: |2
+              if m.settings.buttons.active != reborn_core::buttons::REBORN_DEFAULT {
+    replace: |2
+              let custom = m.settings.buttons.active != reborn_core::buttons::REBORN_DEFAULT;
+              if custom && self.apps.running.is_none() {
+    expected_count: 1
   - file: crates/reborn-ui/src/quick_menu.rs
     match: |2
           pub(crate) fn quick_menu_hold(&mut self, m: &mut AppModel) -> bool {
@@ -454,88 +462,9 @@ text_replacements:
     expected_count: 1
   - file: crates/reborn-ui/src/views_quick.rs
     match: |
-      /// `four`: the bottom row has four tiles (the Buttons tile, while a layout other than Reborn
-      /// Default is in use), in the rows' order: Sleep Timer, Buttons, Restart, Power Off.
-      fn tile(key: &str, four: bool) -> (f32, f32, f32, f32) {
-          let bottom = |i: f32| {
-              if four {
-                  (44. + i * 100.5, 234., 90.5, 80.)
-              } else {
-                  (44. + i.min(2.) * 134., 234., 124., 80.)
-              }
-          };
+      fn tile(key: &str, rows: &[Item]) -> (f32, f32, f32, f32) {
     replace: |
-      /// `keys`: the bottom row's tiles in order, which share its width evenly (mogrix).
-      pub(crate) fn tile(key: &str, keys: &[&str]) -> (f32, f32, f32, f32) {
-    expected_count: 1
-  - file: crates/reborn-ui/src/views_quick.rs
-    match: |2
-              "quick:sleep" => bottom(0.),
-              "quick:buttons" => bottom(1.),
-              "quick:restart" => bottom(if four { 2. } else { 1. }),
-              _ => bottom(if four { 3. } else { 2. }),
-    replace: |2
-              _ => crate::ui_mogrix_apps::bottom_tile(key, keys),
-    expected_count: 1
-  - file: crates/reborn-ui/src/views_quick.rs
-    match: |
-      /// Whether the bottom row has the Buttons tile.
-      fn four(m: &AppModel) -> bool {
-          m.settings.buttons.active != reborn_core::buttons::REBORN_DEFAULT
-      }
-
-      /// A value easing toward `target` (at once in previews and tests).
-    replace: |
-      /// A value easing toward `target` (at once in previews and tests).
-    expected_count: 1
-  - file: crates/reborn-ui/src/views_quick.rs
-    match: |2
-          focus_frame(c, ui, rows.get(focus), four(m));
-    replace: |2
-          let keys = crate::ui_mogrix_apps::bottom_keys(&rows);
-          focus_frame(c, ui, rows.get(focus), &keys);
-    expected_count: 1
-  - file: crates/reborn-ui/src/views_quick.rs
-    match: |2
-              _ => action_tile(c, ui, row, four(m)),
-    replace: |2
-              _ => action_tile(c, ui, row, &keys),
-    expected_count: 1
-  - file: crates/reborn-ui/src/views_quick.rs
-    match: |
-      fn focus_frame(c: &mut Canvas, ui: &Ui, row: Option<&Item>, four: bool) {
-    replace: |
-      fn focus_frame(c: &mut Canvas, ui: &Ui, row: Option<&Item>, keys: &[&str]) {
-    expected_count: 1
-  - file: crates/reborn-ui/src/views_quick.rs
-    match: |2
-          let (x, y, w, h) = tile(&row.key, four);
-    replace: |2
-          let (x, y, w, h) = tile(&row.key, keys);
-    expected_count: 1
-  - file: crates/reborn-ui/src/views_quick.rs
-    match: |2
-      fn radio_tile(c: &mut Canvas, ui: &Ui, row: &Item) {
-          let (x, y, w, h) = tile(&row.key, false);
-    replace: |2
-      fn radio_tile(c: &mut Canvas, ui: &Ui, row: &Item) {
-          let (x, y, w, h) = tile(&row.key, &[]);
-    expected_count: 1
-  - file: crates/reborn-ui/src/views_quick.rs
-    match: |2
-      fn brightness(c: &mut Canvas, ui: &Ui, m: &AppModel, row: &Item) {
-          let (x, y, w, h) = tile(&row.key, false);
-    replace: |2
-      fn brightness(c: &mut Canvas, ui: &Ui, m: &AppModel, row: &Item) {
-          let (x, y, w, h) = tile(&row.key, &[]);
-    expected_count: 1
-  - file: crates/reborn-ui/src/views_quick.rs
-    match: |
-      fn action_tile(c: &mut Canvas, ui: &Ui, row: &Item, four: bool) {
-          let (x, y, w, _) = tile(&row.key, four);
-    replace: |
-      fn action_tile(c: &mut Canvas, ui: &Ui, row: &Item, keys: &[&str]) {
-          let (x, y, w, _) = tile(&row.key, keys);
+      pub(crate) fn tile(key: &str, rows: &[Item]) -> (f32, f32, f32, f32) {
     expected_count: 1
   - file: crates/reborn-ui/src/views_quick.rs
     match: |2
@@ -546,17 +475,20 @@ text_replacements:
     expected_count: 1
   - file: crates/reborn-ui/src/views_quick.rs
     match: |2
-          let face = if holding.is_some() {
-              Face::R13
+          let faces = if holding.is_some() {
     replace: |2
-          // Over an app the row can hold five tiles: its words are fitted to them (mogrix).
+          // Over an app the row holds five tiles: its words are fitted to them (mogrix).
           if ui.apps.running.is_some() {
+              let label = if holding.is_some() {
+                  "Hold to Turn Off"
+              } else {
+                  label
+              };
               let text = (label, row.secondary.as_str(), ink);
-              crate::ui_mogrix_apps::tile_text(c, (x, y, w), keys.len(), text);
+              crate::ui_mogrix_apps::tile_text(c, (x, y, w), text);
               return;
           }
-          let face = if holding.is_some() {
-              Face::R13
+          let faces = if holding.is_some() {
     expected_count: 1
   - file: crates/reborn-ui/src/views_quick.rs
     match: |2
@@ -693,6 +625,15 @@ text_replacements:
     replace: |2
                   self.action_router.reset();
                   rt.apps.input_reset(Instant::now());
+    expected_count: 1
+
+  # The lock takes every input but Power's: a key the app has down comes up all the same.
+  - file: app/reborn/src/main_loop.rs
+    match: |2
+                      if rt.locked_out(event.input) {
+    replace: |2
+                      if rt.locked_out(event.input) {
+                          rt.apps.input_reset(Instant::now());
     expected_count: 1
 
   # Sleep and shutdown for the running app (task R14).
