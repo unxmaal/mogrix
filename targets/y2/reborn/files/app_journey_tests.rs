@@ -203,7 +203,7 @@ impl Reborn {
         for action in actions {
             match self.ui.model_action(&mut self.model, action) {
                 Effect::None => {}
-                Effect::Apps(request) => {
+                Effect::MogrixApps(request) => {
                     let (ui, m) = (&mut self.ui, &mut self.model);
                     self.apps.request(ui, m, request, Instant::now(), &self.log);
                 }

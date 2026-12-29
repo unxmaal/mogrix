@@ -691,7 +691,7 @@ fn an_app_paused_on_headphones_stays_awake_as_music_does() {
     }
     // After the app its hold is over.
     let mut rig = Rig::heard(At::Bluetooth);
-    let close = Effect::Apps(AppsRequest::Close);
+    let close = Effect::MogrixApps(AppsRequest::Close);
     rig.reborn.rt.effect(close).unwrap();
     rig.reborn.until_over();
     assert!(asks(&mut rig, 31 * SECOND), "after the app");

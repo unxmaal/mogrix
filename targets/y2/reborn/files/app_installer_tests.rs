@@ -903,7 +903,7 @@ fn installer_hooks_are_applied() {
         (&code(include_str!("main.rs")), "mod app_installer;"),
         (
             &code(include_str!("runtime/effects.rs")),
-            "Effect::Apps(request) => self.apps_request(request),",
+            "Effect::MogrixApps(request) => self.mogrix_apps_request(request),",
         ),
         (&main_loop, "rt.apps_pass(); self.render(rt);"),
         (&main_loop, "let closing = rt.apps.shut_down("),

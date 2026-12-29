@@ -150,7 +150,7 @@ impl Main {
             let p = &mut self.player;
             match p.ui.model_action(&mut p.model, action) {
                 Effect::None => {}
-                Effect::Apps(request) => self.request(request),
+                Effect::MogrixApps(request) => self.request(request),
                 Effect::ScreenWake => p.model.screen_off = false,
                 Effect::ScreenSleep | Effect::Platform(PlatformTask::SleepRequest) => {
                     p.model.screen_off = true;

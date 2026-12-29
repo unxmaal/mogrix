@@ -48,7 +48,7 @@ fn install(reborn: &Reborn, sound: bool, body: &str) {
 }
 
 fn request(reborn: &mut Reborn, request: AppsRequest) {
-    reborn.rt.effect(Effect::Apps(request)).unwrap();
+    reborn.rt.effect(Effect::MogrixApps(request)).unwrap();
 }
 
 fn ask(reborn: &mut Reborn) {

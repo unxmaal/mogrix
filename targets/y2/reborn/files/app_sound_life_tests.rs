@@ -349,7 +349,7 @@ impl Reborn {
     /// been refused.
     pub(super) fn launch(&mut self) {
         let _starting = starting();
-        let launch = Effect::Apps(AppsRequest::Launch("clock".into()));
+        let launch = Effect::MogrixApps(AppsRequest::Launch("clock".into()));
         self.rt.effect(launch).unwrap();
         let end = Instant::now() + LIMIT;
         while self.rt.apps.waiting.is_some() {
@@ -567,7 +567,7 @@ fn music_stays_paused_after_an_app_that_sounded() {
     reborn.started(true, TONE);
     let place = reborn.place();
     reborn.until_app_sounds();
-    let close = Effect::Apps(AppsRequest::Close);
+    let close = Effect::MogrixApps(AppsRequest::Close);
     reborn.rt.effect(close).unwrap();
     reborn.until_over();
     reborn.a_while();
@@ -599,7 +599,7 @@ fn music_after_an_app_is_watched_again() {
     let mut reborn = Reborn::playing();
     reborn.started(true, TONE);
     reborn.until_app_sounds();
-    reborn.rt.effect(Effect::Apps(AppsRequest::Close)).unwrap();
+    reborn.rt.effect(Effect::MogrixApps(AppsRequest::Close)).unwrap();
     reborn.until_over();
     reborn.rt.effect(Effect::TogglePlayback).unwrap();
     reborn.until_music();

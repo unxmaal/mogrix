@@ -127,7 +127,7 @@ fn select_asks_to_close_and_shuts_the_menu() {
     let (mut ui, mut m) = open(true, false);
     assert_eq!(keys(&ui, &m)[0], "quick:close_app", "no Close App row");
     let effect = ui.model_action(&mut m, Action::Select);
-    assert_eq!(effect, Effect::Apps(reborn_core::AppsRequest::Close));
+    assert_eq!(effect, Effect::MogrixApps(reborn_core::AppsRequest::Close));
     assert_eq!(m.navigation.modal, None);
     // The app is still there until the host says it has gone.
     assert_eq!(m.screen, Screen::AppRunning);
