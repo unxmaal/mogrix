@@ -209,3 +209,34 @@ fn a_skin_s_waiting_picture_asks_for_no_redraws() {
         "redrawn on every pass, for a picture not shown"
     );
 }
+
+#[test]
+fn an_app_ends_the_slide_of_its_title_in_the_list() {
+    let mut ui = Ui {
+        ui_motion: true,
+        ..Default::default()
+    };
+    let name =
+        "An app with a name that is much too long for one row of the list on this small screen";
+    ui.apps.list.push(AppRow {
+        id: "lbreakouthd".into(),
+        name: name.into(),
+        version: "1.2.4".into(),
+    });
+    let mut m = AppModel {
+        screen: Screen::Apps,
+        ..Default::default()
+    };
+    draw(&ui, &m);
+    std::thread::sleep(std::time::Duration::from_millis(2300));
+    draw(&ui, &m);
+    assert!(ui.titles_sliding(), "the name slides in the list");
+    ui.show_app(&mut m, name);
+    ui.apps.has_frame = true;
+    draw(&ui, &m);
+    draw(&ui, &m);
+    assert!(
+        !ui.titles_sliding(),
+        "the loop still waits for a title behind the app"
+    );
+}
