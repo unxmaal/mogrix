@@ -777,10 +777,10 @@ text_replacements:
   # questions are open as that menu too, and the dialog they are drawn as.
   - file: crates/reborn-ui/src/rows.rs
     match: |2
-                  Screen::Queue => self.up_next_menu(m, key),
+                  Screen::Bluetooth => self.bluetooth_menu(m, key),
     replace: |2
-                  Screen::Queue => self.up_next_menu(m, key),
                   Screen::Apps => self.apps.menu(key),
+                  Screen::Bluetooth => self.bluetooth_menu(m, key),
     expected_count: 1
   - file: crates/reborn-ui/src/context_menus.rs
     match: |2
