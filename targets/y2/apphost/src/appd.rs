@@ -22,6 +22,7 @@ use crate::spawn::{self, Document, Ends, Process, SpawnSpec, User};
 use crate::sweep;
 use crate::sys;
 use crate::unpack::Limits;
+use crate::users::AppUsers;
 use crate::wire::{self, Answer, Asked, End, Handed, Outcome, Reason, Refused, Start};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
@@ -51,10 +52,10 @@ pub struct Config {
     pub players: Vec<u32>,
     /// The folder of all apps.
     pub apps: PathBuf,
-    /// Whom apps run as, and whose every process is ended with the app. `None`
+    /// Whom apps run as, and whose every process is ended with any app. `None`
     /// is for tests without root: apps run as the launcher's own user, and only
     /// their process group is ended.
-    pub app_user: Option<User>,
+    pub app_users: Option<AppUsers>,
     pub max_processes: Option<u32>,
     /// The public key that packages are signed with.
     pub key: PathBuf,
@@ -80,7 +81,7 @@ impl Config {
             // Root while the player still is.
             players: vec![991, 0],
             apps: "/data/mogrix/apps".into(),
-            app_user: Some(User { uid: 990, gid: 990 }),
+            app_users: Some(AppUsers::DEVICE),
             max_processes: Some(64),
             key: "/usr/share/mogrix/app-key.pub".into(),
             // Somewhat more than may be unpacked, as not all files get smaller.
@@ -94,11 +95,11 @@ impl Config {
 
     fn check(&self) -> io::Result<()> {
         let refuse = |why| Err(io::Error::new(ErrorKind::InvalidInput, why));
-        match self.app_user {
-            Some(user) if self.players.contains(&user.uid) => {
+        match self.app_users {
+            Some(users) if self.players.iter().any(|&uid| uid != 0 && users.has(uid)) => {
                 refuse("the app user must not be the player's")
             }
-            Some(user) => sweep::check_user(user.uid),
+            Some(users) => sweep::check_users(users),
             None if sys::own_users()?.contains(&0) => refuse("root needs an app user"),
             None => Ok(()),
         }
@@ -413,8 +414,9 @@ impl Launcher {
                 return Err(Refused::new(Reason::NotInManifest, why));
             }
         }
-        let user = self.config.app_user;
-        let state_dir = state_folder(&self.config.apps, &start.id, user).map_err(failed)?;
+        let users = self.config.app_users;
+        let (state_dir, user) =
+            state_folder(&self.config.apps, &start.id, users).map_err(failed)?;
         // The app starts without a key too, as it does when there is none.
         let key_error = key.and_then(|(file, name)| {
             let key = read_key(file, self.config.ask_limit);
@@ -511,11 +513,11 @@ impl Launcher {
         swept
     }
 
-    /// Ends every process of the app user.
+    /// Ends every process of every user that apps run as.
     fn sweep(&self) -> io::Result<()> {
-        match self.config.app_user {
-            Some(user) => sweep::end_all(user.uid, self.config.end_limit).map_err(|error| {
-                let why = format!("cannot end all of the app user's processes: {error}");
+        match self.config.app_users {
+            Some(users) => sweep::end_all(users, self.config.end_limit).map_err(|error| {
+                let why = format!("cannot end all of the app users' processes: {error}");
                 io::Error::new(error.kind(), why)
             }),
             None => Ok(()),
@@ -575,9 +577,13 @@ fn end_of(status: ExitStatus) -> End {
     }
 }
 
-/// The app's own folder, made if need be, and those above it, which the app
-/// must get through.
-fn state_folder(apps: &Path, id: &str, user: Option<User>) -> io::Result<PathBuf> {
+/// The app's own folder, made if need be, and its user, to whom it is given. Also makes those
+/// above it, which the app must get through.
+fn state_folder(
+    apps: &Path,
+    id: &str,
+    users: Option<AppUsers>,
+) -> io::Result<(PathBuf, Option<User>)> {
     let states = apps.join("state");
     let own = states.join(id);
     for (path, mode) in [(apps, 0o755), (&states, 0o755), (&own, 0o700)] {
@@ -587,10 +593,8 @@ fn state_folder(apps: &Path, id: &str, user: Option<User>) -> io::Result<PathBuf
         }
         fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     }
-    if let Some(user) = user {
-        fsys::own_folder(&own, user, 0o700)?;
-    }
-    Ok(own)
+    let user = users.map(|users| users.settle(&states, id)).transpose()?;
+    Ok((own, user))
 }
 
 /// Reads the key, which may lie on a storage that does not answer.
@@ -680,7 +684,25 @@ mod tests {
         assert_eq!(config.group, Some(991));
         assert_eq!(config.players, [991, 0]);
         assert_eq!(config.apps, Path::new("/data/mogrix/apps"));
-        assert_eq!(config.app_user, Some(User { uid: 990, gid: 990 }));
+        let users = config.app_users.unwrap();
+        for uid in [990, 21_000, 21_999] {
+            assert!(users.has(uid), "{uid}");
+        }
+        // Root, the player, what runs beside it, and nobody.
+        for uid in [
+            0,
+            1000,
+            989,
+            991,
+            19_999,
+            20_000,
+            20_999,
+            22_000,
+            65_534,
+            u32::MAX,
+        ] {
+            assert!(!users.has(uid), "{uid}");
+        }
         assert_eq!(config.max_processes, Some(64));
         assert_eq!(config.key, Path::new("/usr/share/mogrix/app-key.pub"));
         assert_eq!(config.package_limit, 288 << 20);

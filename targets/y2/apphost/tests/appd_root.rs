@@ -1,6 +1,6 @@
 //! What the launcher does as root: users, groups, and the end of every process
 //! of the app user. These tests need a container of their own, as they end all
-//! processes of user 990 there, and do nothing without
+//! processes of the app users there, and do nothing without
 //! `MOGRIX_ROOT_TESTS=container`. The one that installs needs `openssl` at its
 //! place.
 
@@ -14,6 +14,7 @@ use mogrix_apphost::spawn::User;
 use mogrix_apphost::sweep;
 use mogrix_apphost::sys;
 use mogrix_apphost::testkit::{Builder, TestKey};
+use mogrix_apphost::users::AppUsers;
 use mogrix_apphost::wire::{Answer, End, Reason, Remove, Request};
 use std::fs::{self, File};
 use std::os::fd::AsFd;
@@ -24,7 +25,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const APP: u32 = 990;
+/// The first of the users that are for one app each.
+const APP: u32 = 21_000;
+/// The one that all apps shared before.
+const SHARED: u32 = 990;
 const PLAYER: u32 = 991;
 const HELPER: &str = "APPD_ROOT_HELPER";
 
@@ -53,7 +57,7 @@ fn config(folder: &Folder) -> Config {
     Config {
         socket: folder.socket(),
         apps: folder.0.join("apps"),
-        app_user: Some(User { uid: APP, gid: APP }),
+        app_users: Some(AppUsers::DEVICE),
         key: folder.0.join("key.pub"),
         free_space: Arc::new(|_| Ok(1 << 40)),
         ..Config::device()
@@ -77,7 +81,7 @@ fn helper(test: &str, folder: &Folder, user: u32) -> Command {
 
 #[test]
 #[ignore = "needs root in a container of its own"]
-fn an_app_runs_as_990_with_its_key() {
+fn an_app_runs_as_a_user_of_its_own_with_its_key() {
     let folder = prepare();
     let program = folder.0.join("testapp");
     fs::copy(TESTAPP, &program).unwrap();
@@ -114,8 +118,8 @@ fn an_app_runs_as_990_with_its_key() {
     }
     let status = fs::read_to_string(home.join("status")).unwrap();
     for line in [
-        "Uid:\t990\t990\t990\t990",
-        "Gid:\t990\t990\t990\t990",
+        "Uid:\t21000\t21000\t21000\t21000",
+        "Gid:\t21000\t21000\t21000\t21000",
         "CapEff:\t0000000000000000",
         "NoNewPrivs:\t1",
     ] {
@@ -128,13 +132,20 @@ fn an_app_runs_as_990_with_its_key() {
     assert!(report.lines().any(|line| line == "limit nproc 64 64"));
 }
 
-/// The app has no rights on the card, and the launcher does not look at it.
-/// A later image may give each app a user of its own. The one before it must still find what
-/// was saved when the owner goes back.
+/// What all apps shared one user for is found by the app's own, after an update that was cut
+/// short too; and by the shared one again, as in the image before, when the owner goes back.
 #[test]
 #[ignore = "needs root in a container of its own"]
-fn what_another_user_saved_for_the_app_is_its_own_again() {
-    const OTHER: u32 = 20_001;
+fn what_was_saved_as_another_user_is_the_apps_own_again() {
+    let shared = AppUsers::only(AppUsers::DEVICE.shared);
+    saved_as(SHARED, AppUsers::DEVICE, APP, false);
+    saved_as(SHARED, AppUsers::DEVICE, APP, true);
+    saved_as(APP + 1, shared, SHARED, false);
+}
+
+/// `other` has saved for the app, which `users` make run as `new`. `cut`: a start that was cut
+/// short had given a file away already, to a user that another app has by now.
+fn saved_as(other: u32, users: AppUsers, new: u32, cut: bool) {
     let folder = prepare();
     folder.install("app", "", "cat \"$HOME/songs/token\" >\"$HOME/seen\"");
     let home = folder.home("app");
@@ -159,10 +170,20 @@ fn what_another_user_saved_for_the_app_is_its_own_again() {
             let mode = if path.is_dir() { 0o700 } else { 0o600 };
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         }
-        lchown(&path, Some(OTHER), Some(OTHER)).unwrap();
+        lchown(&path, Some(other), Some(other)).unwrap();
+    }
+    let mut new = new;
+    if cut {
+        lchown(home.join("songs/deep/one"), Some(new), Some(new)).unwrap();
+        fs::create_dir(folder.home("another")).unwrap();
+        lchown(folder.home("another"), Some(new), Some(new)).unwrap();
+        new += 1;
     }
 
-    let _launcher = Launcher::start(config(&folder));
+    let _launcher = Launcher::start(Config {
+        app_users: Some(users),
+        ..config(&folder)
+    });
     let player = Player::ask_with(connect(&folder.socket()), "app", false, None, None);
     player.expect_started();
     assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(0))));
@@ -179,12 +200,91 @@ fn what_another_user_saved_for_the_app_is_its_own_again() {
         "songs/deep/one",
         "link",
     ] {
-        assert_eq!(owner(&home.join(name)), (APP, APP), "{name}");
+        assert_eq!(owner(&home.join(name)), (new, new), "{name}");
     }
     assert_eq!(owner(&outside), (0, 0));
     assert_eq!(owner(&home.join("root")), (0, 0));
 }
 
+/// Each app has its own user, keeps it, and does not get at what the other saved.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn an_app_cannot_read_what_another_saved() {
+    let folder = prepare();
+    let script = "id -u >\"$HOME/me\"; echo mine >\"$HOME/token\"; chmod 666 \"$HOME/token\"
+        for n in one two; do cat \"$HOME/../$n/token\"; done >\"$HOME/seen\" 2>/dev/null
+        [ \"$(id -u)\" = 21000 ] && exit
+        cp \"$HOME/token\" \"$HOME/../one/planted\"; ln \"$HOME/../one/token\" \"$HOME/link\"";
+    for id in ["one", "two"] {
+        folder.install(id, "", script);
+    }
+    let _launcher = Launcher::start(config(&folder));
+    for _ in 0..2 {
+        for (id, user) in [("one", APP), ("two", APP + 1)] {
+            let player = Player::start(&folder.socket(), id);
+            assert!(matches!(player.answer(), Some(Answer::Ended(_))));
+            let read = |name| fs::read_to_string(folder.home(id).join(name)).unwrap();
+            assert_eq!(read("me").trim(), user.to_string());
+            assert_eq!(read("seen"), "mine\n", "{id}");
+        }
+    }
+    assert!(!folder.home("one").join("planted").exists());
+    assert!(!folder.home("two").join("link").exists());
+}
+
+/// What one app leaves running is ended before the next, though that is another user.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn no_process_of_any_app_user_is_left_for_the_next_app() {
+    let folder = prepare();
+    folder.install("seven", "", "exit 7");
+    let _launcher = Launcher::start(config(&folder));
+    for user in [SHARED, APP + 5, APP + 999] {
+        let mut left = KillOnDrop(
+            Command::new("sleep")
+                .arg("300")
+                .uid(user)
+                .gid(user)
+                .spawn()
+                .unwrap(),
+        );
+        let player = Player::start(&folder.socket(), "seven");
+        assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(7))));
+        assert!(left.0.try_wait().unwrap().is_some(), "{user} goes on");
+    }
+}
+
+/// No app is started as another's user when all are taken, and those that have one go on.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn when_no_user_is_left_a_new_app_does_not_start() {
+    let folder = prepare();
+    for id in ["one", "two", "three"] {
+        folder.install(id, "", "exit 7");
+    }
+    let _launcher = Launcher::start(Config {
+        app_users: Some(AppUsers {
+            count: 2,
+            ..AppUsers::DEVICE
+        }),
+        ..config(&folder)
+    });
+    let ask = |id| Player::ask_with(connect(&folder.socket()), id, false, None, None).answer();
+    let refused = |said| match said {
+        Some(Answer::Refused(refused)) => refused.why.contains("no user left"),
+        _ => false,
+    };
+    for id in ["one", "two"] {
+        assert!(matches!(ask(id), Some(Answer::Started { .. })), "{id}");
+    }
+    assert!(refused(ask("three")));
+    assert!(matches!(ask("one"), Some(Answer::Started { .. })));
+    // The user of one that is gone with all it saved is free again.
+    fs::remove_dir_all(folder.home("one")).unwrap();
+    assert!(matches!(ask("three"), Some(Answer::Started { .. })));
+}
+
+/// The app has no rights on the card, and the launcher does not look at it.
 #[test]
 #[ignore = "needs root in a container of its own"]
 fn an_app_from_a_package_reads_a_card_that_it_cannot_open() {
@@ -305,7 +405,7 @@ fn apps_that_keep_forking_are_ended_again_and_again() {
                 .unwrap(),
         );
         std::thread::sleep(Duration::from_millis(20));
-        if let Err(error) = sweep::end_all(APP, Duration::from_secs(5)) {
+        if let Err(error) = sweep::end_all(AppUsers::DEVICE, Duration::from_secs(5)) {
             panic!("round {rounds}: {error}");
         }
         app.0.wait().unwrap();
@@ -378,7 +478,7 @@ fn peer_process() {
 
 #[test]
 #[ignore = "needs root in a container of its own"]
-fn user_991_is_served_and_990_cannot_connect() {
+fn user_991_is_served_and_an_app_cannot_connect() {
     let folder = prepare();
     folder.install("seven", "", "exit 7");
     let _launcher = Launcher::start(config(&folder));
@@ -431,7 +531,7 @@ fn package_process() {
 
 #[test]
 #[ignore = "needs root in a container of its own"]
-fn user_991_installs_an_app_that_990_can_run() {
+fn user_991_installs_an_app_that_its_user_can_run() {
     let folder = prepare();
     let key = TestKey::new().unwrap();
     fs::copy(key.public(), folder.0.join("key.pub")).unwrap();
@@ -496,7 +596,8 @@ fn user_991_installs_an_app_that_990_can_run() {
 #[ignore = "needs root in a container of its own"]
 fn even_root_cannot_end_its_own_processes() {
     let _folder = prepare();
-    let error = sweep::end_all(0, Duration::from_secs(1)).unwrap_err();
+    let root = AppUsers::only(User { uid: 0, gid: 0 });
+    let error = sweep::end_all(root, Duration::from_secs(1)).unwrap_err();
     assert!(error.to_string().contains("must not be root"), "{error}");
 }
 

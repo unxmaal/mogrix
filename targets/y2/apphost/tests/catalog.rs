@@ -5,6 +5,7 @@ use mogrix_apphost::catalog::{installed, Installed};
 use mogrix_apphost::install::{install, remove, InstallError, Step, Target};
 use mogrix_apphost::spawn::User;
 use mogrix_apphost::testkit::{Builder, TestKey};
+use mogrix_apphost::users::AppUsers;
 use std::ffi::CString;
 use std::fs::{self, Permissions};
 use std::io;
@@ -62,7 +63,7 @@ impl Test {
         let free = |_: &Path| Ok(PLENTY);
         let target = Target {
             root: &root,
-            user: self.user,
+            users: AppUsers::only(self.user),
             free_space: &free,
         };
         install(&bundle, &target, &mut |_| Ok(())).expect("the app should install");

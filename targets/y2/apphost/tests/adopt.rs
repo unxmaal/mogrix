@@ -1,8 +1,9 @@
 //! Moving the installed apps to a folder of their own, once.
 
 use mogrix_apphost::adopt::adopt;
-use mogrix_apphost::fsys::app_user;
+use mogrix_apphost::fsys::{app_user, app_users};
 use mogrix_apphost::spawn::User;
+use mogrix_apphost::users::AppUsers;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
@@ -48,7 +49,7 @@ impl Player {
     }
 
     fn adopt(&self) -> io::Result<()> {
-        adopt(&self.old(), &self.new_root(), app_user(), &mut || Ok(()))
+        adopt(&self.old(), &self.new_root(), app_users(), &mut || Ok(()))
     }
 }
 
@@ -128,10 +129,10 @@ fn what_is_not_ours_stays() {
     player.put("apps/odd/x", "theirs");
     symlink("../clock", player.old().join("odd/current")).unwrap();
     symlink("../../elsewhere", player.old().join("state/link")).unwrap();
-    let theirs = User {
+    let theirs = AppUsers::only(User {
         uid: app_user().uid + 1,
         ..app_user()
-    };
+    });
     adopt(&player.old(), &player.new_root(), theirs, &mut || Ok(())).unwrap();
     assert_eq!(has(&player.old(), "clock").1.as_deref(), Some("noon"));
 
@@ -188,7 +189,7 @@ fn it_goes_on_after_a_stop_anywhere() {
         }
         player.put("apps/snake/app/run", "theirs");
         let mut left = stop;
-        let done = adopt(&player.old(), &player.new_root(), app_user(), &mut || {
+        let done = adopt(&player.old(), &player.new_root(), app_users(), &mut || {
             if left == 0 {
                 return Err(io::Error::other("power cut"));
             }

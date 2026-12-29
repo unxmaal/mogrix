@@ -8,8 +8,8 @@
 use crate::bundle::Bundle;
 use crate::fsys::{self, Lock};
 use crate::manifest::{reserved_id, valid_id};
-use crate::spawn::User;
 use crate::unpack::{measure, unpack, Limits, UnpackError};
+use crate::users::AppUsers;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
@@ -58,7 +58,7 @@ pub struct Target<'a> {
     /// `/data/mogrix/apps` on the player.
     pub root: &'a Path,
     /// Who owns the state folders.
-    pub user: User,
+    pub users: AppUsers,
     /// How many bytes are free where `root` is.
     pub free_space: &'a dyn Fn(&Path) -> io::Result<u64>,
 }
@@ -192,7 +192,7 @@ fn install_locked(
     sync_tree(tmp)?;
     passed(hook, Step::Synced)?;
 
-    make_state(root, &manifest.id, target.user)?;
+    make_state(root, &manifest.id, target.users)?;
     passed(hook, Step::StateReady)?;
 
     let app = root.join(&manifest.id);
@@ -449,8 +449,8 @@ pub(crate) fn make_root(root: &Path) -> Result<(), InstallError> {
 }
 
 /// Makes `state/<id>`, or takes the one that is there with all in it, and gives
-/// it to `user`.
-fn make_state(root: &Path, id: &str, user: User) -> Result<(), InstallError> {
+/// it to the app's user.
+fn make_state(root: &Path, id: &str, users: AppUsers) -> Result<(), InstallError> {
     let states = root.join(STATES);
     make_folder(&states)?;
     let state = states.join(id);
@@ -462,7 +462,7 @@ fn make_state(root: &Path, id: &str, user: User) -> Result<(), InstallError> {
         }
         Err(e) => return Err(InstallError::State(e)),
     };
-    if let Err(e) = fsys::own_folder(&state, user, 0o700) {
+    if let Err(e) = users.settle(&states, id) {
         if made {
             // The first error is the one to report.
             let _ = fs::remove_dir(&state);

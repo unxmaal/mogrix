@@ -93,7 +93,7 @@ impl Folder {
             group: None,
             players: vec![own],
             apps: self.0.join("apps"),
-            app_user: None,
+            app_users: None,
             max_processes: None,
             key: self.0.join("key.pub"),
             package_limit: 10 << 20,

@@ -1,6 +1,7 @@
 //! What the installer needs of the file system that `std` does not give.
 
 use crate::spawn::User;
+use crate::users::AppUsers;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io;
@@ -38,6 +39,22 @@ impl Lock {
     /// file is made if need be, for its owner alone, so that no app can hold
     /// the lock.
     pub fn take(path: &Path) -> io::Result<Option<Lock>> {
+        Lock::with(path, libc::LOCK_NB)
+    }
+
+    /// The same, but waits for its turn. Only for a lock that is never held for long.
+    pub(crate) fn wait(path: &Path) -> io::Result<Lock> {
+        loop {
+            match Lock::with(path, 0) {
+                Ok(Some(lock)) => return Ok(lock),
+                Ok(None) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn with(path: &Path, how: libc::c_int) -> io::Result<Option<Lock>> {
         // `std` opens every file close-on-exec.
         let file = OpenOptions::new()
             .write(true)
@@ -48,7 +65,7 @@ impl Lock {
             .open(path)?;
         file.set_permissions(Permissions::from_mode(0o600))?;
         // SAFETY: flock only takes a descriptor, which `file` keeps open.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | how) } == 0 {
             return Ok(Some(Lock(file)));
         }
         let error = io::Error::last_os_error();
@@ -70,8 +87,14 @@ impl Drop for Lock {
 }
 
 /// Gives the folder at `path`, never what a link there leads to, to `user`. If it was another
-/// user's, as after going back from a later image, so is all that this one had in it.
-pub(crate) fn own_folder(path: &Path, user: User, mode: u32) -> io::Result<()> {
+/// user's, as after an update or going back, so is all in it that this one had, or a user that is
+/// `app`s'.
+pub(crate) fn own_folder(
+    path: &Path,
+    user: User,
+    mode: u32,
+    app: &dyn Fn(u32) -> bool,
+) -> io::Result<()> {
     let folder = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
@@ -79,16 +102,16 @@ pub(crate) fn own_folder(path: &Path, user: User, mode: u32) -> io::Result<()> {
     let before = folder.metadata()?.uid();
     if before != user.uid && before != 0 {
         // The folder itself comes last: cut short, the next start does it again.
-        own_content(path, before, user)?;
+        own_content(path, user, &|uid| uid == before || app(uid))?;
     }
     fchown(&folder, Some(user.uid), Some(user.gid))?;
     folder.set_permissions(Permissions::from_mode(mode))?;
     folder.sync_all()
 }
 
-/// Gives what `before` has below `folder` to `user`. What is someone else's stays so: a hard
+/// Gives what is `theirs` below `folder` to `user`. What is someone else's stays so: a hard
 /// link could make it seem the app's.
-fn own_content(folder: &Path, before: u32, user: User) -> io::Result<()> {
+fn own_content(folder: &Path, user: User, theirs: &dyn Fn(u32) -> bool) -> io::Result<()> {
     let mut folders = vec![folder.to_owned()];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder)? {
@@ -98,7 +121,7 @@ fn own_content(folder: &Path, before: u32, user: User) -> io::Result<()> {
             if found.is_dir() {
                 folders.push(entry.path());
             }
-            if found.uid() == before {
+            if theirs(found.uid()) {
                 lchown(entry.path(), Some(user.uid), Some(user.gid))?;
             }
         }
@@ -134,8 +157,18 @@ pub fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-/// The user that apps run as, and that owns their state folders: user 990 when
-/// this process is root, as on the player, else this process's own user. The
+/// The users that apps run as, and that own their state folders: those of the player when this
+/// process is root, else this process's own user.
+pub fn app_users() -> AppUsers {
+    if is_root() {
+        AppUsers::DEVICE
+    } else {
+        AppUsers::only(app_user())
+    }
+}
+
+/// The user of an app that this process starts without the launcher: user 990 when
+/// this process is root, else this process's own user. The
 /// ids are read from the process, never from the environment.
 pub fn app_user() -> User {
     // SAFETY: geteuid and getegid only read the process's own ids.

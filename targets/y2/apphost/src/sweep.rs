@@ -1,24 +1,25 @@
-//! Ending every process of the app user, also those that left the app's group.
+//! Ending every process of the users that apps run as, also those that left the app's group.
 //!
 //! No signal is ever sent to a number, which can pass to another process at any
 //! time, nor to many processes at once: only to one that was opened first and
 //! then found to be the app user's.
 
 use crate::sys;
+use crate::users::AppUsers;
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsFd, OwnedFd};
 use std::time::{Duration, Instant};
 
-/// Whether every process of the user `uid` may be ended: not root's, not those
+/// Whether every process of these users may be ended: not root's, not those
 /// of whoever asks, and only when root asks.
-pub fn check_user(uid: u32) -> io::Result<()> {
+pub fn check_users(users: AppUsers) -> io::Result<()> {
     let refuse = |why| Err(io::Error::new(ErrorKind::InvalidInput, why));
     let own = sys::own_users()?;
-    if uid == 0 {
+    if users.has(0) {
         refuse("the app user must not be root")
-    } else if own.contains(&uid) {
+    } else if own.iter().any(|&uid| users.has(uid)) {
         refuse("the app user must not be the launcher's own")
     } else if own != [0; 3] {
         refuse("only root can end the app user's processes")
@@ -27,21 +28,21 @@ pub fn check_user(uid: u32) -> io::Result<()> {
     }
 }
 
-/// Ends every process of the user `uid`, and returns once none is left. One
+/// Ends every process of these users, and returns once none is left. One
 /// that is left after `limit` is an error.
-pub fn end_all(uid: u32, limit: Duration) -> io::Result<()> {
-    check_user(uid)?;
-    until_none(&Proc { uid }, limit)
+pub fn end_all(users: AppUsers, limit: Duration) -> io::Result<()> {
+    check_users(users)?;
+    until_none(&Proc { users }, limit)
 }
 
-/// All processes, as the ending of one user's needs them.
+/// All processes, as the ending of some users' needs them.
 trait Processes {
     type Handle;
     /// The numbers of all there are now, whoever's they are.
     fn list(&self) -> io::Result<Vec<libc::pid_t>>;
     /// Holds on to a process, whoever's it is by now. `None` if it has gone.
     fn open(&self, pid: libc::pid_t) -> io::Result<Option<Self::Handle>>;
-    /// Whether the process with this number is the user's.
+    /// Whether the process with this number is one of the users'.
     fn is_theirs(&self, pid: libc::pid_t) -> io::Result<bool>;
     fn kill(&self, process: &Self::Handle) -> io::Result<()>;
     /// Whether it has ended, waiting for that at most this long.
@@ -95,7 +96,7 @@ fn until_none(processes: &impl Processes, limit: Duration) -> io::Result<()> {
 }
 
 struct Proc {
-    uid: u32,
+    users: AppUsers,
 }
 
 impl Processes for Proc {
@@ -120,7 +121,7 @@ impl Processes for Proc {
         // Not the owner of the folder: that is root for a process that must not
         // be looked into. And not as text: the name in it is the app's to choose.
         match fs::read(format!("/proc/{pid}/status")) {
-            Ok(status) => Ok(users(&status).any(|uid| uid == self.uid)),
+            Ok(status) => Ok(users(&status).any(|uid| self.users.has(uid))),
             Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
                 Ok(false)
             }
@@ -327,7 +328,10 @@ mod tests {
             tell.send(unsafe { libc::gettid() }).unwrap();
             let _ = waiting.recv();
         });
-        let found = Proc { uid: 0 }.open(task.recv().unwrap());
+        let found = Proc {
+            users: AppUsers::only(crate::spawn::User { uid: 0, gid: 0 }),
+        }
+        .open(task.recv().unwrap());
         drop(wait);
         thread.join().unwrap();
         assert!(found.unwrap().is_none());

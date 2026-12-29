@@ -50,7 +50,7 @@ fn launcher_process() {
         group: None,
         players: vec![fsys::app_user().uid],
         apps: data.join("apps"),
-        app_user: None,
+        app_users: None,
         max_processes: None,
         key: data.join("app-key.pub"),
         package_limit: 10 << 20,

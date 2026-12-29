@@ -205,7 +205,7 @@ fn install_app(root: &Path, key: &Path, file: &OsStr) -> ExitCode {
     let free_space: &dyn Fn(&Path) -> io::Result<u64> = &fsys::free_space;
     let target = Target {
         root,
-        user: fsys::app_user(),
+        users: fsys::app_users(),
         free_space,
     };
     let mut hook = |_: Step| Ok::<(), io::Error>(());
@@ -251,7 +251,7 @@ fn remove_app(root: &Path, id: &OsStr, with_state: bool) -> ExitCode {
 }
 
 fn adopt_apps(root: &Path, old: &Path) -> ExitCode {
-    match adopt::adopt(old, root, fsys::app_user(), &mut || Ok(())) {
+    match adopt::adopt(old, root, fsys::app_users(), &mut || Ok(())) {
         Err(e) => complain(&format!("not all apps could be moved: {e}"), 1),
         Ok(()) => ExitCode::SUCCESS,
     }

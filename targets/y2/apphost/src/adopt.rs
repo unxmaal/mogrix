@@ -1,14 +1,14 @@
 //! Moving what is installed from the folder that apps were in before.
 //!
 //! The player's own system has apps in that folder too. Only what our installer
-//! made is taken: an app with its `current` link, and what the app user saved.
+//! made is taken: an app with its `current` link, and what an app's user saved.
 
 use crate::fsys::Lock;
 use crate::install::{
     delete, exists, make_folder, make_root, sync, InstallError, LOCK, STATES, TMP,
 };
 use crate::manifest::{reserved_id, valid_id};
-use crate::spawn::User;
+use crate::users::AppUsers;
 use crate::{catalog, package};
 use std::fs;
 use std::io;
@@ -24,10 +24,10 @@ pub type Hook<'a> = dyn FnMut() -> io::Result<()> + 'a;
 /// What an app saved goes first, so that no app is ever in `new` without it. One
 /// that cannot be moved does not keep the others: the first error is given at the
 /// end. After a stop anywhere, the next call goes on.
-pub fn adopt(old: &Path, new: &Path, user: User, hook: &mut Hook) -> io::Result<()> {
+pub fn adopt(old: &Path, new: &Path, users: AppUsers, hook: &mut Hook) -> io::Result<()> {
     let (old_states, new_states) = (old.join(STATES), new.join(STATES));
     let saved = ids(&old_states, |state| {
-        fs::symlink_metadata(state).is_ok_and(|m| m.is_dir() && m.uid() == user.uid)
+        fs::symlink_metadata(state).is_ok_and(|m| m.is_dir() && users.has(m.uid()))
     })?;
     let saved = missing(saved, &new_states)?;
     let apps = ids(old, |app| is_folder(app) && catalog::release(app).is_some())?;

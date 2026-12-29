@@ -12,6 +12,7 @@ use mogrix_apphost::proto::ToApp;
 use mogrix_apphost::spawn::User;
 use mogrix_apphost::sweep;
 use mogrix_apphost::sys;
+use mogrix_apphost::users::AppUsers;
 use mogrix_apphost::wire::{Answer, End, Reason};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -547,7 +548,11 @@ fn ending_all_of_a_users_processes_is_refused_here() {
     let _alone = Folder::new();
     let mut bystander = Command::new("sleep").arg("60").spawn().unwrap();
     let limit = Duration::from_secs(1);
-    let why = |uid| sweep::end_all(uid, limit).unwrap_err().to_string();
+    let why = |uid| {
+        sweep::end_all(AppUsers::only(User { uid, gid: uid }), limit)
+            .unwrap_err()
+            .to_string()
+    };
     assert!(why(0).contains("must not be root"));
     if own_user() != 0 {
         assert!(why(own_user()).contains("launcher's own"));
@@ -563,20 +568,32 @@ fn ending_all_of_a_users_processes_is_refused_here() {
 fn a_launcher_with_a_wrong_app_user_does_not_start() {
     let folder = Folder::new();
     let (_read, write) = io::pipe().unwrap();
-    let start = |app_user, players| {
+    let start = |app_users, players| {
         let config = Config {
-            app_user,
+            app_users,
             players,
             ..folder.config()
         };
         serve(config, write.as_fd()).unwrap_err().to_string()
     };
-    let user = |uid| Some(User { uid, gid: uid });
+    let user = |uid| Some(AppUsers::only(User { uid, gid: uid }));
     let nobody_here = u32::MAX - 1;
     assert!(start(user(0), vec![991]).contains("must not be root"));
     assert!(start(user(own_user()), vec![991]).contains("launcher's own"));
     assert!(start(user(nobody_here), vec![nobody_here]).contains("the player's"));
     assert!(start(user(nobody_here), vec![991]).contains("only root"));
+    // Nor may one of the range be.
+    let range = |first| {
+        let shared = AppUsers::DEVICE.shared;
+        let count = 10;
+        Some(AppUsers {
+            shared,
+            first,
+            count,
+        })
+    };
+    assert!(start(range(985), vec![991]).contains("the player's"));
+    assert!(start(range(0), vec![991]).contains("must not be root"));
     assert_eq!(fs::read_dir(folder.0.join("run")).unwrap().count(), 0);
 }
 

@@ -683,7 +683,7 @@ fn install_file(
     let _updating = Updating::claim(shared, &manifest.id).ok_or(Failure::AppRunning)?;
     let target = Target {
         root: &places.root,
-        user: fsys::app_user(),
+        users: fsys::app_users(),
         free_space: &places.free_space,
     };
     let mut hook = |step| {

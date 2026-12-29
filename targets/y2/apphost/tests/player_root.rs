@@ -17,6 +17,7 @@ use mogrix_apphost::keyfile;
 use mogrix_apphost::session::{Event, Key, Reason, Session};
 use mogrix_apphost::sys;
 use mogrix_apphost::testkit::{Builder, TestKey};
+use mogrix_apphost::users::AppUsers;
 use mogrix_apphost::wire::{Remove, Request, SOCKET};
 use std::fs::{self, File, Permissions};
 use std::io::{BufRead, BufReader, ErrorKind, Read};
@@ -318,7 +319,11 @@ echo $$ >"$HOME/pid"
 
 fn processes_of_apps() -> Vec<String> {
     let entries = fs::read_dir("/proc").unwrap().filter_map(Result::ok);
-    let ours = entries.filter(|entry| entry.metadata().is_ok_and(|found| found.uid() == 990));
+    let ours = entries.filter(|entry| {
+        entry
+            .metadata()
+            .is_ok_and(|found| AppUsers::DEVICE.has(found.uid()))
+    });
     ours.map(|entry| entry.file_name().into_string().unwrap())
         .filter(|name| name.parse().is_ok_and(|pid| !is_dead(pid)))
         .collect()
@@ -375,8 +380,8 @@ fn user_991_has_all_of_its_apps_through_the_launcher() {
     assert_eq!(fs::read_to_string(home.join("seen")).unwrap(), "sk-one");
     let status = fs::read_to_string(home.join("status")).unwrap();
     for line in [
-        "Uid:\t990\t990\t990\t990",
-        "Gid:\t990\t990\t990\t990",
+        "Uid:\t21000\t21000\t21000\t21000",
+        "Gid:\t21000\t21000\t21000\t21000",
         "Groups:\t \n",
     ] {
         assert!(status.contains(line), "{line:?} {status}");

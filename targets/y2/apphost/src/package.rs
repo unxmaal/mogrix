@@ -216,7 +216,7 @@ impl Work<'_> {
         let _updating = self.apps.claim(&manifest.id)?;
         let target = Target {
             root,
-            user: self.config.app_user.unwrap_or_else(fsys::app_user),
+            users: self.config.app_users.unwrap_or_else(fsys::app_users),
             free_space: &*self.config.free_space,
         };
         let mut hook = |step| {

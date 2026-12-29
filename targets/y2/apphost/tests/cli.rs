@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 const APP: &str = env!("CARGO_BIN_EXE_mogrix-app");
 const ID: &str = "testapp";
 const LIMIT: Duration = Duration::from_secs(20);
-const APP_USER: u32 = 990;
+/// The first of those that are for one app each.
+const APP_USER: u32 = 21_000;
 
 /// What one run of the command left.
 struct Run {
@@ -660,8 +661,8 @@ fn errors_are_one_line() {
 }
 
 #[test]
-fn install_as_root_gives_state_to_user_990() {
-    let Some(folder) = as_root("install_as_root_gives_state_to_user_990") else {
+fn install_as_root_gives_state_to_a_user_of_its_own() {
+    let Some(folder) = as_root("install_as_root_gives_state_to_a_user_of_its_own") else {
         return;
     };
     let test = Test::in_dir(folder.join("test"));

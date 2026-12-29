@@ -10,6 +10,7 @@ use mogrix_apphost::manifest::Manifest;
 use mogrix_apphost::spawn::User;
 use mogrix_apphost::testkit::{Builder, TestKey};
 use mogrix_apphost::unpack::UnpackError;
+use mogrix_apphost::users::AppUsers;
 use root::as_root;
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -37,6 +38,8 @@ struct Test {
     dir: PathBuf,
     key: TestKey,
     user: User,
+    /// `None`: all apps run as `user`.
+    users: Option<AppUsers>,
 }
 
 impl Test {
@@ -55,6 +58,7 @@ impl Test {
                 uid: owner.uid(),
                 gid: owner.gid(),
             },
+            users: None,
             dir,
             key: TestKey::new().unwrap(),
         }
@@ -100,7 +104,7 @@ impl Test {
         let free = move |_: &Path| Ok(free);
         let target = Target {
             root: &self.root(),
-            user: self.user,
+            users: self.users.unwrap_or(AppUsers::only(self.user)),
             free_space: &free,
         };
         install(bundle, &target, hook)
@@ -287,19 +291,22 @@ fn state_folder_belongs_to_the_app_user() {
 }
 
 #[test]
-fn state_folder_belongs_to_user_990_when_root() {
-    let Some(folder) = as_root("state_folder_belongs_to_user_990_when_root") else {
+fn state_folder_belongs_to_a_user_of_its_own_when_root() {
+    let Some(folder) = as_root("state_folder_belongs_to_a_user_of_its_own_when_root") else {
         return;
     };
     let mut test = Test::in_folder(folder.join("test"));
-    test.user = User { uid: 990, gid: 990 };
+    test.users = Some(AppUsers::DEVICE);
+    // Another app has the first.
+    fs::create_dir_all(test.root().join("state/other")).unwrap();
+    chown(test.root().join("state/other"), Some(21_000), None).unwrap();
     let one = test.release("1.0");
     test.install(&one);
     let owner = |path: &Path| {
         let found = fs::symlink_metadata(path).unwrap();
         (found.uid(), found.gid())
     };
-    assert_eq!(owner(&test.state()), (990, 990));
+    assert_eq!(owner(&test.state()), (21_001, 21_001));
     assert_eq!(mode(&test.state()), 0o700);
     for path in [
         test.root(),
@@ -319,7 +326,7 @@ fn state_folder_belongs_to_user_990_when_root() {
     for (link, to) in [("folder", &outside), ("file", &outside.join("kept"))] {
         let link = test.state().join(link);
         symlink(to, &link).unwrap();
-        lchown(&link, Some(990), Some(990)).unwrap();
+        lchown(&link, Some(21_001), Some(21_001)).unwrap();
     }
     let untouched = || {
         assert_eq!(owner(&outside), (0, 0));
@@ -596,7 +603,7 @@ fn low_space_is_refused() {
     let unknown = |_: &Path| Err(io::Error::other("no answer"));
     let target = Target {
         root: &test.root(),
-        user: test.user,
+        users: AppUsers::only(test.user),
         free_space: &unknown,
     };
     let error = install(&one.bundle, &target, &mut |_| Ok(())).unwrap_err();
