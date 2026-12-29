@@ -248,10 +248,10 @@ text_replacements:
   # Home's page and the two places that keep its selected row must list the same rows.
   - file: crates/reborn-ui/src/pages.rs
     match: |2
-              Screen::Home => Page::rows(home_rows(&m.settings, ui.home_shelves(tracks))),
+              Screen::Home => Page::rows(home_rows(&m.settings, ui.home_shelves(m, tracks))),
     replace: |2
               Screen::Home => Page::rows(crate::ui_mogrix_apps::with_apps(
-                  home_rows(&m.settings, ui.home_shelves(tracks)),
+                  home_rows(&m.settings, ui.home_shelves(m, tracks)),
                   ui.apps.any(),
               )),
     expected_count: 1
