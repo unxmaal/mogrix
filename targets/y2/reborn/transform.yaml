@@ -167,14 +167,8 @@ text_replacements:
       mod countries;
     replace: |
       mod core_mogrix_apps;
-      mod countries;
-    expected_count: 1
-  - file: crates/reborn-core/src/lib.rs
-    match: |
-      pub use names::{joined_names, split_artists, split_genres};
-    replace: |
       pub use core_mogrix_apps::AppsRequest;
-      pub use names::{joined_names, split_artists, split_genres};
+      mod countries;
     expected_count: 1
   - file: crates/reborn-core/src/lib.rs
     match: |2
