@@ -228,7 +228,7 @@ fn an_app_ends_the_slide_of_its_title_in_the_list() {
         ..Default::default()
     };
     draw(&ui, &m);
-    std::thread::sleep(std::time::Duration::from_millis(2300));
+    crate::titles::later(std::time::Duration::from_millis(2300));
     draw(&ui, &m);
     assert!(ui.titles_sliding(), "the name slides in the list");
     ui.show_app(&mut m, name);
