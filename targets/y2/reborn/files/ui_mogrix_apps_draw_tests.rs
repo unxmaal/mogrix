@@ -56,6 +56,23 @@ fn frame_is_one_full_screen_video_quad() {
     assert_eq!(ui.video.width, 0);
 }
 
+/// The photo pages' decoder runs as long as such a page was the last thing drawn.
+#[test]
+fn an_app_ends_the_work_for_photos() {
+    let (ui, m) = running();
+    ui.photos.draws(&AppModel {
+        screen: Screen::Videos,
+        navigation: reborn_core::NavigationState {
+            filter: crate::photos::PHOTOS.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert!(ui.photos.drawn(), "a photo page is on the screen");
+    draw(&ui, &m);
+    assert!(!ui.photos.drawn(), "its decoder goes on beside the app");
+}
+
 #[test]
 fn starting_is_shown_before_the_first_frame() {
     let (mut ui, m) = running();

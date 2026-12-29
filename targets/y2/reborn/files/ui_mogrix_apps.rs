@@ -578,7 +578,8 @@ impl Ui {
     fn change_apps(&mut self, m: &mut AppModel, change: impl FnOnce(&mut AppsView)) {
         let keys = |ui: &Ui, m: &AppModel| {
             let shelves = ui.home_shelves(&m.library.tracks);
-            let home = with_apps(pages::home_rows(&m.settings, shelves), ui.apps.any());
+            let home = pages::home_rows(&m.settings, shelves, ui.photos.any);
+            let home = with_apps(home, ui.apps.any());
             let keys = |rows: Vec<Item>| rows.into_iter().map(|r| r.key).collect::<Vec<_>>();
             (keys(home), keys(apps_page(ui).rows))
         };

@@ -23,7 +23,7 @@ fn keys(ui: &Ui, m: &AppModel) -> Vec<String> {
 
 /// Home's keys as upstream makes them, without apps.
 fn upstream_keys(m: &AppModel) -> Vec<String> {
-    pages::home_rows(&m.settings, (false, false))
+    pages::home_rows(&m.settings, (false, false), false)
         .into_iter()
         .map(|r| r.key)
         .collect()

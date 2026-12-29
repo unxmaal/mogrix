@@ -248,41 +248,28 @@ text_replacements:
   # Home's page and the two places that keep its selected row must list the same rows.
   - file: crates/reborn-ui/src/pages.rs
     match: |2
-              Screen::Home => Page::rows(home_rows(&m.settings, ui.home_shelves(tracks))),
+              Screen::Home => Page::rows(home_rows(
+                  &m.settings,
+                  ui.home_shelves(tracks),
+                  ui.photos.any,
+              )),
     replace: |2
               Screen::Home => Page::rows(crate::ui_mogrix_apps::with_apps(
-                  home_rows(&m.settings, ui.home_shelves(tracks)),
+                  home_rows(&m.settings, ui.home_shelves(tracks), ui.photos.any),
                   ui.apps.any(),
               )),
     expected_count: 1
   - file: crates/reborn-ui/src/navigation.rs
     match: |2
-          pub(crate) fn keep_home_focus(m: &mut AppModel, tracks: &[Track], effect: &Effect) {
-    replace: |2
-          pub(crate) fn keep_home_focus(
-              m: &mut AppModel,
-              tracks: &[Track],
-              effect: &Effect,
-              has_apps: bool,
-          ) {
-    expected_count: 1
-  - file: crates/reborn-ui/src/navigation.rs
-    match: |2
-              let before = pages::home_rows(&m.settings, shelves);
-              let after = pages::home_rows(&after, shelves);
+              let before = pages::home_rows(&m.settings, shelves, self.photos.any);
+              let after = pages::home_rows(&after, shelves, self.photos.any);
     replace: |2
               let rows = |settings| {
-                  let rows = pages::home_rows(settings, shelves);
-                  crate::ui_mogrix_apps::with_apps(rows, has_apps)
+                  let rows = pages::home_rows(settings, shelves, self.photos.any);
+                  crate::ui_mogrix_apps::with_apps(rows, self.apps.any())
               };
               let before = rows(&m.settings);
               let after = rows(&after);
-    expected_count: 1
-  - file: crates/reborn-ui/src/actions.rs
-    match: |2
-                  Self::keep_home_focus(m, tracks, &effect);
-    replace: |2
-                  Self::keep_home_focus(m, tracks, &effect, self.apps.any());
     expected_count: 1
 
   # The Apps screen (task R5): its tests borrow upstream's small test skin.
@@ -352,17 +339,17 @@ text_replacements:
     expected_count: 1
   - file: crates/reborn-ui/src/rows.rs
     match: |2
-                  self.with_video_rows(tracks, <[Item]>::len)
+                  self.with_video_rows(m, tracks, <[Item]>::len)
     replace: |2
-                  self.with_video_rows(tracks, <[Item]>::len)
+                  self.with_video_rows(m, tracks, <[Item]>::len)
               } else if let Some(rows) = self.apps.document_rows(m) {
                   rows.len()
     expected_count: 1
   - file: crates/reborn-ui/src/rows.rs
     match: |2
-                  self.with_video_rows(tracks, |rows| rows.get(index).cloned())
+                  self.with_video_rows(m, tracks, |rows| rows.get(index).cloned())
     replace: |2
-                  self.with_video_rows(tracks, |rows| rows.get(index).cloned())
+                  self.with_video_rows(m, tracks, |rows| rows.get(index).cloned())
               } else if let Some(rows) = self.apps.document_rows(m) {
                   rows.get(index).cloned()
     expected_count: 1
