@@ -137,14 +137,6 @@ fn older(version: &str, installed: &str) -> bool {
     false
 }
 
-/// Home's rows with Apps just before Settings, the last row, once there is an app or a file.
-pub(crate) fn with_apps(mut rows: Vec<Item>, has_apps: bool) -> Vec<Item> {
-    if has_apps {
-        rows.insert(rows.len() - 1, pages::row("Apps", "apps", ""));
-    }
-    rows
-}
-
 /// The Apps screen: a row for each file to install, first so that it is seen, and then for each
 /// app, or a line saying there is none. With a filter it is the list of an app's documents.
 pub(crate) fn page(ui: &Ui, m: &AppModel) -> pages::Page {
@@ -581,9 +573,8 @@ impl Ui {
     /// If either has gone, or the mark has moved, a press that was meant for it does nothing.
     fn change_apps(&mut self, m: &mut AppModel, change: impl FnOnce(&mut AppsView)) {
         let keys = |ui: &Ui, m: &AppModel| {
-            let shelves = ui.home_shelves(&m.library.tracks);
-            let home = pages::home_rows(&m.settings, shelves, ui.photos.any);
-            let home = with_apps(home, ui.apps.any());
+            let shelves = ui.home_shelves(m, &m.library.tracks);
+            let home = pages::home_rows(&m.settings, shelves);
             let keys = |rows: Vec<Item>| rows.into_iter().map(|r| r.key).collect::<Vec<_>>();
             (keys(home), keys(apps_page(ui).rows))
         };
@@ -662,10 +653,10 @@ impl Ui {
 
     /// Select on a row of the Apps screen: starts the app, or asks about the file. Asked before
     /// `route`, whose names an app may share.
-    pub(crate) fn select_app(&mut self, m: &mut AppModel, key: &str) -> Option<Effect> {
+    pub(crate) fn select_mogrix_app(&mut self, m: &mut AppModel, key: &str) -> Option<Effect> {
         if let Some(id) = key.strip_prefix("app:") {
             let launch = reborn_core::AppsRequest::Launch(id.into());
-            return Some(Effect::Apps(launch));
+            return Some(Effect::MogrixApps(launch));
         }
         if key.starts_with(DOCUMENT) {
             return Some(self.open_document(m, key));
@@ -722,12 +713,12 @@ impl Ui {
             // The manager corrects both marks if it could not begin.
             Some(Question::Install(file)) if yes && !self.apps.busy() => {
                 self.apps.installing = Some(file.path.clone());
-                return Effect::Apps(Install(file.path));
+                return Effect::MogrixApps(Install(file.path));
             }
             Some(Question::SavedData(app)) if !self.apps.busy() => {
                 self.apps.removing = Some(app.id.clone());
                 let (id, state) = (app.id, yes);
-                return Effect::Apps(Remove { id, state });
+                return Effect::MogrixApps(Remove { id, state });
             }
             _ => {}
         }
@@ -796,7 +787,7 @@ impl Ui {
         let at = rows.position(|row| row.key == key);
         let path = at.and_then(|at| documents.paths.get(at));
         match (self.apps.listed_app(m), path) {
-            (Some(id), Some(path)) => Effect::Apps(reborn_core::AppsRequest::Open {
+            (Some(id), Some(path)) => Effect::MogrixApps(reborn_core::AppsRequest::Open {
                 id: id.to_owned(),
                 document: path.clone(),
             }),

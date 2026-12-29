@@ -114,7 +114,7 @@ fn put(reborn: &Reborn, storage: &str, name: &str) {
 
 fn request(reborn: &mut Reborn, request: AppsRequest) {
     let _starting = starting();
-    reborn.rt.effect(Effect::Apps(request)).unwrap();
+    reborn.rt.effect(Effect::MogrixApps(request)).unwrap();
 }
 
 fn labels(reborn: &Reborn) -> Vec<String> {

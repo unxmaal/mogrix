@@ -177,7 +177,7 @@ fn put(reborn: &Reborn, key: &TestKey, package: &Builder) -> PathBuf {
 
 fn request(reborn: &mut Reborn, request: AppsRequest) {
     let before = Instant::now();
-    reborn.rt.effect(Effect::Apps(request)).unwrap();
+    reborn.rt.effect(Effect::MogrixApps(request)).unwrap();
     assert!(before.elapsed() < LIMIT / 20, "it held up the main loop");
 }
 
@@ -282,7 +282,7 @@ fn an_app_starts_sounds_has_its_key_and_ends() {
     reborn.select();
     reborn.until("the key", |r| r.told("KEY 1 1"));
 
-    let close = Effect::Apps(AppsRequest::Close);
+    let close = Effect::MogrixApps(AppsRequest::Close);
     reborn.rt.effect(close).unwrap();
     until_left(&mut reborn);
     assert!(reborn.told("CLOSE"));

@@ -23,7 +23,7 @@ fn keys(ui: &Ui, m: &AppModel) -> Vec<String> {
 
 /// Home's keys as upstream makes them, without apps.
 fn upstream_keys(m: &AppModel) -> Vec<String> {
-    pages::home_rows(&m.settings, (false, false), false)
+    pages::home_rows(&m.settings, Default::default())
         .into_iter()
         .map(|r| r.key)
         .collect()
@@ -85,14 +85,15 @@ fn no_apps_leaves_home_unchanged() {
 }
 
 #[test]
-fn apps_stands_just_before_settings() {
+fn apps_stands_in_the_place_home_has_for_it() {
     let (mut ui, mut m) = (apps(), home());
     m.settings.pin_home("genres", true);
     let mut expected = upstream_keys(&m);
-    expected.insert(expected.len() - 1, "apps".into());
-    place(&ui, &m, "apps");
+    let at = place(&ui, &m, "apps");
+    assert_eq!(expected[at], "search", "as Reborn's own order has it");
+    expected.insert(at, "apps".into());
     assert_eq!(keys(&ui, &m), expected);
-    assert_eq!(ui.rows(&m, &[])[expected.len() - 2].label, "Apps");
+    assert_eq!(ui.rows(&m, &[])[at].label, "Apps");
     // Back after a Home Menu change (off, then on) returns to the same row, not the same index.
     for key in ["apps", "settings"] {
         for _ in 0..2 {
@@ -100,6 +101,43 @@ fn apps_stands_just_before_settings() {
             assert_eq!(m.navigation.focus, place(&ui, &m, key), "{key}");
         }
     }
+}
+
+/// The Home Menu has Apps once there is one, and there it can be moved and taken off Home.
+#[test]
+fn apps_can_be_moved_and_hidden_like_the_other_places() {
+    let (mut ui, mut m) = (apps(), home());
+    let places = |ui: &Ui, m: &AppModel| -> Vec<&str> {
+        ui.home_menu_places(m).iter().map(|(key, _)| *key).collect()
+    };
+    assert!(!places(&Ui::default(), &m).contains(&"apps"));
+    let at = places(&ui, &m)
+        .iter()
+        .position(|key| *key == "apps")
+        .unwrap();
+    Ui::go(&mut m, Screen::HomeMenu, "");
+    m.navigation.focus = at;
+    let row = &ui.rows(&m, &[])[at];
+    assert_eq!(
+        (row.key.as_str(), row.secondary.as_str()),
+        ("home_show:apps", "")
+    );
+    ui.start_home_move(&m);
+    for _ in 0..at {
+        ui.model_action(&mut m, Action::NavigateUp);
+    }
+    let Effect::SetHomeOrder(order) = ui.model_action(&mut m, Action::Select) else {
+        panic!("nothing was moved");
+    };
+    assert_eq!(order[0], "apps");
+    m.settings.home_order = order;
+    m.navigation.focus = 0;
+    let hidden = Effect::SetHomeShown("apps".into(), false);
+    assert_eq!(ui.model_action(&mut m, Action::Select), hidden);
+    ui.model_action(&mut m, Action::Back);
+    assert_eq!(keys(&ui, &m)[1], "apps", "behind Now Playing");
+    m.settings.show_on_home("apps", false);
+    assert!(!keys(&ui, &m).contains(&"apps".to_owned()));
 }
 
 #[test]

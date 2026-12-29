@@ -1324,7 +1324,7 @@ fn close_until(mut session: Session, until: Instant) -> Option<Reason> {
 
 /// The hooks in Reborn's own files.
 impl Runtime {
-    pub(crate) fn apps_request(&mut self, request: AppsRequest) {
+    pub(crate) fn mogrix_apps_request(&mut self, request: AppsRequest) {
         if let AppsRequest::Launch(id) = request {
             self.launch_app(&id, None);
         } else {

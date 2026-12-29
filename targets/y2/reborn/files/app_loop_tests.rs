@@ -329,7 +329,7 @@ fn installed_apps_show_after_start() {
     assert_eq!(main.installed(), ["Clock"]);
     let p = &main.player;
     let rows = p.ui.rows(&p.model, &[]);
-    assert_eq!(rows[last].key, "apps");
+    assert_eq!(rows.iter().filter(|row| row.key == "apps").count(), 1);
     // Settings was in focus and still is.
     assert_eq!(rows[p.model.navigation.focus].key, "settings");
 }
@@ -363,7 +363,7 @@ fn apps_effect_works_while_audio_is_starting() {
     let source = include_str!("runtime/effects.rs");
     let run = source.split("fn run_effect").nth(1).unwrap();
     let straight = run.split("return self.effect_inner(e);").next().unwrap();
-    assert!(straight.contains("| Effect::Apps(_)"));
+    assert!(straight.contains("| Effect::MogrixApps(_)"));
 
     // A start that fails puts the old model back, but the app has started.
     let mut main = Loop::new();
@@ -551,11 +551,11 @@ fn hooks_are_applied() {
         ),
         (
             &effects,
-            "Effect::Apps(request) => self.apps_request(request),",
+            "Effect::MogrixApps(request) => self.mogrix_apps_request(request),",
         ),
         (
             &effects,
-            "| Effect::Apps(_) ) { return self.effect_inner(e); }",
+            "| Effect::MogrixApps(_) ) { return self.effect_inner(e); }",
         ),
         (&sleep, "self.log.clone())?); self.apps.picture_lost();"),
         (&audio, "app_manager::keep_app_screen(live, previous);"),

@@ -142,12 +142,12 @@ fn skins() -> [Option<std::rc::Rc<crate::skin::Skin>>; 2] {
 }
 
 fn install(file: &WaitingRow) -> Effect {
-    Effect::Apps(AppsRequest::Install(file.path.clone()))
+    Effect::MogrixApps(AppsRequest::Install(file.path.clone()))
 }
 
 fn remove(id: &str, state: bool) -> Effect {
     let id = id.into();
-    Effect::Apps(AppsRequest::Remove { id, state })
+    Effect::MogrixApps(AppsRequest::Remove { id, state })
 }
 
 /// Opens the question about removing LBreakoutHD.
@@ -356,7 +356,8 @@ fn apps_row_shows_on_home_when_a_file_is_waiting() {
         focus(&mut ui, &mut m, "Settings");
         assert!(ui.set_waiting(&mut m, vec![waiting]));
         let mut expected = before.clone();
-        expected.insert(before.len() - 1, "Apps | ".into());
+        // Before Search and Settings, in the place Home has for it.
+        expected.insert(before.len() - 2, "Apps | ".into());
         assert_eq!(rows(&ui, &m), expected);
         assert_eq!(focused(&ui, &m), "Settings | ", "the same row in focus");
         ui.set_waiting(&mut m, vec![]);
@@ -420,7 +421,7 @@ fn nothing_more_is_offered_while_installing() {
     hold(&mut ui, &mut m);
     assert_eq!(m.navigation.modal, None, "nothing is removed meanwhile");
     // Other apps can be played.
-    let launch = Effect::Apps(AppsRequest::Launch("lbreakouthd".into()));
+    let launch = Effect::MogrixApps(AppsRequest::Launch("lbreakouthd".into()));
     assert_eq!(press(&mut ui, &mut m), launch);
     // The same while an app is being removed.
     ui.apps.installing = None;
@@ -471,7 +472,7 @@ fn a_question_goes_with_what_it_is_about() {
         assert_eq!(press(&mut ui, &mut m), Effect::None, "step {step}");
         // After a moment the row in focus takes a press again.
         ui.apps.settling = None;
-        let launch = Effect::Apps(AppsRequest::Launch("chess".into()));
+        let launch = Effect::MogrixApps(AppsRequest::Launch("chess".into()));
         assert_eq!(press(&mut ui, &mut m), launch);
     }
     // What does not concern the question leaves it open.
@@ -490,7 +491,7 @@ fn a_question_goes_with_what_it_is_about() {
 #[test]
 fn a_press_never_lands_on_another_row() {
     let (chess, go) = (app("chess", "Chess", "1"), app("go", "Go", "1"));
-    let launch = |id: &str| Effect::Apps(AppsRequest::Launch(id.into()));
+    let launch = |id: &str| Effect::MogrixApps(AppsRequest::Launch(id.into()));
     let (mut ui, mut m) = on_apps(&[chess.clone(), go.clone()], &[]);
     focus(&mut ui, &mut m, "Go");
     // One comes in above it, and one goes.
@@ -733,7 +734,7 @@ fn the_marked_row_stays_marked_when_a_file_appears() {
         assert!(ui.set_waiting(&mut m, vec![new.clone()]));
         assert_eq!(rows(&ui, &m), ["New | Install", "Chess | 1", "Go | 1"]);
         assert_eq!(focused(&ui, &m), row);
-        let launch = Effect::Apps(AppsRequest::Launch(id.into()));
+        let launch = Effect::MogrixApps(AppsRequest::Launch(id.into()));
         assert_eq!(press(&mut ui, &mut m), launch, "at once, on what is marked");
     }
 }
@@ -846,7 +847,7 @@ fn a_file_found_just_after_opening_is_marked() {
 fn a_file_found_after_a_press_moves_nothing() {
     let apps = [app("chess", "Chess", "1"), app("go", "Go", "1")];
     let new = file("new", "New", "1");
-    let launch = Effect::Apps(AppsRequest::Launch("go".into()));
+    let launch = Effect::MogrixApps(AppsRequest::Launch("go".into()));
     // One turn of the wheel.
     let (mut ui, mut m) = on_apps(&apps, &[]);
     turn(&mut ui, &mut m);

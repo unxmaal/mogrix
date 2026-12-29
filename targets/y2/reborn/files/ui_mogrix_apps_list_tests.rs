@@ -88,7 +88,7 @@ fn select_asks_to_launch_that_app() {
     let (mut ui, mut m) = on_apps(two());
     assert_eq!(
         select(&mut ui, &mut m, "app:chess"),
-        Effect::Apps(AppsRequest::Launch("chess".into()))
+        Effect::MogrixApps(AppsRequest::Launch("chess".into()))
     );
     assert_eq!(m.screen, Screen::Apps);
 }
@@ -158,7 +158,7 @@ fn an_app_called_radio_launches() {
     let (mut ui, mut m) = on_apps(with(&[app("radio", "radio", "1")]));
     assert_eq!(
         select(&mut ui, &mut m, "app:radio"),
-        Effect::Apps(AppsRequest::Launch("radio".into()))
+        Effect::MogrixApps(AppsRequest::Launch("radio".into()))
     );
     assert_eq!(m.screen, Screen::Apps);
 }

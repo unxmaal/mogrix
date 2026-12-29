@@ -177,7 +177,7 @@ text_replacements:
           Radio(RadioRequest),
     replace: |2
           Radio(RadioRequest),
-          Apps(AppsRequest),
+          MogrixApps(AppsRequest),
     expected_count: 1
   - file: crates/reborn-core/src/screens.rs
     match: |2
@@ -212,7 +212,7 @@ text_replacements:
                   Effect::Radio(request) => self.radio(request)?,
     replace: |2
                   Effect::Radio(request) => self.radio(request)?,
-                  Effect::Apps(request) => self.apps_request(request),
+                  Effect::MogrixApps(request) => self.mogrix_apps_request(request),
     expected_count: 1
 
   # Apps on Home (task R4): the module, what Ui knows of apps, and the row.
@@ -245,31 +245,58 @@ text_replacements:
               "videos" => Screen::Videos,
               "apps" => Screen::Apps,
     expected_count: 1
-  # Home's page and the two places that keep its selected row must list the same rows.
-  - file: crates/reborn-ui/src/pages.rs
+  # Home has a place for upstream's apps, which are off here: it is for ours.
+  - file: crates/reborn-ui/src/ui_state.rs
     match: |2
-              Screen::Home => Page::rows(home_rows(
-                  &m.settings,
-                  ui.home_shelves(tracks),
-                  ui.photos.any,
-              )),
+              let apps = m.platform.snapshot.apps.is_some();
+              let stamp = crate::library_stamp(tracks);
     replace: |2
-              Screen::Home => Page::rows(crate::ui_mogrix_apps::with_apps(
-                  home_rows(&m.settings, ui.home_shelves(tracks), ui.photos.any),
-                  ui.apps.any(),
-              )),
+              let apps = m.platform.snapshot.apps.is_some() || self.apps.any();
+              let stamp = crate::library_stamp(tracks);
     expected_count: 1
-  - file: crates/reborn-ui/src/navigation.rs
+  - file: crates/reborn-ui/src/reorder.rs
+    match: |
+      fn places_here(m: &AppModel) -> Vec<(&'static str, &'static str)> {
+    replace: |
+      fn places_here(m: &AppModel, ours: bool) -> Vec<(&'static str, &'static str)> {
+    expected_count: 1
+  - file: crates/reborn-ui/src/reorder.rs
     match: |2
-              let before = pages::home_rows(&m.settings, shelves, self.photos.any);
-              let after = pages::home_rows(&after, shelves, self.photos.any);
+          places.retain(|(key, _)| *key != "apps" || m.platform.snapshot.apps.is_some());
     replace: |2
-              let rows = |settings| {
-                  let rows = pages::home_rows(settings, shelves, self.photos.any);
-                  crate::ui_mogrix_apps::with_apps(rows, self.apps.any())
-              };
-              let before = rows(&m.settings);
-              let after = rows(&after);
+          places.retain(|(key, _)| *key != "apps" || ours || m.platform.snapshot.apps.is_some());
+    expected_count: 1
+  - file: crates/reborn-ui/src/reorder.rs
+    match: |2
+              let places = places_here(m);
+              match self.home_moving {
+    replace: |2
+              let places = places_here(m, self.apps.any());
+              match self.home_moving {
+    expected_count: 1
+  - file: crates/reborn-ui/src/reorder.rs
+    match: |2
+              let count = places_here(m).len();
+    replace: |2
+              let count = places_here(m, self.apps.any()).len();
+    expected_count: 1
+  - file: crates/reborn-ui/src/reorder.rs
+    match: |2
+              let places = places_here(m);
+              Some(match carry_input(carry, action, places.len()) {
+    replace: |2
+              let places = places_here(m, self.apps.any());
+              Some(match carry_input(carry, action, places.len()) {
+    expected_count: 1
+
+  # Their page of the same key only where their apps are offered.
+  - file: crates/reborn-ui/src/apps_page.rs
+    match: |2
+              if is_page(key) {
+                  Self::go(m, Screen::SettingsSystem, key);
+    replace: |2
+              if is_page(key) && (key != APPS || apps(m).is_some()) {
+                  Self::go(m, Screen::SettingsSystem, key);
     expected_count: 1
 
   # The Apps screen (task R5): its tests borrow upstream's small test skin.
@@ -292,7 +319,7 @@ text_replacements:
     match: |2
               if let Some(screen) = route(key) {
     replace: |2
-              if let Some(effect) = self.select_app(m, key) {
+              if let Some(effect) = self.select_mogrix_app(m, key) {
                   return effect;
               }
               if let Some(screen) = route(key) {
@@ -439,7 +466,7 @@ text_replacements:
     replace: |2
                   "quick:close_app" => {
                       Self::close_modal(m);
-                      Effect::Apps(reborn_core::AppsRequest::Close)
+                      Effect::MogrixApps(reborn_core::AppsRequest::Close)
                   }
                   "quick:power_off" => {
     expected_count: 1
@@ -566,7 +593,7 @@ text_replacements:
                   return self.effect_inner(e);
     replace: |2
                       | Effect::SetScreenTimeout(_)
-                      | Effect::Apps(_)
+                      | Effect::MogrixApps(_)
               ) {
                   return self.effect_inner(e);
     expected_count: 1

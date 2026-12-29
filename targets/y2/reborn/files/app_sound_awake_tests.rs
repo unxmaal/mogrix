@@ -387,7 +387,7 @@ fn music_goes_on_after_the_owners_close() {
     let wheel = vec![super::Routed::Wheel(1)];
     reborn.rt.apps.act(wheel, now + 29 * MINUTE);
     tick_at(&mut reborn, now + 31 * MINUTE);
-    let close = Effect::Apps(AppsRequest::Close);
+    let close = Effect::MogrixApps(AppsRequest::Close);
     reborn.rt.effect(close).unwrap();
     reborn.until_over();
     reborn.until_music();
