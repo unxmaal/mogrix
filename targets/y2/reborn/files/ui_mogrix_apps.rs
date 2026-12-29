@@ -669,13 +669,13 @@ impl Ui {
             } else if self.apps.busy() {
                 self.flash(self.apps.busy_line());
             } else {
-                self.ask(m, Question::Install(file));
+                self.ask_about_app(m, Question::Install(file));
             }
         }
         Some(Effect::None)
     }
 
-    fn ask(&mut self, m: &mut AppModel, question: Question) {
+    fn ask_about_app(&mut self, m: &mut AppModel, question: Question) {
         self.apps.question = Some(question);
         // The first answer, No, is in focus.
         Self::open_modal(m, Modal::ContextMenu);
@@ -702,10 +702,10 @@ impl Ui {
             None if choice == "app_remove" => {
                 let app = key.strip_prefix("app:").and_then(|id| self.apps.app(id));
                 if let Some(app) = app.cloned() {
-                    self.ask(m, Question::Remove(app));
+                    self.ask_about_app(m, Question::Remove(app));
                 }
             }
-            Some(Question::Remove(app)) if yes => self.ask(m, Question::SavedData(app)),
+            Some(Question::Remove(app)) if yes => self.ask_about_app(m, Question::SavedData(app)),
             // The manager corrects both marks if it could not begin.
             Some(Question::Install(file)) if yes && !self.apps.busy() => {
                 self.apps.installing = Some(file.path.clone());
