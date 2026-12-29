@@ -972,6 +972,32 @@ fn the_timer_ends_over_an_app_that_plays() {
     }
 }
 
+/// Else the app's picture stays and looks frozen.
+#[test]
+fn a_press_that_the_lock_refuses_says_so_over_an_app_that_plays() {
+    let mut rig = Rig::heard(At::Speaker);
+    rig.reborn.rt.ui.locked = true;
+    for input in [
+        NormalizedInput::Press(PhysicalControl::Select),
+        NormalizedInput::WheelClockwise(1),
+        NormalizedInput::Press(PhysicalControl::PlayPause),
+    ] {
+        rig.reborn.rt.ui.lock_page = None;
+        rig.reborn.pass();
+        let over =
+            |rig: &Rig| crate::app_manager::dialog_open(&rig.reborn.rt.ui, &rig.reborn.rt.model);
+        assert!(!over(&rig), "{input:?}");
+        assert_eq!(rig.button(input), None, "{input:?}");
+        assert!(
+            rig.reborn.rt.ui.lock_page_shows() && over(&rig),
+            "{input:?}"
+        );
+        rig.reborn.pass();
+        assert_eq!(rig.reborn.rt.model.screen, Screen::AppRunning);
+    }
+    assert_eq!((rig.quiets(), rig.keys()), (0, vec![]));
+}
+
 #[test]
 fn no_way_leads_a_key_to_the_app_while_the_timer_rings() {
     type Way = fn(&mut Rig);
