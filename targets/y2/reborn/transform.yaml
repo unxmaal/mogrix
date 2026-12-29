@@ -288,24 +288,6 @@ text_replacements:
               let places = places_here(m, self.apps.any());
               Some(match carry_input(carry, action, places.len()) {
     expected_count: 1
-  - file: crates/reborn-ui/src/navigation.rs
-    match: |2
-          pub(crate) fn keep_home_focus(m: &mut AppModel, tracks: &[Track], effect: &Effect) {
-    replace: |2
-          pub(crate) fn keep_home_focus(m: &mut AppModel, tracks: &[Track], effect: &Effect, ours: bool) {
-    expected_count: 1
-  - file: crates/reborn-ui/src/navigation.rs
-    match: |2
-                  shelves.apps = m.platform.snapshot.apps.is_some();
-    replace: |2
-                  shelves.apps = ours || m.platform.snapshot.apps.is_some();
-    expected_count: 1
-  - file: crates/reborn-ui/src/actions.rs
-    match: |2
-                  Self::keep_home_focus(m, tracks, &effect);
-    replace: |2
-                  Self::keep_home_focus(m, tracks, &effect, self.apps.any());
-    expected_count: 1
 
   # Their page of the same key only where their apps are offered.
   - file: crates/reborn-ui/src/apps_page.rs
@@ -384,17 +366,17 @@ text_replacements:
     expected_count: 1
   - file: crates/reborn-ui/src/rows.rs
     match: |2
-                  self.with_video_rows(tracks, <[Item]>::len)
+                  self.with_video_rows(m, tracks, <[Item]>::len)
     replace: |2
-                  self.with_video_rows(tracks, <[Item]>::len)
+                  self.with_video_rows(m, tracks, <[Item]>::len)
               } else if let Some(rows) = self.apps.document_rows(m) {
                   rows.len()
     expected_count: 1
   - file: crates/reborn-ui/src/rows.rs
     match: |2
-                  self.with_video_rows(tracks, |rows| rows.get(index).cloned())
+                  self.with_video_rows(m, tracks, |rows| rows.get(index).cloned())
     replace: |2
-                  self.with_video_rows(tracks, |rows| rows.get(index).cloned())
+                  self.with_video_rows(m, tracks, |rows| rows.get(index).cloned())
               } else if let Some(rows) = self.apps.document_rows(m) {
                   rows.get(index).cloned()
     expected_count: 1
@@ -642,10 +624,12 @@ text_replacements:
     match: |2
                       let actions = self.action_router.route(&event, !rt.model.screen_off);
     replace: |2
-                      // A button that is a running app's never reaches the router (mogrix).
-                      let actions = rt
-                          .app_input(event.input)
-                          .unwrap_or_else(|| self.action_router.route(&event, !rt.model.screen_off));
+                      // A button that is a running app's never reaches the router (mogrix), but the
+                      // rest of a press or turn that lit the screen is the router's.
+                      let begun = self.action_router.began_dark(&event);
+                      let ours = (!begun).then(|| rt.app_input(event.input)).flatten();
+                      let actions =
+                          ours.unwrap_or_else(|| self.action_router.route(&event, !rt.model.screen_off));
     expected_count: 1
   - file: app/reborn/src/main_loop.rs
     match: |2

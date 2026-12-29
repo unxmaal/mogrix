@@ -130,7 +130,14 @@ fn a_short_power_press_only_darkens() {
     let press = |reborn: &mut Reborn| {
         let rt = &mut reborn.rt;
         let effect = rt.ui.model_action(&mut rt.model, Action::PowerShort);
-        rt.effect(effect)
+        let done = rt.effect(effect);
+        // The time for a third press is over.
+        if let Some(at) = rt.power_sleep_at.as_mut() {
+            assert_eq!(rt.sleep_requested_at, None, "at once");
+            *at = Instant::now();
+        }
+        rt.power_tick();
+        done
     };
     // Also while the platform works, when a request would wait for its turn.
     for busy in [None, Some(PlatformTask::Refresh)] {
@@ -155,7 +162,7 @@ fn a_short_power_press_only_darkens() {
         } else {
             reborn.rt.apps.set_later(SILENCE);
         }
-        assert!(press(&mut reborn).is_err(), "there is a platform");
+        assert_eq!(press(&mut reborn), Ok(()));
         assert!(reborn.rt.model.screen_off);
         assert!(asked_for_sleep(&mut reborn));
         assert_eq!(reborn.speaker.open(), None);
