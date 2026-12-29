@@ -336,12 +336,6 @@ text_replacements:
                           | Screen::Videos
                           | Screen::Apps
     expected_count: 1
-  - file: crates/reborn-ui/src/pages.rs
-    match: |2
-          fn hero(title: impl Into<String>, body: impl Into<String>) -> Self {
-    replace: |2
-          pub(crate) fn hero(title: impl Into<String>, body: impl Into<String>) -> Self {
-    expected_count: 1
 
   # An app's documents: up to a thousand rows, which as those of Videos are not made anew for
   # each count, row and page.
