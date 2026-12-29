@@ -841,3 +841,218 @@ fn bluetooth_off_by_control_ends_the_wait() {
     rig.assert_silent("switched off");
     assert_eq!(rig.sinks().len(), 1, "it began out loud");
 }
+
+/// The timer's tone, in an output of its own.
+#[derive(Default)]
+struct Tone {
+    /// How many sinks the app had had when each tone began, and whether one was open.
+    began: Vec<(usize, bool)>,
+    /// How many when it was closed.
+    ended: Vec<usize>,
+}
+
+struct ToneSink {
+    tone: Arc<Mutex<Tone>>,
+    sinks: Sinks,
+}
+
+impl AudioSink for ToneSink {
+    fn parameters(&self) -> Parameters {
+        Parameters {
+            rate: 44_100,
+            format: PcmFormat::S16LE,
+            channels: 2,
+            ..Parameters::default()
+        }
+    }
+
+    fn write(&mut self, pcm: &[u8]) -> Result<usize, String> {
+        std::thread::sleep(MS);
+        Ok(pcm.len() / 4)
+    }
+
+    /// Slow to close, as Bluetooth can be.
+    fn discard(&mut self) -> Result<(), String> {
+        std::thread::sleep(300 * MS);
+        Ok(())
+    }
+
+    fn delay(&self) -> u64 {
+        0
+    }
+}
+
+impl Drop for ToneSink {
+    fn drop(&mut self) {
+        let count = self.sinks.lock().unwrap().len();
+        self.tone.lock().unwrap().ended.push(count);
+    }
+}
+
+impl Rig {
+    /// The owner's timer ends now, and its tone has begun.
+    fn timer_ends(&mut self) -> Arc<Mutex<Tone>> {
+        let tone = Arc::new(Mutex::new(Tone::default()));
+        let (seen, sinks) = (Arc::clone(&tone), Arc::clone(&self.sinks));
+        let rt = &mut self.reborn.rt;
+        rt.listening.tone_open = Arc::new(move |_, _| {
+            let all = sinks.lock().unwrap();
+            let open = all.iter().any(|sink| !sink.closed);
+            seen.lock().unwrap().began.push((all.len(), open));
+            Ok(Box::new(ToneSink {
+                tone: Arc::clone(&seen),
+                sinks: Arc::clone(&sinks),
+            }) as Box<dyn AudioSink>)
+        });
+        rt.ui.clocks.timer = Some(reborn_core::stopwatch::Timer::new(5, 0));
+        rt.clocks_at(300_000);
+        assert!(rt.ui.timer_rings());
+        self.ringing_until("the tone", |_| !tone.lock().unwrap().began.is_empty());
+        assert_eq!(tone.lock().unwrap().began.len(), 1);
+        tone
+    }
+
+    fn ringing_until(&mut self, what: &str, done: impl Fn(&Rig) -> bool) {
+        let end = Instant::now() + LIMIT;
+        while !done(self) {
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            self.reborn.rt.ring_tick();
+            self.reborn.pass();
+            std::thread::sleep(MS);
+        }
+    }
+
+    fn until_no_ring(&mut self) {
+        self.ringing_until("the end of the tone", |rig| {
+            rig.reborn.rt.listening.ring.is_none()
+        });
+    }
+
+    /// A button, as the main loop handles it. `None`: the app and we get nothing of it.
+    fn button(&mut self, input: NormalizedInput) -> Option<Vec<Action>> {
+        let rt = &mut self.reborn.rt;
+        if rt.locked_out(input) {
+            return None;
+        }
+        rt.app_input(input)
+    }
+
+    fn keys(&self) -> Vec<String> {
+        let file = self.reborn.rt.root.join("apps/state/clock/messages");
+        let messages = fs::read_to_string(file).unwrap_or_default();
+        let keys = messages.lines().filter(|line| line.starts_with("KEY"));
+        keys.map(str::to_owned).collect()
+    }
+}
+
+#[test]
+fn the_timer_ends_over_an_app_that_plays() {
+    for at in [At::Bluetooth, At::Headphones, At::Speaker] {
+        let mut rig = Rig::heard(at);
+        let tone = rig.timer_ends();
+        assert_eq!(tone.lock().unwrap().began, [(1, false)], "{at:?}: both");
+        rig.until_quiets(1);
+        rig.assert_silent("under the tone");
+        assert_eq!(rig.reborn.rt.model.screen, Screen::AppRunning);
+
+        // Closed, it stays silent until the owner's next key.
+        assert_eq!(
+            rig.button(NormalizedInput::Press(PhysicalControl::Select)),
+            None
+        );
+        assert_eq!(
+            rig.button(NormalizedInput::Release(PhysicalControl::Select)),
+            None
+        );
+        rig.until_no_ring();
+        rig.assert_silent("after the tone");
+        assert_eq!((rig.quiets(), rig.keys()), (1, vec![]));
+        rig.play_key();
+        rig.until_heard(2, at);
+    }
+}
+
+#[test]
+fn no_way_leads_a_key_to_the_app_while_the_timer_rings() {
+    type Way = fn(&mut Rig);
+    let ways: [(&str, bool, Way); 6] = [
+        ("Play/Pause", false, |rig| {
+            let press = NormalizedInput::Press(PhysicalControl::PlayPause);
+            assert_eq!(rig.button(press), None);
+        }),
+        ("the wheel", false, |rig| {
+            assert_eq!(rig.button(NormalizedInput::WheelClockwise(1)), None);
+        }),
+        ("the headphones", false, |rig| {
+            rig.reborn.rt.remote_button(RemoteAction::Toggle).unwrap();
+        }),
+        // Whoever asks us, in whatever order: it is no key, nor one for the music.
+        ("our part of the headphones", true, |rig| {
+            assert!(rig.reborn.rt.app_remote(RemoteAction::Next));
+        }),
+        ("our part of an action", true, |rig| {
+            assert!(rig.reborn.rt.app_action(Action::PlayPause));
+        }),
+        ("our part of a song's action", true, |rig| {
+            assert!(rig.reborn.rt.app_action(Action::NextTrack));
+        }),
+    ];
+    for (what, rings, press) in ways {
+        let mut rig = Rig::heard(At::Headphones);
+        rig.timer_ends();
+        press(&mut rig);
+        assert_eq!(rig.reborn.rt.ui.timer_rings(), rings, "{what}");
+        rig.assert_silent(what);
+        assert_eq!(rig.keys(), Vec::<String>::new(), "{what}");
+    }
+}
+
+#[test]
+fn a_key_after_the_alert_waits_for_the_end_of_the_tone() {
+    let mut rig = Rig::heard(At::Bluetooth);
+    let tone = rig.timer_ends();
+    assert!(rig.reborn.rt.silence_timer());
+    // The tone is still in the output, which takes a while to close.
+    rig.play_key();
+    rig.ringing_until("the app's sound", |rig| rig.sinks().len() > 1);
+    assert_eq!(tone.lock().unwrap().ended, [1], "both at once");
+    rig.until_heard(2, At::Bluetooth);
+    assert_eq!(rig.notice(), "");
+}
+
+#[test]
+fn a_key_that_is_down_when_the_timer_ends_comes_up() {
+    for (control, key) in [
+        (PhysicalControl::Select, 1),
+        (PhysicalControl::PlayPause, 3),
+        (PhysicalControl::Next, 4),
+    ] {
+        let mut rig = Rig::new(Reborn::new(), At::Headphones);
+        rig.reborn.started(true, SILENT);
+        rig.reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
+        let nothing = Some(Vec::new());
+        assert_eq!(rig.button(NormalizedInput::Press(control)), nothing);
+        rig.timer_ends();
+        assert_eq!(rig.button(NormalizedInput::Release(control)), nothing);
+        assert!(rig.reborn.rt.ui.timer_rings(), "{control:?} closed it");
+        let both = [format!("KEY {key} 1"), format!("KEY {key} 0")];
+        rig.ringing_until("both", |rig| rig.keys().len() >= 2);
+        assert_eq!(rig.keys(), both);
+    }
+}
+
+#[test]
+fn an_app_without_sound_stays_and_gets_its_keys_after_the_timer() {
+    let mut rig = Rig::new(Reborn::new(), At::Headphones);
+    rig.reborn.started(false, SILENT);
+    rig.reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
+    rig.timer_ends();
+    for input in [NormalizedInput::Press, NormalizedInput::Release] {
+        assert_eq!(rig.button(input(PhysicalControl::Back)), None);
+    }
+    rig.until_no_ring();
+    assert!(rig.reborn.rt.apps.app_open());
+    assert_eq!(rig.keys(), Vec::<String>::new());
+    rig.reborn.select();
+    rig.ringing_until("its keys", |rig| rig.keys() == ["KEY 1 1", "KEY 1 0"]);
+}

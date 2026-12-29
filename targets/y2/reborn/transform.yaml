@@ -782,17 +782,14 @@ text_replacements:
   - file: app/reborn/src/playback.rs
     match: |2
           pub fn spawn(log: Observer, cache: PathBuf) -> Result<Self, String> {
-              Self::with_sink(
-                  log,
+              Self::with_sink(log, cache, Box::new(open_alsa))
     replace: |2
           pub fn spawn(log: Observer, cache: PathBuf) -> Result<Self, String> {
               Self::spawn_queued(log, cache, QUEUE)
           }
           /// `blocks`: how many decoded blocks may wait for the sink (mogrix).
           pub fn spawn_queued(log: Observer, cache: PathBuf, blocks: usize) -> Result<Self, String> {
-              Self::with_queue(
-                  blocks,
-                  log,
+              Self::with_queue(blocks, log, cache, Box::new(open_alsa))
     expected_count: 1
   - file: app/reborn/src/playback.rs
     match: |2

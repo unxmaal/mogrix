@@ -1364,12 +1364,18 @@ impl Runtime {
 
     /// Whether this button of Bluetooth headphones was for an app.
     pub(crate) fn app_remote(&mut self, request: RemoteAction) -> bool {
-        self.app_can_hear() && self.apps.remote(request, Instant::now())
+        self.app_can_hear() && (self.app_rung() || self.apps.remote(request, Instant::now()))
     }
 
     /// The same for an action from the control socket.
     pub(crate) fn app_action(&mut self, action: Action) -> bool {
-        self.app_can_hear() && self.apps.media_action(action, Instant::now())
+        self.app_can_hear() && (self.app_rung() || self.apps.media_action(action, Instant::now()))
+    }
+
+    /// The timer rings over an app with sound: a key now is neither the app's, which would
+    /// open the device under the tone, nor the music's.
+    fn app_rung(&self) -> bool {
+        self.ui.timer_rings() && self.apps.has_sound()
     }
 
     /// Not once sleep is prepared: the app would open the device again.
@@ -1410,7 +1416,9 @@ impl Runtime {
     /// Hands the app's sound what `load` would play music with.
     fn app_sound_pass(&mut self, now: Instant) {
         let waits = self.app_waits_for_headphones();
-        let start = (!waits && self.apps.sound_waits()).then(|| {
+        // The timer's tone may still have the device, also once its alert is closed.
+        let free = !waits && self.listening.ring.is_none();
+        let start = (free && self.apps.sound_waits()).then(|| {
             // The output may have changed since music last played, as in `load`.
             self.sync_bt_volume();
             self.follow_output_eq();
