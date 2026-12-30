@@ -338,6 +338,24 @@ text_replacements:
               let effect = self.action(model, &tracks, action);
               self.apps.screen_changed(before, model.screen);
     expected_count: 1
+  # Select is the app's while one has the screen: the offer comes once it is left.
+  - file: crates/reborn-ui/src/ui_state.rs
+    match: |2
+              m.navigation.modal.is_some()
+                  || self.keyboard.is_some()
+                  || self.pairing.is_some()
+                  || self.alert.is_some()
+          }
+          fn withdraw_sound_offer(&mut self) -> bool {
+    replace: |2
+              m.screen == Screen::AppRunning
+                  || m.navigation.modal.is_some()
+                  || self.keyboard.is_some()
+                  || self.pairing.is_some()
+                  || self.alert.is_some()
+          }
+          fn withdraw_sound_offer(&mut self) -> bool {
+    expected_count: 1
   - file: crates/reborn-ui/src/navigation.rs
     match: |2
                       | Screen::Videos

@@ -204,3 +204,27 @@ fn back_never_returns_to_the_dead_app() {
         assert_eq!(m.screen, expected);
     }
 }
+
+/// Select is the app's, so the words that ask for it wait until the app is left.
+#[test]
+fn a_second_device_is_offered_once_the_app_is_left() {
+    let (mut ui, mut m) = on_apps();
+    ui.bluetooth.devices.push(BluetoothDeviceView {
+        path: "/car".into(),
+        address: "00:11:22:33:44:55".into(),
+        name: "Car".into(),
+        paired: true,
+        bonded: true,
+        connected: true,
+        audio_ready: true,
+        ..Default::default()
+    });
+    ui.show_app(&mut m, "LBreakoutHD");
+    ui.offer_sound("/car", "Car");
+    ui.observe(&m);
+    assert_eq!(ui.notice, "", "said over an app");
+
+    ui.leave_app(&mut m, None);
+    ui.observe(&m);
+    assert_eq!(ui.notice, "Car connected. Press Select to use it.");
+}
