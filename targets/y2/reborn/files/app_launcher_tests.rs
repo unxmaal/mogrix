@@ -10,7 +10,6 @@ use crate::app_installer::Failure;
 use mogrix_apphost::appd::{serve, Config};
 use mogrix_apphost::fsys;
 use mogrix_apphost::install::Step;
-use mogrix_apphost::spawn::{spawn, App, SpawnSpec};
 use mogrix_apphost::sys;
 use mogrix_apphost::testkit::{Builder, TestKey};
 use mogrix_apphost::wire::{Reason as Refusal, Refused};
@@ -19,6 +18,7 @@ use std::{
     fs, io,
     os::fd::AsFd,
     path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
     sync::Arc,
     thread::sleep,
     time::{Duration, Instant},
@@ -73,51 +73,51 @@ fn launcher_process() {
         ask_limit: Duration::from_secs(5),
         end_limit: Duration::from_secs(5),
     };
-    // It is killed.
-    let (never, _open) = io::pipe().unwrap();
-    serve(config, never.as_fd()).unwrap();
+    // It is killed, or ends when the test that started it is gone.
+    serve(config, io::stdin().as_fd()).unwrap();
 }
 
 /// The launcher of these folders. Dropping it kills it.
-struct Launcher(App);
+struct Launcher(Child);
 
 impl Launcher {
     fn start(data: &Path) -> Launcher {
         let _ = fs::create_dir(data.join("run"));
         let home = data.join("launcher");
         let _ = fs::create_dir(&home);
-        let libraries = std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
-        let script = "export LD_LIBRARY_PATH=\"$1\"; exec \"$0\" --exact \"$2\" --nocapture";
         let module = module_path!().split_once("::").unwrap().1;
-        let app = {
+        let log = fs::File::create(home.join("log")).unwrap();
+        // Not as an app: none may have a socket for others to connect to.
+        let child = {
             let _starting = starting();
-            spawn(SpawnSpec {
-                program: "/bin/sh".into(),
-                args: vec![
-                    "-c".into(),
-                    script.into(),
-                    std::env::current_exe().unwrap().into(),
-                    libraries,
-                    format!("{module}::launcher_process").into(),
-                ],
-                app_dir: data.to_owned(),
-                log: home.join("log"),
-                state_dir: home,
-                user: None,
-                max_processes: None,
-                sound: false,
-                reads: false,
-                network: false,
-                document: None,
-            })
-            .unwrap()
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{module}::launcher_process")])
+                .arg("--nocapture")
+                .env_clear()
+                .envs(std::env::var_os("LD_LIBRARY_PATH").map(|at| ("LD_LIBRARY_PATH", at)))
+                .env("MOGRIX_APP_DIR", data)
+                .env("HOME", &home)
+                .current_dir(&home)
+                .stdin(Stdio::piped())
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .unwrap()
         };
+        let launcher = Launcher(child);
         let end = Instant::now() + LIMIT;
         while sys::connect(&socket(data)).is_err() {
             assert!(Instant::now() < end, "the launcher does not listen");
             sleep(Duration::from_millis(5));
         }
-        Launcher(app)
+        launcher
+    }
+}
+
+impl Drop for Launcher {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -278,7 +278,7 @@ fn an_app_starts_sounds_has_its_key_and_ends() {
     assert_eq!(reborn.speaker.open(), Some(Who::App));
     reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
     assert_eq!(state(&reborn, "seen"), "sk-one");
-    assert_eq!(state(&reborn, "parent"), format!("{}\n", launcher.0.pid()));
+    assert_eq!(state(&reborn, "parent"), format!("{}\n", launcher.0.id()));
     reborn.select();
     reborn.until("the key", |r| r.told("KEY 1 1"));
 
