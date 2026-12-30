@@ -362,13 +362,21 @@ fn environment(spec: &SpawnSpec) -> io::Result<Vec<CString>> {
 }
 
 /// A new, empty file in place of whatever had the name: a link that an app left
-/// there must not be written through.
+/// there must not be written through. Where there can be none, the app starts
+/// all the same and what it says is lost.
 fn new_log(path: &PathBuf) -> io::Result<File> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
+    use io::ErrorKind::{NotFound, ReadOnlyFilesystem, StorageFull};
+    let removed = match fs::remove_file(path) {
+        Err(error) if error.kind() != NotFound => Err(error),
+        _ => Ok(()),
+    };
+    let new = || OpenOptions::new().write(true).create_new(true).open(path);
+    match removed.and_then(|()| new()) {
+        Err(error) if matches!(error.kind(), ReadOnlyFilesystem | StorageFull) => {
+            OpenOptions::new().write(true).open("/dev/null")
+        }
+        log => log,
     }
-    OpenOptions::new().write(true).create_new(true).open(path)
 }
 
 /// Starts an app, and makes the sockets, the frame memory and the pipe for it.

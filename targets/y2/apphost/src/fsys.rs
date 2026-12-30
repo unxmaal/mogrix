@@ -86,6 +86,14 @@ impl Drop for Lock {
     }
 }
 
+/// Sets what is not so already: storage that is read-only refuses even to set the same again.
+pub(crate) fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
+    if fs::metadata(path)?.mode() & 0o7777 == mode {
+        return Ok(());
+    }
+    fs::set_permissions(path, Permissions::from_mode(mode))
+}
+
 /// Gives the folder at `path`, never what a link there leads to, to `user`. If it was another
 /// user's, as after an update or going back, so is all in it that this one had, or a user that is
 /// `app`s'.
@@ -99,7 +107,12 @@ pub(crate) fn own_folder(
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
         .open(path)?;
-    let before = folder.metadata()?.uid();
+    let found = folder.metadata()?;
+    let before = found.uid();
+    // Also where nothing can be changed. The owner and the mode come last, so all is done.
+    if (before, found.gid(), found.mode() & 0o7777) == (user.uid, user.gid, mode) {
+        return Ok(());
+    }
     if before != user.uid && before != 0 {
         // The folder itself comes last: cut short, the next start does it again.
         own_content(path, before, user, app)?;

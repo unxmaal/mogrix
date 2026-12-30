@@ -84,6 +84,9 @@ Each app runs as a user of its own and cannot read what another has saved. It ge
 "operation not permitted" for what no app needs, such as `ptrace` and `mount`: the list
 is in `targets/y2/apphost/src/filter.rs`.
 
+Internal Storage may be full, or read-only after a fault. An app that has run before
+starts all the same, so it must bear that a save fails: say so, or go on, but do not end.
+
 The player refuses a bundle with a field that its image does not know yet, so an
 app with a new field needs a new image first.
 

@@ -27,7 +27,6 @@ use crate::wire::{self, Answer, Asked, End, Handed, Outcome, Reason, Refused, St
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -592,7 +591,7 @@ fn state_folder(
             Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
             _ => {}
         }
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+        fsys::set_mode(path, mode)?;
     }
     let user = users.map(|users| users.settle(&states, id)).transpose()?;
     Ok((own, user))

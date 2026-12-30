@@ -206,6 +206,57 @@ fn saved_as(other: u32, users: AppUsers, new: u32, cut: bool) {
     assert_eq!(owner(&home.join("root")), (0, 0));
 }
 
+/// An app that has run before starts, though it can save nothing; a new one cannot get a folder.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn an_app_starts_from_storage_that_is_full_or_read_only() {
+    let folder = prepare();
+    let apps = folder.0.join("apps");
+    let _ = fs::create_dir(&apps);
+    let mount = |options: &str| {
+        let done = Command::new("mount")
+            .args(["-t", "tmpfs", "-o", options, "apps"])
+            .arg(&apps)
+            .status();
+        assert!(done.unwrap().success(), "mount {options}");
+    };
+    mount("size=256k,mode=755");
+    folder.install(
+        "app",
+        "",
+        "cat \"$HOME/saved\" || exit 3; echo more >\"$HOME/more\" || exit 4",
+    );
+    folder.install("new", "", "exit 0");
+    let home = folder.home("app");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("saved"), "a game").unwrap();
+    let _launcher = Launcher::start(config(&folder));
+    let run = |app: &str| Player::ask_with(connect(&folder.socket()), app, false, None, None);
+    let ended = |code: i32, what: &str| {
+        let player = run("app");
+        player.expect_started();
+        assert_eq!(
+            player.answer(),
+            Some(Answer::Ended(End::Exit(code))),
+            "{what}"
+        );
+    };
+    ended(0, "with room");
+
+    fs::remove_file(home.join("more")).unwrap();
+    assert!(fs::write(apps.join("rest"), vec![1; 1 << 20]).is_err());
+    ended(4, "full");
+
+    mount("remount,ro");
+    ended(4, "read-only");
+    assert_eq!(fs::read_to_string(home.join("saved")).unwrap(), "a game");
+    let refused = run("new").answer();
+    assert!(
+        matches!(&refused, Some(Answer::Refused(why)) if why.reason == Reason::Failed),
+        "{refused:?}"
+    );
+}
+
 /// Each app has its own user, keeps it, and does not get at what the other saved.
 #[test]
 #[ignore = "needs root in a container of its own"]

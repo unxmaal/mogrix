@@ -60,7 +60,11 @@ impl AppUsers {
         let own = states.join(id);
         // An install and a start may choose at the same time.
         let _lock = match states.parent() {
-            Some(root) if self.count > 0 => Some(Lock::wait(&root.join(LOCK))?),
+            Some(root) if self.count > 0 => match Lock::wait(&root.join(LOCK)) {
+                // Nobody can choose one there.
+                Err(error) if error.kind() == io::ErrorKind::ReadOnlyFilesystem => None,
+                lock => Some(lock?),
+            },
             _ => None,
         };
         let user = match self.count {
