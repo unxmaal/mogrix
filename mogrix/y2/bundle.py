@@ -84,7 +84,8 @@ def make_run(staged_dir, manifest, key, out) -> RunFile:
 
     `manifest` has id, name, version, arch and exec, and may have `sound`,
     which must be True, `key_file`, a plain file name, `opens`, with a
-    `folder` and a list of `types`, `reads`, which must be "sd", and `network`,
+    `folder` and a list of `types`, `reads`, which must be "sd", `near`,
+    a list of "wifi" and "bluetooth", and `network`,
     which must be True. `key` is the path of a private Ed25519 key, or None for the path in MOGRIX_Y2_KEY. `out` appears whole or not at
     all: after an error, what was there before is left as it was.
     """
@@ -103,7 +104,7 @@ def make_run(staged_dir, manifest, key, out) -> RunFile:
 
 def _check_fields(manifest) -> dict:
     for field in manifest:
-        if field not in (*_FIELDS, "sound", "key_file", "opens", "reads", "network"):
+        if field not in (*_FIELDS, "sound", "key_file", "opens", "reads", "near", "network"):
             raise BundleError(f"manifest has an unknown field {field!r}")
     for field in _FIELDS:
         if field not in manifest:
@@ -156,6 +157,10 @@ def _check_fields(manifest) -> dict:
                 f"manifest 'reads' must be sd or left out: {manifest['reads']!r}"
             )
         fields["reads"] = "sd"
+    if "near" in manifest:
+        if why := recipes.bad_near(manifest["near"]):
+            raise BundleError(f"manifest 'near' {why}")
+        fields["near"] = list(manifest["near"])
     if "network" in manifest:
         if manifest["network"] is not True:
             raise BundleError(
@@ -185,6 +190,7 @@ def _manifest_bytes(fields: dict, size: int, sha256: str) -> bytes:
             **({"key_file": fields["key_file"]} if "key_file" in fields else {}),
             **({"opens": fields["opens"]} if "opens" in fields else {}),
             **({"reads": fields["reads"]} if "reads" in fields else {}),
+            **({"near": fields["near"]} if "near" in fields else {}),
             **({"network": True} if "network" in fields else {}),
             "payload_size": size,
             "payload_sha256": sha256,
@@ -466,6 +472,7 @@ def bundle_app(
                     **({"key_file": one.app.key_file} if one.app.key_file else {}),
                     **({"opens": one.app.opens} if one.app.opens else {}),
                     **({"reads": one.app.reads} if one.app.reads else {}),
+                    **({"near": one.app.near} if one.app.near else {}),
                     **({"network": True} if one.app.network else {}),
                 },
                 None,

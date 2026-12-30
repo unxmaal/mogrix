@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from mogrix.y2.bundle import BundleError, make_run
-from tests.y2.test_recipe import BAD_OPENS, BAD_READS, GOOD_OPENS
+from tests.y2.test_recipe import BAD_NEAR, BAD_OPENS, BAD_READS, GOOD_NEAR, GOOD_OPENS
 
 STUB = (
     b"#!/bin/sh\n"
@@ -195,6 +195,16 @@ def test_bundle_reads_the_card_or_nothing(staged, key, tmp_path):
         assert not (tmp_path / "game.run").exists()
     data = build(staged, key, tmp_path, reads="sd").path.read_bytes()
     assert manifest_of(data)["reads"] == "sd"
+
+
+def test_bundle_near_has_the_rules_of_the_recipe(staged, key, tmp_path):
+    for value in BAD_NEAR:
+        with pytest.raises(BundleError, match="manifest 'near' must be a list"):
+            build(staged, key, tmp_path, near=value)
+        assert not (tmp_path / "game.run").exists()
+    for value in GOOD_NEAR:
+        data = build(staged, key, tmp_path, near=value).path.read_bytes()
+        assert manifest_of(data)["near"] == value
 
 
 def test_bundle_network_is_true_or_nothing(staged, key, tmp_path):

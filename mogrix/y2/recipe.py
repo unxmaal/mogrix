@@ -25,6 +25,14 @@ TAR_NAME = r"[\w.+-]+\.(tar(\.\w+)?|tgz|tbz2|txz)"
 KEY_FILE = r"[a-z0-9][a-z0-9_-]{0,63}"
 
 
+def bad_near(value) -> str | None:
+    """What is wrong with a `near`, or None."""
+    good = (["wifi"], ["bluetooth"], ["wifi", "bluetooth"], ["bluetooth", "wifi"])
+    if value in good:
+        return None
+    return f"must be a list of wifi and bluetooth, each once, not {value!r}"
+
+
 class RecipeError(Exception):
     """A recipe that cannot be used. The message is one line."""
 
@@ -38,6 +46,7 @@ class App:
     key_file: str | None = None  # a key the owner copies over, by file name
     opens: dict | None = None  # the documents it can be handed: folder and types
     reads: str | None = None  # "sd": it may read the SD card
+    near: list | None = None  # it may see what is near: "wifi", "bluetooth"
     network: bool = False  # it may use the network, as one with a key_file may
 
 
@@ -194,7 +203,7 @@ def load(name: str) -> Recipe:
         fields = data["app"]
         if not isinstance(fields, dict):
             fail("'app' must have the fields id, name and exec")
-        optional = ("sound", "key_file", "opens", "reads", "network")
+        optional = ("sound", "key_file", "opens", "reads", "near", "network")
         check_fields(fields, (*_APP_FIELDS, *optional), _APP_FIELDS, "app.")
         for path in (*((f,) for f in optional), ("opens", "folder"), ("opens", "types")):
             if _app_twice(source, *path):
@@ -212,12 +221,15 @@ def load(name: str) -> Recipe:
             fail(f"'app.opens' {why}")
         if fields.get("reads", "sd") != "sd":
             fail(f"'app.reads' must be sd or left out, not {fields['reads']!r}")
+        if "near" in fields and (why := bad_near(fields["near"])):
+            fail(f"'app.near' {why}")
         app = App(
             **{f: text(fields[f], f"app.{f}") for f in _APP_FIELDS},
             sound="sound" in fields,
             key_file=key_file,
             opens=fields.get("opens"),
             reads=fields.get("reads"),
+            near=fields.get("near"),
             network="network" in fields,
         )
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", app.id) or app.id in (

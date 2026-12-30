@@ -668,6 +668,64 @@ fn reads_is_given_once() {
     }
 }
 
+#[test]
+fn near_names_one_radio_or_both() {
+    let near = |fields: &Value| {
+        let near = Manifest::parse(&bytes(fields)).unwrap().near;
+        (near.wifi, near.bluetooth, near.any())
+    };
+    assert_eq!(near(&good()), (false, false, false));
+    for (value, expected) in [
+        (json!(["wifi"]), (true, false, true)),
+        (json!(["bluetooth"]), (false, true, true)),
+        (json!(["wifi", "bluetooth"]), (true, true, true)),
+        (json!(["bluetooth", "wifi"]), (true, true, true)),
+    ] {
+        assert_eq!(near(&with("near", value.clone())), expected, "near {value}");
+    }
+}
+
+#[test]
+fn near_is_these_names_and_nothing_else() {
+    for value in [
+        json!([]),
+        json!([""]),
+        json!(["WiFi"]),
+        json!(["wifi", "nfc"]),
+        json!(["wifi", "wifi"]),
+        json!(["wifi", "bluetooth", "wifi"]),
+    ] {
+        let error = refused(&with("near", value.clone()));
+        assert_eq!(error, ManifestError::BadNear, "near {value}");
+    }
+    for value in [
+        json!(null),
+        json!(true),
+        json!("wifi"),
+        json!(["wifi", 1]),
+        json!({"wifi": true}),
+    ] {
+        let error = refused(&with("near", value.clone()));
+        assert_eq!(error, ManifestError::WrongType("near"), "near {value}");
+    }
+    assert_eq!(
+        ManifestError::BadNear.to_string(),
+        "what the app wants to find nearby is not valid"
+    );
+}
+
+#[test]
+fn near_is_given_once() {
+    let whole = String::from_utf8(bytes(&good())).unwrap();
+    for first in [r#"["wifi"]"#, "null"] {
+        let twice = whole.replacen('{', &format!(r#"{{"near":{first},"near":["wifi"],"#), 1);
+        assert_eq!(
+            Manifest::parse(twice.as_bytes()),
+            Err(ManifestError::RepeatedField("near"))
+        );
+    }
+}
+
 /// Before there was `network`, the apps that needed it were those with a key.
 #[test]
 fn network_is_asked_for_or_comes_with_a_key() {
@@ -708,6 +766,7 @@ fn a_manifest_says_what_the_app_may_do() {
     };
     let (network, reads) = (("network", json!(true)), ("reads", json!("sd")));
     let opens = ("opens", books);
+    let near = |what: &[&str]| ("near", json!(what));
     for (fields, expected) in [
         (vec![], ""),
         (vec![("sound", json!(true))], ""),
@@ -719,8 +778,24 @@ fn a_manifest_says_what_the_app_may_do() {
             "Can use the network and read the SD card.",
         ),
         (
-            vec![network, reads, opens],
+            vec![network.clone(), reads.clone(), opens.clone()],
             "Can use the network, read the SD card and open files in Books.",
+        ),
+        (
+            vec![near(&["wifi"])],
+            "Can see Wi-Fi networks near you.",
+        ),
+        (
+            vec![near(&["bluetooth"])],
+            "Can see Bluetooth devices near you.",
+        ),
+        (
+            vec![near(&["bluetooth", "wifi"])],
+            "Can see Wi-Fi and Bluetooth devices near you.",
+        ),
+        (
+            vec![network, reads, near(&["wifi"]), opens],
+            "Can use the network, read the SD card, see Wi-Fi networks near you and open files in Books.",
         ),
     ] {
         assert_eq!(may(&fields), expected);

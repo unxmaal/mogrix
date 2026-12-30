@@ -225,14 +225,14 @@ def test_recipe_opens_reaches_the_manifest(tmp_path, monkeypatch):
     ]
     app = {"id": "demo", "name": "Demo", "exec": "bin/demo"}
     opens = {"types": ["epub", "txt"], "folder": "Books"}
-    for asked in ({"key_file": "k", "opens": opens, "reads": "sd", "network": True}, {}):
+    for asked in ({"key_file": "k", "opens": opens, "reads": "sd", "near": ["wifi"], "network": True}, {}):
         make(tmp_path, "demo", {"COPYING": "licence\n"}, steps, app=app | asked)
         assert recipe.load("demo").app.opens == asked.get("opens")
         build.build("demo", "host", say=lambda text: None)
         made = bundle.bundle_app("demo", say=lambda text: None)
         manifest = manifest_of(made.path)
         assert manifest.get("opens") == asked.get("opens")
-        after = ["exec", "key_file", "opens", "reads", "network"] if asked else ["exec"]
+        after = ["exec", "key_file", "opens", "reads", "near", "network"] if asked else ["exec"]
         assert list(manifest)[7:] == [*after, "payload_size", "payload_sha256"]
         if asked:
             assert list(manifest["opens"]) == ["folder", "types"]
@@ -294,6 +294,8 @@ def test_opens_given_twice_is_refused(lines, field):
 
 
 BAD_READS = [None, True, "", "SD", "sd ", "internal", ["sd"], {"sd": True}]
+BAD_NEAR = [None, True, "wifi", [], [""], ["WiFi"], ["wifi", 1], ["wifi", "wifi"], ["nfc"], {"wifi": 1}]
+GOOD_NEAR = [["wifi"], ["bluetooth"], ["wifi", "bluetooth"], ["bluetooth", "wifi"]]
 
 
 def test_recipe_network():
@@ -324,6 +326,26 @@ def test_reads_given_twice_is_refused():
     app = "app:\n  id: demo\n  name: Demo\n  exec: bin/demo\n"
     write("demo", yaml.safe_dump(good()) + app + "  reads: x\n  reads: sd\n")
     refused("demo", "'app.reads'", "twice")
+
+
+def test_recipe_finds_what_is_near():
+    app = {"id": "demo", "name": "Demo", "exec": "bin/demo"}
+    for asked in (*({"near": value} for value in GOOD_NEAR), {}):
+        write("demo", good(app=app | asked))
+        assert recipe.load("demo").app.near == asked.get("near")
+
+
+@pytest.mark.parametrize("value", BAD_NEAR)
+def test_bad_near_is_refused(value):
+    app = {"id": "demo", "name": "Demo", "exec": "bin/demo", "near": value}
+    write("demo", good(app=app))
+    refused("demo", "'app.near' must be a list of wifi and bluetooth")
+
+
+def test_near_given_twice_is_refused():
+    app = "app:\n  id: demo\n  name: Demo\n  exec: bin/demo\n"
+    write("demo", yaml.safe_dump(good()) + app + "  near: x\n  near: [wifi]\n")
+    refused("demo", "'app.near'", "twice")
 
 
 @pytest.mark.parametrize("text", ["- a list\n", "name: [\n"])
