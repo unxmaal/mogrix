@@ -1,10 +1,10 @@
 Name:           manx
-Version:        0.11.0
+Version:        0.12.0
 Release:        1%{?dist}
 Summary:        Web browser for terminals and X11, with its own HTTPS
 License:        GPL-2.0-only AND MIT
 URL:            https://github.com/slaapliedje/manx
-Source0:        manx-0.11.0.tar.gz
+Source0:        manx-0.12.0.tar.gz
 
 %description
 Manx is a small web browser for old Unix workstations: manx in a terminal,
@@ -17,7 +17,7 @@ read and send mail (IMAP, SMTP) with the same page engine; manxtrust
 manages the certificates it trusts.
 
 %prep
-%autosetup -n manx-0.11.0
+%autosetup -n manx-0.12.0
 
 %build
 # TARGET=irix: the IRIX port (os/irix). G=: no -g. PACKAGED=tdnf: the

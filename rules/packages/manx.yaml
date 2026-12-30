@@ -10,13 +10,13 @@ package: manx
 
 upstream:
   url: https://github.com/slaapliedje/manx
-  version: "0.11.0"
-  ref: "v0.11.0"
+  version: "0.12.0"
+  ref: "v0.12.0"
   type: git
   build_system: makefile
   license: GPL-2.0-only
   summary: "Web browser for terminals and X11, with its own HTTPS"
-  source_dir: manx-0.11.0
+  source_dir: manx-0.12.0
 
 rules:
   explicit_provides:
