@@ -9,11 +9,49 @@ use flate2::Compression;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 
 /// The stub a real `.run` file starts with.
 const STUB: &str = "#!/bin/sh\n\
 command -v mogrix-app >/dev/null || { echo \"This player needs the mogrix app host.\" >&2; exit 1; }\n\
 exec mogrix-app install \"$0\"\n";
+
+/// One test of this test program as a process of its own, killed when dropped.
+/// It is not an app: it may have a socket for others to connect to.
+#[derive(Debug)]
+pub struct Helper(Child);
+
+impl Helper {
+    /// Runs `test` in `home`, with its output in `log` there. It finds
+    /// `folder` in `MOGRIX_APP_DIR`, and its input ends with this process.
+    pub fn start(test: &str, folder: &Path, home: &Path) -> io::Result<Helper> {
+        let log = fs::File::create(home.join("log"))?;
+        let libraries = std::env::var_os("LD_LIBRARY_PATH");
+        Command::new(std::env::current_exe()?)
+            .args(["--exact", test, "--nocapture"])
+            .env_clear()
+            .envs(libraries.map(|at| ("LD_LIBRARY_PATH", at)))
+            .env("MOGRIX_APP_DIR", folder)
+            .env("HOME", home)
+            .current_dir(home)
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()
+            .map(Helper)
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 
 /// A fresh Ed25519 key pair, removed when dropped.
 #[derive(Debug)]

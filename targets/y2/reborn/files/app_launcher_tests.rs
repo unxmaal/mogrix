@@ -11,14 +11,13 @@ use mogrix_apphost::appd::{serve, Config};
 use mogrix_apphost::fsys;
 use mogrix_apphost::install::Step;
 use mogrix_apphost::sys;
-use mogrix_apphost::testkit::{Builder, TestKey};
+use mogrix_apphost::testkit::{Builder, Helper, TestKey};
 use mogrix_apphost::wire::{Reason as Refusal, Refused};
 use reborn_core::{Action, AppsRequest, Effect, PlaybackState, Screen};
 use std::{
     fs, io,
     os::fd::AsFd,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
     sync::Arc,
     thread::sleep,
     time::{Duration, Instant},
@@ -78,7 +77,7 @@ fn launcher_process() {
 }
 
 /// The launcher of these folders. Dropping it kills it.
-struct Launcher(Child);
+struct Launcher(Helper);
 
 impl Launcher {
     fn start(data: &Path) -> Launcher {
@@ -86,38 +85,17 @@ impl Launcher {
         let home = data.join("launcher");
         let _ = fs::create_dir(&home);
         let module = module_path!().split_once("::").unwrap().1;
-        let log = fs::File::create(home.join("log")).unwrap();
-        // Not as an app: none may have a socket for others to connect to.
-        let child = {
+        let test = format!("{module}::launcher_process");
+        let launcher = {
             let _starting = starting();
-            Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", &format!("{module}::launcher_process")])
-                .arg("--nocapture")
-                .env_clear()
-                .envs(std::env::var_os("LD_LIBRARY_PATH").map(|at| ("LD_LIBRARY_PATH", at)))
-                .env("MOGRIX_APP_DIR", data)
-                .env("HOME", &home)
-                .current_dir(&home)
-                .stdin(Stdio::piped())
-                .stdout(log.try_clone().unwrap())
-                .stderr(log)
-                .spawn()
-                .unwrap()
+            Launcher(Helper::start(&test, data, &home).unwrap())
         };
-        let launcher = Launcher(child);
         let end = Instant::now() + LIMIT;
         while sys::connect(&socket(data)).is_err() {
             assert!(Instant::now() < end, "the launcher does not listen");
             sleep(Duration::from_millis(5));
         }
         launcher
-    }
-}
-
-impl Drop for Launcher {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
     }
 }
 
@@ -278,7 +256,7 @@ fn an_app_starts_sounds_has_its_key_and_ends() {
     assert_eq!(reborn.speaker.open(), Some(Who::App));
     reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
     assert_eq!(state(&reborn, "seen"), "sk-one");
-    assert_eq!(state(&reborn, "parent"), format!("{}\n", launcher.0.id()));
+    assert_eq!(state(&reborn, "parent"), format!("{}\n", launcher.0.pid()));
     reborn.select();
     reborn.until("the key", |r| r.told("KEY 1 1"));
 
