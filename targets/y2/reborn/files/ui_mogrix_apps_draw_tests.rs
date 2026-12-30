@@ -91,6 +91,20 @@ fn starting_is_shown_before_the_first_frame() {
 }
 
 #[test]
+fn preparing_is_shown_until_the_first_frame() {
+    let (mut ui, mut m) = running();
+    ui.apps.has_frame = false;
+    ui.apps.preparing = true;
+    let drawn = drawn_text(&draw(&ui, &m));
+    assert!(drawn.contains("Preparing LBreakoutHD"), "{drawn:?}");
+    assert!(!drawn.contains("Starting"), "{drawn:?}");
+    // The next app has a line of its own.
+    ui.leave_app(&mut m, None);
+    ui.show_app(&mut m, "Clock");
+    assert!(drawn_text(&draw(&ui, &m)).contains("Starting"));
+}
+
+#[test]
 fn no_status_bar_over_the_app() {
     let (ui, mut m) = running();
     m.platform.battery.percent = Some(72);

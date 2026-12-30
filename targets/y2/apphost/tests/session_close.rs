@@ -211,7 +211,7 @@ fn ends(events: &[Event]) -> Vec<Reason> {
         .iter()
         .filter_map(|event| match event {
             Event::Ended(reason) => Some(*reason),
-            Event::Frame => None,
+            Event::Frame | Event::Preparing => None,
         })
         .collect()
 }

@@ -55,8 +55,13 @@ impl AppUsers {
     }
 
     /// Gives the folder `id` in `states`, which must be there, to its app's user, and says who
-    /// that is.
-    pub(crate) fn settle(&self, states: &Path, id: &str) -> io::Result<User> {
+    /// that is. `goes_on` is as for `fsys::own_folder`.
+    pub(crate) fn settle(
+        &self,
+        states: &Path,
+        id: &str,
+        goes_on: fsys::GoesOn<'_>,
+    ) -> io::Result<User> {
         let own = states.join(id);
         // An install and a start may choose at the same time.
         let _lock = match states.parent() {
@@ -71,7 +76,7 @@ impl AppUsers {
             0 => self.shared,
             _ => self.choose(states, id)?,
         };
-        fsys::own_folder(&own, user, 0o700, &|uid| self.has(uid))?;
+        fsys::own_folder(&own, user, 0o700, &|uid| self.has(uid), goes_on)?;
         Ok(user)
     }
 

@@ -85,6 +85,8 @@ pub(crate) type Paint<'a> = &'a mut dyn FnMut(Option<&[u8]>) -> Result<(), Strin
 pub(crate) enum Change {
     /// The app of this name has started.
     Started(String),
+    /// It takes long to start, as what it has saved is given to its user first.
+    Preparing,
     /// `AppManager::frame` holds a new picture.
     Frame,
     /// The app is over, with what to say about it.
@@ -96,6 +98,7 @@ pub(crate) enum Change {
 pub(crate) fn apply(ui: &mut Ui, m: &mut AppModel, change: &Change) {
     match change {
         Change::Started(name) => ui.show_app(m, name),
+        Change::Preparing => ui.apps.preparing = true,
         Change::Frame => ui.apps.has_frame = true,
         Change::Ended(message) => ui.leave_app(m, message.as_deref()),
         Change::Refused(message) => ui.flash(message.as_str()),
@@ -802,6 +805,7 @@ impl AppManager {
         let mut changes = Vec::new();
         for event in running.session.poll(now) {
             match event {
+                Event::Preparing => changes.push(Change::Preparing),
                 Event::Frame => {
                     running.taken = Some(now);
                     running.unpainted = true;

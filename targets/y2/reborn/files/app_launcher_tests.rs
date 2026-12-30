@@ -12,7 +12,7 @@ use mogrix_apphost::fsys;
 use mogrix_apphost::install::Step;
 use mogrix_apphost::sys;
 use mogrix_apphost::testkit::{Builder, Helper, TestKey};
-use mogrix_apphost::wire::{Reason as Refusal, Refused};
+use mogrix_apphost::wire::{Answer, Reason as Refusal, Refused};
 use reborn_core::{Action, AppsRequest, Effect, PlaybackState, Screen};
 use std::{
     fs, io,
@@ -275,6 +275,33 @@ fn an_app_starts_sounds_has_its_key_and_ends() {
     let warnings = key_warnings(&reborn);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("too long") && warnings[0].contains("clock"));
+}
+
+#[test]
+fn an_app_that_the_launcher_prepares_is_said_to_be() {
+    let mut reborn = player(false);
+    let data = data(&reborn);
+    fs::create_dir(data.join("run")).unwrap();
+    // A launcher that does only what it is told.
+    let listener = sys::listen(&socket(&data), 0o600, None).unwrap();
+    reborn.install(false, "exit 0");
+    reborn.launch();
+    let end = Instant::now() + LIMIT;
+    let launcher = loop {
+        if let Some(peer) = sys::accept(listener.as_fd()).unwrap() {
+            break peer;
+        }
+        assert!(Instant::now() < end, "nobody asks");
+        sleep(Duration::from_millis(5));
+    };
+    assert!(!reborn.rt.ui.apps.preparing);
+    Answer::Preparing.send(launcher.as_fd()).unwrap();
+    reborn.until("the word", |r| r.rt.ui.apps.preparing);
+    assert_eq!(reborn.rt.model.screen, Screen::AppRunning);
+    let refused = Refused::new(Refusal::Failed, "no room");
+    Answer::Refused(refused).send(launcher.as_fd()).unwrap();
+    until_left(&mut reborn);
+    assert!(!reborn.rt.ui.apps.preparing);
 }
 
 #[test]

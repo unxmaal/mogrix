@@ -84,6 +84,8 @@ pub struct AppsView {
     pub running: Option<String>,
     /// The running app has sent a picture.
     pub has_frame: bool,
+    /// The running app takes long to start.
+    pub preparing: bool,
     /// Home or Apps was just entered: the list should be read again.
     pub refresh_wanted: bool,
     documents: Documents,
@@ -385,7 +387,9 @@ pub(crate) fn draw(ui: &Ui, m: &AppModel) -> Option<Canvas> {
     } else {
         c.rect(0., 0., WIDTH, HEIGHT, 0x0000_00FF);
         let (x, y) = (WIDTH / 2., HEIGHT / 2.);
-        c.text_mid_center(x, y, "Starting…", Face::S13, color::MUTED);
+        let name = ui.apps.running.as_deref().filter(|_| ui.apps.preparing);
+        let line = name.map_or("Starting…".to_owned(), |name| format!("Preparing {name}…"));
+        c.text_mid_center(x, y, &line, Face::S13, color::MUTED);
     }
     Some(c)
 }
@@ -799,6 +803,7 @@ impl Ui {
     pub fn show_app(&mut self, m: &mut AppModel, name: &str) {
         self.apps.running = Some(name.to_owned());
         self.apps.has_frame = false;
+        self.apps.preparing = false;
         Self::go(m, Screen::AppRunning, "");
     }
 
@@ -806,6 +811,7 @@ impl Ui {
     pub fn leave_app(&mut self, m: &mut AppModel, message: Option<&str>) {
         self.apps.running = None;
         self.apps.has_frame = false;
+        self.apps.preparing = false;
         // No way back to an ended app, also when another screen has covered it.
         let navigation = &mut m.navigation;
         navigation

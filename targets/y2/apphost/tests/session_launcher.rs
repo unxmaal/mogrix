@@ -43,7 +43,7 @@ fn end(session: &mut Session, after: Duration) -> Reason {
         let events = session.poll(Instant::now() + after);
         events.into_iter().find_map(|event| match event {
             Event::Ended(reason) => Some(reason),
-            Event::Frame => None,
+            Event::Frame | Event::Preparing => None,
         })
     })
 }
@@ -399,6 +399,58 @@ fn a_launcher_that_is_stuck_or_dies_is_no_launcher() {
     };
     assert_eq!(error.kind(), ErrorKind::WouldBlock);
     assert!(before.elapsed() < 5 * SECOND, "something waited");
+}
+
+/// What an app has saved may take long to be given to its user. The player waits for that, for as
+/// long as the launcher says that it goes on.
+#[test]
+fn a_launcher_that_prepares_the_app_is_waited_for() {
+    let folder = Folder::new();
+    let listener = sys::listen(&folder.socket(), 0o600, None).unwrap();
+    let started = Answer::Started { key_error: None };
+    let mut session = ask(&folder, "clock", false, None);
+    let launcher = accept(&listener);
+    let prepares = || Answer::Preparing.send(launcher.as_fd()).unwrap();
+    let now = Instant::now();
+    prepares();
+    prepares();
+    // It is told once.
+    assert_eq!(session.poll(now + 4 * SECOND), [Event::Preparing]);
+    assert_eq!(session.poll(now + 33 * SECOND), []);
+    prepares();
+    assert_eq!(session.poll(now + 34 * SECOND), []);
+    // Also for longer than an app may be unused.
+    for n in 2..30 {
+        prepares();
+        assert_eq!(session.poll(now + n * 20 * SECOND), [], "{n}");
+    }
+    let now = now + 580 * SECOND;
+    started.send(launcher.as_fd()).unwrap();
+    assert_eq!(session.poll(now + 10 * SECOND), []);
+    // From then on the app has its 5 seconds.
+    assert_eq!(session.poll(now + 14 * SECOND), []);
+    let end = [Event::Ended(Reason::NoHello)];
+    assert_eq!(session.poll(now + 15 * SECOND), end);
+
+    // One that says no more is stuck.
+    let mut session = ask(&folder, "clock", false, None);
+    let launcher = accept(&listener);
+    let now = Instant::now();
+    Answer::Preparing.send(launcher.as_fd()).unwrap();
+    assert_eq!(session.poll(now), [Event::Preparing]);
+    assert_eq!(session.poll(now + 29 * SECOND), []);
+    let end = [Event::Ended(Reason::NoLauncher)];
+    assert_eq!(session.poll(now + 30 * SECOND), end);
+
+    // The owner need not wait for it.
+    let mut session = ask(&folder, "clock", false, None);
+    let launcher = accept(&listener);
+    let now = Instant::now();
+    Answer::Preparing.send(launcher.as_fd()).unwrap();
+    assert_eq!(session.poll(now), [Event::Preparing]);
+    session.close(now);
+    let end = [Event::Ended(Reason::CloseTimeout)];
+    assert_eq!(session.poll(now + 2 * SECOND), end);
 }
 
 #[test]

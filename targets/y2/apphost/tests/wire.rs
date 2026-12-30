@@ -263,6 +263,7 @@ fn the_messages_are_as_written_down() {
     }
     let why = "an app is running";
     for (answer, text) in [
+        (Answer::Preparing, r#""preparing""#),
         (
             Answer::Started { key_error: None },
             r#"{"started":{"key_error":null}}"#,

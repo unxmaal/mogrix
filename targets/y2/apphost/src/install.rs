@@ -462,7 +462,7 @@ fn make_state(root: &Path, id: &str, users: AppUsers) -> Result<(), InstallError
         }
         Err(e) => return Err(InstallError::State(e)),
     };
-    if let Err(e) = users.settle(&states, id) {
+    if let Err(e) = users.settle(&states, id, &mut || Ok(())) {
         if made {
             // The first error is the one to report.
             let _ = fs::remove_dir(&state);

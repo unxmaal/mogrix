@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 
 /// How long an app has to say HELLO, and before that the launcher to start it.
 const HELLO_LIMIT: Duration = Duration::from_secs(5);
+/// How long a launcher that prepares the app may say nothing. It says so once a second, but slow
+/// storage may keep it from that.
+const PREPARE_LIMIT: Duration = Duration::from_secs(30);
 /// How long an app that has closed its socket has to exit.
 const EXIT_LIMIT: Duration = Duration::from_secs(2);
 /// How long an app that has been sent CLOSE has to exit.
@@ -41,6 +44,8 @@ const READS: usize = 8;
 /// What `Session::poll` reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
+    /// The launcher prepares the app, which can take long. Reported once.
+    Preparing,
     /// `Session::frame` holds a new picture.
     Frame,
     /// The app is over. Reported once; nothing follows it.
@@ -71,7 +76,7 @@ pub enum Reason {
     /// The launcher did not start the app, or ended it, for this reason.
     Refused(wire::Reason),
     /// The launcher ended, or did not answer within 5 seconds, before it had
-    /// started the app.
+    /// started the app. One that prepares it has 30 from each time it says so.
     NoLauncher,
     /// The launcher ended, and the app with it.
     LauncherGone,
@@ -133,6 +138,8 @@ pub struct Session {
     watch: sys::ReadSet,
     /// When it was asked for, and then when the launcher had started it.
     started: Instant,
+    /// `Event::Preparing` has been reported.
+    prepared: bool,
     greeted: bool,
     welcomed: bool,
     /// The buffers the app has sent and not been sent RELEASE for.
@@ -166,6 +173,8 @@ enum Life {
     },
     Launcher {
         connection: Connection,
+        /// How often it has said that it prepares the app.
+        prepares: u32,
         /// The launcher has started the app.
         started: bool,
         key_error: Option<String>,
@@ -190,6 +199,14 @@ impl Life {
         }
     }
 
+    /// How often the launcher has said that it prepares the app.
+    fn prepares(&self) -> u32 {
+        match self {
+            Life::Child { .. } => 0,
+            Life::Launcher { prepares, .. } => *prepares,
+        }
+    }
+
     fn kill(&mut self) -> io::Result<()> {
         match self {
             Life::Child { process, .. } => process.kill(),
@@ -199,18 +216,23 @@ impl Life {
 
     /// How the app ended, if it has.
     fn try_wait(&mut self) -> io::Result<Option<Reason>> {
-        let (connection, started, key_error, why) = match self {
+        let (connection, prepares, started, key_error, why) = match self {
             Life::Child { process, .. } => return Ok(process.try_wait()?.map(exit_reason)),
             Life::Launcher {
                 connection,
+                prepares,
                 started,
                 key_error,
                 why,
-            } => (connection, started, key_error, why),
+            } => (connection, prepares, started, key_error, why),
         };
         loop {
             let over = match connection.hear() {
                 Heard::Nothing => return Ok(None),
+                Heard::Answer(Answer::Preparing) => {
+                    *prepares = prepares.saturating_add(1);
+                    continue;
+                }
                 Heard::Answer(Answer::Started { key_error: error }) => {
                     *started = true;
                     *key_error = error;
@@ -256,8 +278,8 @@ impl Session {
     /// not and `reads` the SD card or not, and to hand it the key that `key` is open at, and the document. An
     /// error says that there is no launcher.
     ///
-    /// The launcher has 5 seconds from `now` to answer, and the app has 5 more
-    /// to say HELLO. Everything else comes from `poll`.
+    /// The launcher has 5 seconds from `now` to answer, longer while it says that
+    /// it prepares the app, and the app has 5 more to say HELLO. Everything else comes from `poll`.
     pub fn ask(
         socket: &Path,
         id: &str,
@@ -284,6 +306,7 @@ impl Session {
         files.extend(given.files.as_ref().map(AsFd::as_fd));
         let life = Life::Launcher {
             connection: Connection::ask(socket, &Request::start(start), &files)?,
+            prepares: 0,
             started: false,
             key_error: None,
             why: None,
@@ -303,6 +326,7 @@ impl Session {
             collected: None,
             watch,
             started: now,
+            prepared: false,
             greeted: false,
             welcomed: false,
             held: [false; 2],
@@ -495,6 +519,11 @@ impl Session {
         }
         // Asked before reading: if it has ended, all it sent is waiting.
         let over = self.try_wait(now).map_err(io_reason)?;
+        let prepares = self.life.as_ref().is_some_and(|life| life.prepares() > 0);
+        if prepares && !self.prepared {
+            self.prepared = true;
+            events.push(Event::Preparing);
+        }
         if !self.read(now)? {
             return Ok(());
         }
@@ -510,11 +539,17 @@ impl Session {
                 Ok(())
             };
         }
+        let starting = self.life.as_ref().is_some_and(|life| !life.is_started());
+        let limit = if self.prepared && starting {
+            PREPARE_LIMIT
+        } else {
+            HELLO_LIMIT
+        };
         match self.hung_up {
             Some(since) if now.saturating_duration_since(since) >= EXIT_LIMIT => {
                 Err(Reason::HungUp)
             }
-            None if !self.greeted && now.saturating_duration_since(self.started) >= HELLO_LIMIT => {
+            None if !self.greeted && now.saturating_duration_since(self.started) >= limit => {
                 Err(match &self.life {
                     Some(life) if !life.is_started() => Reason::NoLauncher,
                     _ => Reason::NoHello,
@@ -666,10 +701,12 @@ impl Session {
     fn try_wait(&mut self, now: Instant) -> io::Result<Option<Reason>> {
         if self.collected.is_none() {
             let life = self.life.as_mut().ok_or(ErrorKind::NotFound)?;
-            let started = life.is_started();
+            let before = (life.is_started(), life.prepares());
             self.collected = life.try_wait()?;
-            if life.is_started() && !started {
+            if (life.is_started(), life.prepares()) != before {
                 self.started = now;
+                // Nobody can use the app before it has started.
+                self.last_input = self.last_input.max(now);
             }
         }
         Ok(self.collected)

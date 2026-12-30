@@ -11,6 +11,7 @@
 //! {"version":1,"ask":"install"}
 //! {"version":1,"ask":{"remove":{"id":"clock","state":false}}}
 //! {"version":1,"ask":"last_outcome"}
+//! "preparing"
 //! {"started":{"key_error":null}}
 //! {"ended":{"exit":0}}      {"ended":{"signal":9}}
 //! {"installed":{"name":"Clock","left_over":null}}
@@ -88,6 +89,9 @@ pub struct Start {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
+    /// What the app has saved is being given to its user, which can take long. Said again for as
+    /// long as that goes on; `Started` or `Refused` follows.
+    Preparing,
     /// The app runs. `key_error` says why it was not handed the key.
     Started { key_error: Option<String> },
     /// The app and every process of its user are gone. The last message.

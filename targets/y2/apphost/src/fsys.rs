@@ -4,7 +4,7 @@ use crate::spawn::User;
 use crate::users::AppUsers;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions, Permissions};
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{fchown, lchown, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -94,6 +94,10 @@ pub(crate) fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     fs::set_permissions(path, Permissions::from_mode(mode))
 }
 
+/// Called over and over while files are given to another user. An error ends that, and what is
+/// left is done the next time.
+pub(crate) type GoesOn<'a> = &'a mut dyn FnMut() -> io::Result<()>;
+
 /// Gives the folder at `path`, never what a link there leads to, to `user`. If it was another
 /// user's, as after an update or going back, so is all in it that this one had, or a user that is
 /// `app`s'.
@@ -102,6 +106,7 @@ pub(crate) fn own_folder(
     user: User,
     mode: u32,
     app: &dyn Fn(u32) -> bool,
+    goes_on: GoesOn<'_>,
 ) -> io::Result<()> {
     let folder = OpenOptions::new()
         .read(true)
@@ -115,13 +120,15 @@ pub(crate) fn own_folder(
     }
     if before != user.uid && before != 0 {
         // The folder itself comes last: cut short, the next start does it again.
-        own_content(path, before, user, app)?;
+        own_content(path, before, user, app, goes_on)?;
     }
     fchown(&folder, Some(user.uid), Some(user.gid))?;
     folder.set_permissions(Permissions::from_mode(mode))?;
     folder.sync_all()
 }
 
+/// How much of a copy is written before `GoesOn` is called again.
+const COPY_PART: u64 = 8 << 20;
 /// What a copy is called until it takes the file's place.
 const COPY: &str = ".mogrix-copy";
 
@@ -134,7 +141,7 @@ fn remove_copy(path: &Path) -> io::Result<()> {
 }
 
 /// Puts a copy that is `user`'s in place of the file at `path`, whose other names keep it.
-fn own_copy(path: &Path, user: User) -> io::Result<()> {
+fn own_copy(path: &Path, user: User, goes_on: GoesOn<'_>) -> io::Result<()> {
     let mut from = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
@@ -147,7 +154,11 @@ fn own_copy(path: &Path, user: User) -> io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(&beside)?;
-    io::copy(&mut from, &mut to)?;
+    while io::copy(&mut (&mut from).take(COPY_PART), &mut to)? == COPY_PART {
+        // Else the last one would take as long as all.
+        to.sync_data()?;
+        goes_on()?;
+    }
     fchown(&to, Some(user.uid), Some(user.gid))?;
     to.set_permissions(Permissions::from_mode(mode))?;
     to.sync_all()?;
@@ -161,10 +172,12 @@ fn own_content(
     before: u32,
     user: User,
     app: &dyn Fn(u32) -> bool,
+    goes_on: GoesOn<'_>,
 ) -> io::Result<()> {
     let mut folders = vec![folder.to_owned()];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder)? {
+            goes_on()?;
             let entry = entry?;
             // The folder may still list a copy that has taken its file's place since.
             if entry.file_name() == COPY {
@@ -179,7 +192,7 @@ fn own_content(
             // A file with a second name may be another app's too, from when all shared one user.
             let shared = !found.is_dir() && found.nlink() > 1;
             if shared && found.is_file() && found.uid() == before {
-                own_copy(&entry.path(), user)?;
+                own_copy(&entry.path(), user, goes_on)?;
             } else if !shared && (found.uid() == before || app(found.uid())) {
                 lchown(entry.path(), Some(user.uid), Some(user.gid))?;
             }

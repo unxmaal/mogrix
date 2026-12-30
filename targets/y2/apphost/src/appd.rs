@@ -298,7 +298,7 @@ impl Launcher {
         let refused = if asked {
             match wire::receive(peer.as_fd()) {
                 Ok(None) => return Ok(()),
-                Ok(Some(Asked::Start(start, handed))) => match self.start(&start, handed) {
+                Ok(Some(Asked::Start(start, handed))) => match self.start(&start, handed, &peer) {
                     Ok((process, ended, key_error)) => {
                         return self.started(process, ended, peer, key_error)
                     }
@@ -369,7 +369,7 @@ impl Launcher {
 
     /// Starts the app, if it is free, and closes this side's copies of what it is
     /// given.
-    fn start(&self, start: &Start, handed: Handed) -> Result<Started, Refused> {
+    fn start(&self, start: &Start, handed: Handed, player: &OwnedFd) -> Result<Started, Refused> {
         if self.running.is_some() {
             return Err(Refused::new(Reason::Busy, "an app is running"));
         }
@@ -379,14 +379,19 @@ impl Launcher {
             let why = "the app is being installed or removed";
             return Err(Refused::new(Reason::Updating, why));
         }
-        let started = self.start_free(start, handed);
+        let started = self.start_free(start, handed, player);
         if started.is_err() {
             self.apps.app_ended();
         }
         started
     }
 
-    fn start_free(&self, start: &Start, mut handed: Handed) -> Result<Started, Refused> {
+    fn start_free(
+        &self,
+        start: &Start,
+        mut handed: Handed,
+        player: &OwnedFd,
+    ) -> Result<Started, Refused> {
         let failed = |error: io::Error| Refused::new(Reason::Failed, error);
         let app = catalog::find(&self.config.apps, &start.id)
             .ok_or_else(|| Refused::new(Reason::NoSuchApp, "no such app is installed"))?;
@@ -415,7 +420,8 @@ impl Launcher {
         }
         let users = self.config.app_users;
         let (state_dir, user) =
-            state_folder(&self.config.apps, &start.id, users).map_err(failed)?;
+            state_folder(&self.config.apps, &start.id, users, &mut preparing(player))
+                .map_err(failed)?;
         // The app starts without a key too, as it does when there is none.
         let key_error = key.and_then(|(file, name)| {
             let key = read_key(file, self.config.ask_limit);
@@ -577,12 +583,30 @@ fn end_of(status: ExitStatus) -> End {
     }
 }
 
+/// Tells the player, at once and then every second, that its app is being prepared. An error if
+/// it has left.
+fn preparing(player: &OwnedFd) -> impl FnMut() -> io::Result<()> + '_ {
+    let mut told: Option<Instant> = None;
+    move || {
+        if told.is_some_and(|told| told.elapsed() < Duration::from_secs(1)) {
+            return Ok(());
+        }
+        told = Some(Instant::now());
+        match Answer::Preparing.send(player.as_fd()) {
+            // It has yet to read the last ones.
+            Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(()),
+            told => told,
+        }
+    }
+}
+
 /// The app's own folder, made if need be, and its user, to whom it is given. Also makes those
 /// above it, which the app must get through.
 fn state_folder(
     apps: &Path,
     id: &str,
     users: Option<AppUsers>,
+    goes_on: fsys::GoesOn<'_>,
 ) -> io::Result<(PathBuf, Option<User>)> {
     let states = apps.join("state");
     let own = states.join(id);
@@ -593,7 +617,9 @@ fn state_folder(
         }
         fsys::set_mode(path, mode)?;
     }
-    let user = users.map(|users| users.settle(&states, id)).transpose()?;
+    let user = users
+        .map(|users| users.settle(&states, id, goes_on))
+        .transpose()?;
     Ok((own, user))
 }
 

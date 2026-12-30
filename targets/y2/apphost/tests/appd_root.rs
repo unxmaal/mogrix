@@ -383,6 +383,42 @@ fn a_copy_that_was_cut_short_does_not_stop_the_next_start() {
     }
 }
 
+/// The player is told while what an app has saved is given to its user, and only then. If it
+/// leaves meanwhile, the launcher is free for others, and the next start goes on with it.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn a_change_of_user_is_told_and_ends_with_its_player() {
+    let folder = prepare();
+    for id in ["app", "other"] {
+        folder.install(id, "", "cat \"$HOME/saved\" >\"$HOME/seen\"");
+        let home = folder.home(id);
+        fs::create_dir_all(&home).unwrap();
+        // More than is copied in one go.
+        fs::write(home.join("saved"), vec![b'x'; 20 << 20]).unwrap();
+        fs::hard_link(home.join("saved"), home.join("again")).unwrap();
+        for path in [home.join("saved"), home.clone()] {
+            chown(&path, Some(SHARED), Some(SHARED)).unwrap();
+        }
+    }
+    let _launcher = Launcher::start(config(&folder));
+    let ask = |id: &str| Player::ask_with(connect(&folder.socket()), id, false, None, None);
+    drop(ask("app"));
+    let runs = |id: &str| {
+        let player = ask(id);
+        let prepared = player.prepared();
+        assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(0))));
+        let seen = fs::read(folder.home(id).join("seen")).unwrap();
+        assert!(seen == vec![b'x'; 20 << 20], "{id}");
+        prepared
+    };
+    assert!(runs("other"));
+    let owner = |id: &str| fs::metadata(folder.home(id)).unwrap().uid();
+    assert_eq!((owner("app"), owner("other")), (SHARED, APP));
+    assert!(runs("app"));
+    assert_eq!(owner("app"), APP + 1);
+    assert!(!runs("app") && !runs("other"));
+}
+
 /// What one app leaves running is ended before the next, though that is another user.
 #[test]
 #[ignore = "needs root in a container of its own"]

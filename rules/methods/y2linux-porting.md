@@ -125,7 +125,8 @@ An app that uses our SDL2 (`needs: [sdl2]`) gets most of this for free. The whee
 comes as Up and Down, Select as Return, Back as Escape, and the music buttons as
 the audio keys.
 
-- Say HELLO within 5 seconds of the start.
+- Say HELLO within 5 seconds of the start. The player's own work before that, as when it gives
+  what the app has saved to its user, does not count.
 - Exit within 2 seconds when told to close (`SDL_QUIT`). It is killed after that,
   so save early, not only at the end.
 - Leave with Back from its first screen.

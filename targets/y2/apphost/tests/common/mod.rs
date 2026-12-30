@@ -302,7 +302,21 @@ impl Player {
     }
 
     pub fn expect_started(&self) {
-        assert_eq!(self.answer(), Some(Answer::Started { key_error: None }));
+        self.prepared();
+    }
+
+    /// Sees the app started, and whether the launcher had to prepare it.
+    pub fn prepared(&self) -> bool {
+        let mut prepared = false;
+        loop {
+            match self.answer() {
+                Some(Answer::Preparing) => prepared = true,
+                answer => {
+                    assert_eq!(answer, Some(Answer::Started { key_error: None }));
+                    return prepared;
+                }
+            }
+        }
     }
 
     pub fn answer(&self) -> Option<Answer> {
