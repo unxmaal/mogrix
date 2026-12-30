@@ -1107,6 +1107,8 @@ pub struct About {
     pub modified: i64,
     /// The number of its mount, as in `/proc/self/mountinfo`.
     pub mount: u64,
+    /// Its own number, which no other in the same mount has while it is open.
+    pub number: u64,
 }
 
 /// Tells of what has this name in a folder, or with an empty name of the open
@@ -1126,5 +1128,6 @@ pub fn about(folder: BorrowedFd<'_>, name: &CStr) -> io::Result<About> {
         size: found.stx_size,
         modified: found.stx_mtime.tv_sec,
         mount: found.stx_mnt_id,
+        number: found.stx_ino,
     })
 }
