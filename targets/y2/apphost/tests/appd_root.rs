@@ -333,6 +333,56 @@ fn a_second_name_for_a_file_gives_nothing_away() {
     }
 }
 
+/// A start that was cut short leaves a copy beside a file with two names. The next start is not
+/// refused for it, in whatever order the folder lists them, and does not leave it there.
+#[test]
+#[ignore = "needs root in a container of its own"]
+fn a_copy_that_was_cut_short_does_not_stop_the_next_start() {
+    for owner in [0, APP] {
+        let folder = prepare();
+        folder.install("app", "", "cat \"$HOME\"/*/*.txt >\"$HOME/seen\"");
+        let home = folder.home("app");
+        fs::create_dir_all(&home).unwrap();
+        let file = |path: &Path, text: &str, user: u32| {
+            fs::write(path, text).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            chown(path, Some(user), Some(user)).unwrap();
+        };
+        // Many of them, as the order in which a folder is listed cannot be chosen.
+        for n in 0..20 {
+            let songs = home.join(format!("songs{n}"));
+            fs::create_dir(&songs).unwrap();
+            let copy = songs.join(".mogrix-copy");
+            // One made before the file and one after it.
+            if n % 2 == 0 {
+                file(&copy, "sco", owner);
+            }
+            file(&songs.join("a.txt"), "score", SHARED);
+            // The files of the last two have lost its other name since.
+            if n < 18 {
+                fs::hard_link(songs.join("a.txt"), folder.0.join(format!("other{n}"))).unwrap();
+            }
+            if n % 2 == 1 {
+                file(&copy, "sco", owner);
+            }
+            chown(&songs, Some(SHARED), Some(SHARED)).unwrap();
+        }
+        chown(&home, Some(SHARED), Some(SHARED)).unwrap();
+
+        let _launcher = Launcher::start(config(&folder));
+        let player = Player::ask_with(connect(&folder.socket()), "app", false, None, None);
+        player.expect_started();
+        assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(0))));
+        let seen = fs::read_to_string(home.join("seen")).unwrap();
+        assert_eq!(seen, "score".repeat(20));
+        for n in 0..20 {
+            let songs = home.join(format!("songs{n}"));
+            assert!(!songs.join(".mogrix-copy").exists(), "{n}");
+            assert_eq!(fs::metadata(songs.join("a.txt")).unwrap().uid(), APP, "{n}");
+        }
+    }
+}
+
 /// What one app leaves running is ended before the next, though that is another user.
 #[test]
 #[ignore = "needs root in a container of its own"]

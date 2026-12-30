@@ -122,6 +122,17 @@ pub(crate) fn own_folder(
     folder.sync_all()
 }
 
+/// What a copy is called until it takes the file's place.
+const COPY: &str = ".mogrix-copy";
+
+/// Removes the copy that one cut short has left at `path`, if any.
+fn remove_copy(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Puts a copy that is `user`'s in place of the file at `path`, whose other names keep it.
 fn own_copy(path: &Path, user: User) -> io::Result<()> {
     let mut from = OpenOptions::new()
@@ -129,11 +140,8 @@ fn own_copy(path: &Path, user: User) -> io::Result<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)?;
     let mode = from.metadata()?.permissions().mode() & 0o777;
-    let beside = path.with_file_name(".mogrix-copy");
-    match fs::remove_file(&beside) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
+    let beside = path.with_file_name(COPY);
+    remove_copy(&beside)?;
     let mut to = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -158,6 +166,11 @@ fn own_content(
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
+            // The folder may still list a copy that has taken its file's place since.
+            if entry.file_name() == COPY {
+                remove_copy(&entry.path())?;
+                continue;
+            }
             // Neither this nor `lchown` follows a link.
             let found = entry.metadata()?;
             if found.is_dir() {
