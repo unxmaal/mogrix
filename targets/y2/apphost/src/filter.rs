@@ -2,8 +2,9 @@
 //!
 //! Most of it needs rights that an app has not got. It is refused before that, so that a fault
 //! in the kernel's code behind it is out of reach too. An app that did not ask for the network
-//! cannot make a socket for it. The kernel keeps to this until the app and all it starts have
-//! ended.
+//! cannot make a socket for it, and none can make one for the system's own services: some, such
+//! as Bluetooth's, do as anyone says. The kernel keeps to this until the app and all it starts
+//! have ended.
 
 use std::ptr;
 
@@ -76,6 +77,9 @@ const NUMBER: u32 = 0;
 const MACHINE_OF_CALL: u32 = 4;
 /// The lower half of the first argument, on a little-endian machine.
 const FIRST_ARGUMENT: u32 = 16;
+const SECOND_ARGUMENT: u32 = 24;
+/// The part of a socket's type that is not a flag.
+const KIND_OF_SOCKET: u32 = 0xf;
 
 const LOAD: u32 = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
 const EQUAL: u32 = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
@@ -105,9 +109,16 @@ impl Filter {
         for &call in NEVER.iter().chain(OF_THIS_MACHINE) {
             filter.when(call as u32, refusal(libc::EPERM));
         }
+        // One end of a pair cannot be connected elsewhere, but of these two kinds it can.
+        filter.jump(EQUAL, libc::SYS_socketpair as u32, 0, 7);
+        filter.add(LOAD, SECOND_ARGUMENT);
+        filter.add(libc::BPF_ALU | libc::BPF_AND | libc::BPF_K, KIND_OF_SOCKET);
+        for kind in [libc::SOCK_DGRAM, libc::SOCK_RAW] {
+            filter.when(kind as u32, refusal(libc::EACCES));
+        }
+        filter.add(ANSWER, libc::SECCOMP_RET_ALLOW);
         filter.unless(libc::SYS_socket as u32, libc::SECCOMP_RET_ALLOW);
         filter.add(LOAD, FIRST_ARGUMENT);
-        filter.when(libc::AF_UNIX as u32, libc::SECCOMP_RET_ALLOW);
         if network {
             // The last tells which addresses there are, for names to be looked up.
             for family in [libc::AF_INET, libc::AF_INET6, libc::AF_NETLINK] {

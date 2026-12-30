@@ -894,7 +894,8 @@ fn an_app_gets_on_the_network_only_if_it_asked() {
         let calls = calls_of(&folder, network);
         let asked = if network { 0 } else { libc::EACCES };
         for (name, expected) in [
-            ("socket-unix", 0),
+            // The system's own services. An app is handed all that it talks to.
+            ("socket-unix", libc::EACCES),
             ("socket-inet", asked),
             ("socket-inet6", asked),
             // Which addresses there are, for names to be looked up.
@@ -902,6 +903,12 @@ fn an_app_gets_on_the_network_only_if_it_asked() {
             // Everything on the wire, and other radios.
             ("socket-packet", libc::EACCES),
             ("socket-bluetooth", libc::EACCES),
+            // Between an app's own processes: allowed, but there is no room for the answer.
+            ("socket-pair-stream", libc::EFAULT),
+            ("socket-pair-seqpacket", libc::EFAULT),
+            // These could send to a service all the same.
+            ("socket-pair-dgram", libc::EACCES),
+            ("socket-pair-raw", libc::EACCES),
         ] {
             let found = calls.iter().find(|(found, _)| found == name).unwrap();
             assert_eq!(found.1, expected, "{name}, network {network}");

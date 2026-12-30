@@ -549,6 +549,19 @@ fn calls() -> io::Result<()> {
             [family as libc::c_long, kind as libc::c_long],
         );
     }
+    for (name, kind) in [
+        ("stream", libc::SOCK_STREAM),
+        ("seqpacket", libc::SOCK_SEQPACKET),
+        ("dgram", libc::SOCK_DGRAM | libc::SOCK_CLOEXEC),
+        ("raw", libc::SOCK_RAW),
+    ] {
+        // With nowhere to put the two.
+        ask(
+            &format!("socket-pair-{name}"),
+            libc::SYS_socketpair,
+            [libc::AF_UNIX as libc::c_long, kind as libc::c_long],
+        );
+    }
     for (name, call, first) in [
         // Of a process that is not there.
         ("ptrace", libc::SYS_ptrace, 16),
