@@ -57,11 +57,20 @@ fn app_runs_as_user_990_and_nothing_more() {
     let Some(folder) = as_root("app_runs_as_user_990_and_nothing_more") else {
         return;
     };
+    // As the microphone on the player: root's, for the sound group, which the host is in here.
+    const SOUND: u32 = 29;
+    let microphone = folder.join("pcmC0D3c");
+    fs::write(&microphone, "voice").unwrap();
+    chown(&microphone, Some(0), Some(SOUND)).unwrap();
+    fs::set_permissions(&microphone, fs::Permissions::from_mode(0o660)).unwrap();
     // SAFETY: setgroups reads one group from the array.
-    assert_eq!(unsafe { libc::setgroups(1, [27].as_ptr()) }, 0);
+    assert_eq!(unsafe { libc::setgroups(1, [SOUND].as_ptr()) }, 0);
     let script = "cat /proc/self/status >\"$HOME/status\"; \
-                  touch \"$HOME/../escaped\" 2>/dev/null; exit 0";
-    let mut app = spawn(spec(&folder, Path::new("/bin/sh"), &["-c", script])).unwrap();
+                  touch \"$HOME/../escaped\" 2>/dev/null; \
+                  test -e \"$1\" && echo there >\"$HOME/heard\"; \
+                  cat \"$1\" >>\"$HOME/heard\" 2>/dev/null; exit 0";
+    let args = ["-c", script, "app", microphone.to_str().unwrap()];
+    let mut app = spawn(spec(&folder, Path::new("/bin/sh"), &args)).unwrap();
     assert_eq!(finish(&mut app).code(), Some(0));
 
     let status = fs::read_to_string(folder.join("state/status")).unwrap();
@@ -79,6 +88,8 @@ fn app_runs_as_user_990_and_nothing_more() {
         assert_eq!(field(set), ["0000000000000000"], "{set}");
     }
     assert_eq!(field("NoNewPrivs:"), ["1"]);
+    let heard = fs::read_to_string(folder.join("state/heard")).unwrap();
+    assert_eq!(heard, "there\n", "it opened the microphone");
     assert!(
         !folder.join("escaped").exists(),
         "it wrote outside its folder"

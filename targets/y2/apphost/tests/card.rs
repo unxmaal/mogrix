@@ -157,6 +157,44 @@ fn what_cannot_be_listed_is_counted() {
 }
 
 #[test]
+fn voice_memos_are_the_owners_alone() {
+    let folder = Folder::new();
+    fs::create_dir_all(folder.at("Voice Memos/old")).unwrap();
+    fs::create_dir_all(folder.at("Album/Voice Memos")).unwrap();
+    for name in [
+        "Voice Memos/1.wav",
+        "Voice Memos/old/2.wav",
+        "Album/Voice Memos/3.wav",
+    ] {
+        fs::write(folder.at(name), "voice").unwrap();
+    }
+    let card = folder.card();
+    let top = page(&card, "", "").unwrap();
+    assert_eq!((names(&top), top.left_out), (vec!["Album"], 0));
+    for path in ["Voice Memos", "Voice Memos/old"] {
+        assert_eq!(page(&card, path, ""), Err(Trouble::NotFound), "{path}");
+    }
+    for path in ["Voice Memos", "Voice Memos/1.wav", "Voice Memos/old/2.wav"] {
+        assert_eq!(card.open(path).unwrap_err(), Trouble::NotFound, "{path}");
+    }
+    // The player records at the top of the card alone.
+    assert!(card.open("Album/Voice Memos/3.wav").is_ok());
+}
+
+#[test]
+fn the_folder_of_the_memos_is_known_by_any_name() {
+    // FAT finds a folder by its short name and in any case too. Here a second name for the
+    // same thing has to do, and a folder cannot have one.
+    let folder = Folder::new();
+    fs::write(folder.at("Voice Memos"), "voice").unwrap();
+    fs::hard_link(folder.at("Voice Memos"), folder.at("VOICEM~1")).unwrap();
+    fs::write(folder.at("other"), "").unwrap();
+    let card = folder.card();
+    assert_eq!(card.open("VOICEM~1").unwrap_err(), Trouble::NotFound);
+    assert_eq!(names(&page(&card, "", "").unwrap()), ["other"]);
+}
+
+#[test]
 fn a_file_is_open_for_reading_alone() {
     let folder = Folder::new();
     fs::create_dir_all(folder.at("1/2/3/4/5/6/7")).unwrap();

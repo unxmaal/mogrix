@@ -6,7 +6,7 @@
 
 use crate::sys;
 use std::collections::BTreeSet;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
@@ -17,6 +17,10 @@ use std::path::PathBuf;
 pub const MAX_ENTRIES: usize = 1000;
 /// The most parts of a path.
 pub const MAX_PARTS: usize = 8;
+
+/// At the top of the card: what the owner recorded with the player's microphone. No app is
+/// given it, nor told of it.
+const MEMOS: &CStr = c"Voice Memos";
 
 /// The card that is there now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +93,12 @@ impl Card {
         if about.kind != libc::S_IFDIR {
             return Err(Trouble::NotAFolder);
         }
+        let memos = if path.is_empty() {
+            memos(&folder)?
+        } else {
+            None
+        };
+        let hidden = memos.as_ref().map(|(_, number)| *number);
         let mut page = Page::default();
         let mut after = after.to_owned();
         loop {
@@ -99,7 +109,7 @@ impl Card {
                 if !wanted() {
                     return Err(Trouble::NoCard);
                 }
-                if let Some(entry) = entry(&folder, about.mount, &name)? {
+                if let Some(entry) = entry(&folder, about.mount, hidden, &name)? {
                     if !fits(&entry) {
                         page.more = true;
                         return Ok(page);
@@ -128,7 +138,7 @@ impl Card {
     }
 
     fn place(&self, path: &str) -> Result<(OwnedFd, sys::About), Trouble> {
-        let path = plain(path)?;
+        let (first, rest) = plain(path)?;
         let root = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -141,23 +151,47 @@ impl Card {
         if self.mount.is_some_and(|wanted| wanted != mount) {
             return Err(Trouble::NoCard);
         }
-        let place = sys::place_below(root.as_fd(), &path).map_err(trouble)?;
+        let top = sys::place_below(root.as_fd(), &first).map_err(trouble)?;
+        let about = sys::about(top.as_fd(), c"").map_err(trouble)?;
+        if memos(&root)?.is_some_and(|(_, number)| number == about.number) {
+            return Err(Trouble::NotFound);
+        }
+        let Some(rest) = rest else {
+            return Ok((top, about));
+        };
+        let place = sys::place_below(top.as_fd(), &rest).map_err(trouble)?;
         let about = sys::about(place.as_fd(), c"").map_err(trouble)?;
         Ok((place, about))
     }
 }
 
-/// The path, if it is empty or made of plain parts.
-fn plain(path: &str) -> Result<CString, Trouble> {
+/// The folder of the memos on the card with this top, and its number. FAT finds it in any case
+/// and by a short name too, so it is told by its number, which holds while it is held.
+fn memos(top: &impl AsFd) -> Result<Option<(OwnedFd, u64)>, Trouble> {
+    let place = match sys::place_below(top.as_fd(), MEMOS).map_err(trouble) {
+        Err(Trouble::NotFound) => return Ok(None),
+        place => place?,
+    };
+    let number = sys::about(place.as_fd(), c"").map_err(trouble)?.number;
+    Ok(Some((place, number)))
+}
+
+/// The first part of the path and the others, if it is empty or made of plain parts.
+fn plain(path: &str) -> Result<(CString, Option<CString>), Trouble> {
     if path.is_empty() {
-        return Ok(c".".to_owned());
+        return Ok((c".".to_owned(), None));
     }
     let parts = path.split('/');
     let bad = |part: &str| matches!(part, "" | "." | "..");
     if parts.clone().count() > MAX_PARTS || parts.clone().any(bad) {
         return Err(Trouble::BadRequest);
     }
-    CString::new(path).map_err(|_| Trouble::BadRequest)
+    let text = |part: &str| CString::new(part).map_err(|_| Trouble::BadRequest);
+    let (first, rest) = match path.split_once('/') {
+        Some((first, rest)) => (first, Some(rest)),
+        None => (path, None),
+    };
+    Ok((text(first)?, rest.map(text).transpose()?))
 }
 
 /// Where the system shows what is at this place, to open that and nothing else.
@@ -216,8 +250,14 @@ fn names(
     Ok((names, left_out))
 }
 
-/// `None` if it has gone or changed since, or another mount is there.
-fn entry(folder: &OwnedFd, mount: u64, name: &str) -> Result<Option<Entry>, Trouble> {
+/// `None` if it has gone or changed since, another mount is there, or it has the number that
+/// is `hidden`.
+fn entry(
+    folder: &OwnedFd,
+    mount: u64,
+    hidden: Option<u64>,
+    name: &str,
+) -> Result<Option<Entry>, Trouble> {
     let path = CString::new(name).map_err(|_| Trouble::Io)?;
     let about = match sys::about(folder.as_fd(), &path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -228,7 +268,8 @@ fn entry(folder: &OwnedFd, mount: u64, name: &str) -> Result<Option<Entry>, Trou
         libc::S_IFREG => (Kind::File, about.size),
         _ => return Ok(None),
     };
-    Ok((about.mount == mount).then(|| Entry {
+    let shown = about.mount == mount && Some(about.number) != hidden;
+    Ok(shown.then(|| Entry {
         name: name.to_owned(),
         kind,
         size,

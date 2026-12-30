@@ -33,6 +33,9 @@ since 1970. The list is ordered by the bytes of the names. If `more` is true, as
 again with the last name you got as `after`. `left_out` counts what is never listed:
 names that are not UTF-8, links and the like. It is missing if there are none.
 
+The folder `Voice Memos` at the top of the card holds what the owner recorded. It is never
+listed or counted, and asking for it or anything in it is `not_found`.
+
 **Open a file.** The answer brings an open file with it (`SCM_RIGHTS`, so use
 `recvmsg`). It is yours: read it, seek in it, close it. It can be larger than 4 GiB,
 so use 64-bit offsets. An app can have 256 files open, all its others included.
