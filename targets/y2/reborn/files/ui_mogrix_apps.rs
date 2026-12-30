@@ -388,7 +388,9 @@ pub(crate) fn draw(ui: &Ui, m: &AppModel) -> Option<Canvas> {
         c.rect(0., 0., WIDTH, HEIGHT, 0x0000_00FF);
         let (x, y) = (WIDTH / 2., HEIGHT / 2.);
         let name = ui.apps.running.as_deref().filter(|_| ui.apps.preparing);
-        let line = name.map_or("Starting…".to_owned(), |name| format!("Preparing {name}…"));
+        let line = name.map_or("Starting…".to_owned(), |name| {
+            format!("Preparing {name}…")
+        });
         c.text_mid_center(x, y, &line, Face::S13, color::MUTED);
     }
     Some(c)
