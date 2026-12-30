@@ -1023,6 +1023,7 @@ fn an_alarm_rings_over_an_app_that_plays() {
         let tone = rig.rings(bell);
         assert_eq!(tone.lock().unwrap().began, [(1, false)], "{at:?}: both");
         assert!(!rig.reborn.rt.model.screen_off, "{at:?}: it stays dark");
+        assert_eq!(rig.notice(), "", "{bell:?}");
         rig.until_quiets(1);
         rig.assert_silent("under the alarm");
         assert_eq!(rig.reborn.rt.model.screen, Screen::AppRunning);
