@@ -89,6 +89,11 @@ add_files:
     to: app/reborn/src/app_files.rs
   - from: files/app_files_tests.rs
     to: app/reborn/src/app_files_tests.rs
+  # What is near, for an app that may see it.
+  - from: files/app_near.rs
+    to: app/reborn/src/app_near.rs
+  - from: files/app_near_tests.rs
+    to: app/reborn/src/app_near_tests.rs
   # Apps that the launcher starts (IAK5).
   - from: files/app_launcher_tests.rs
     to: app/reborn/src/app_launcher_tests.rs
@@ -1107,6 +1112,7 @@ text_replacements:
       mod app_sound;
     replace: |
       mod app_manager;
+      mod app_near;
       mod app_party;
       mod app_sound;
     expected_count: 1

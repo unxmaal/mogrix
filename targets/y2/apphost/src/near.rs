@@ -455,14 +455,25 @@ impl Senders {
         rows.into_iter()
             .map(|(id, row)| {
                 let age = now.saturating_duration_since(row.heard).as_secs();
-                let mut value = json!({"id": id, "name": row.name, "dbm": row.dbm, "age": age});
-                if let Some((band, channel)) = row.mhz.and_then(place) {
-                    value["band"] = band.into();
-                    value["channel"] = channel.into();
-                }
-                value
+                let place = match row.mhz.and_then(place) {
+                    Some((band, channel)) => json!({"band": band, "channel": channel}),
+                    None => json!({}),
+                };
+                let row = json!({"id": id, "name": row.name, "dbm": row.dbm, "age": age});
+                joined(row, place)
             })
             .collect()
+    }
+}
+
+/// Two objects as one.
+fn joined(one: Value, other: Value) -> Value {
+    match (one, other) {
+        (Value::Object(mut one), Value::Object(other)) => {
+            one.extend(other);
+            Value::Object(one)
+        }
+        (one, _) => one,
     }
 }
 

@@ -13,6 +13,9 @@
 //! opens the first 40 files and holds them until the card goes. What it sees is
 //! in `$HOME/card`. `keeps` is the same but never lets go of a card.
 //!
+//! `near` does as `good` does, sends the other arguments to the socket for what
+//! is near, a message each, and writes what it is told there to `$HOME/near`.
+//!
 //! `report` writes what it was started with to `$HOME/report`, puts 1, 2, 3 at
 //! the start of buffer 0, sends HELLO and exits 0. If it was handed a document,
 //! what is still to be read of it goes to `$HOME/document`.
@@ -65,6 +68,7 @@ enum Mode {
     Sound,
     Reads,
     Keeps,
+    Near,
     Calls,
 }
 
@@ -85,6 +89,7 @@ impl Mode {
             "sound" => Mode::Sound,
             "reads" => Mode::Reads,
             "keeps" => Mode::Keeps,
+            "near" => Mode::Near,
             "calls" => Mode::Calls,
             _ => return None,
         })
@@ -405,6 +410,25 @@ fn start_reading(home: &Path, keeps: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Asks what is near on a thread of its own, which the process ends with.
+fn start_looking(home: &Path) -> io::Result<()> {
+    let socket = AppSocket::new(inherited_fd("MOGRIX_NEAR_FD")?);
+    let mut log = File::create(home.join("near"))?;
+    for message in std::env::args().skip(2) {
+        socket.send(message.as_bytes())?;
+    }
+    thread::Builder::new().spawn(move || {
+        let mut bytes = vec![0; MAX_MESSAGE];
+        while let Ok(length @ 1..) = socket.receive(&mut bytes) {
+            let told = bytes.get(..length).unwrap_or_default();
+            if log.write_all(&[told, b"\n"].concat()).is_err() {
+                return;
+            }
+        }
+    })?;
+    Ok(())
+}
+
 /// Reads host messages until CLOSE or until the host hangs up.
 fn serve(
     mode: Mode,
@@ -510,6 +534,9 @@ fn run(mode: Mode) -> io::Result<()> {
     if matches!(mode, Mode::Reads | Mode::Keeps) {
         start_reading(&home, mode == Mode::Keeps)?;
     }
+    if mode == Mode::Near {
+        start_looking(&home)?;
+    }
     serve(
         mode,
         &socket,
@@ -590,7 +617,7 @@ fn calls() -> io::Result<()> {
 fn main() -> ExitCode {
     let Some(mode) = std::env::args().nth(1).and_then(|name| Mode::parse(&name)) else {
         eprintln!(
-            "usage: mogrix-testapp good|crash|freeze|badmsg|nohello|fork|reuse|early|badbuffer|badversion|report|sound|reads|keeps|calls"
+            "usage: mogrix-testapp good|crash|freeze|badmsg|nohello|fork|reuse|early|badbuffer|badversion|report|sound|reads|keeps|near|calls"
         );
         return ExitCode::from(2);
     };

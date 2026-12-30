@@ -19,6 +19,8 @@ use mogrix_apphost::catalog::{self, Installed};
 use mogrix_apphost::fsys;
 use mogrix_apphost::inbox::{Trust, Waiting, STORAGE};
 use mogrix_apphost::keyfile;
+use mogrix_apphost::manifest::Near as Sees;
+use mogrix_apphost::near::Near;
 use mogrix_apphost::session::{Event, Key, Reason, Session};
 use mogrix_apphost::spawn::{Document, SpawnSpec, User};
 use mogrix_apphost::wire;
@@ -150,6 +152,8 @@ pub(crate) struct Running {
     /// What it has of the SD card, if it may read that.
     pub(crate) card: Option<CardAccess>,
     pub(crate) session: Session,
+    /// What it may see near the player.
+    pub(crate) sees: Sees,
     /// When the newest picture came.
     taken: Option<Instant>,
     /// The renderer does not have the newest picture.
@@ -281,6 +285,8 @@ pub(crate) struct AppManager {
     input: AppInput,
     pub(crate) installer: Installer,
     pub(crate) documents: Finder,
+    /// What the running app is told of what is near. It holds the radios until it is ended.
+    pub(crate) near: Option<Near>,
     /// The card as last seen in Reborn's sources.
     pub(crate) card: Option<Source>,
     /// What our party is told of the running app.
@@ -339,6 +345,7 @@ impl AppManager {
         AppManager {
             installer: Installer::new(Places::new(root.clone(), key, Vec::new())),
             documents: Finder::default(),
+            near: None,
             card: None,
             root,
             user,
@@ -457,6 +464,7 @@ impl AppManager {
         now: Instant,
     ) -> Change {
         let (document, origin) = document.map(|d| (d.document, d.origin)).unzip();
+        let sees = app.manifest.near;
         let (id, name) = (app.manifest.id.clone(), app.manifest.name.clone());
         match self.start(app, document, now) {
             Ok((session, player)) => {
@@ -474,6 +482,7 @@ impl AppManager {
                     desk,
                     card: None,
                     session,
+                    sees,
                     taken: None,
                     unpainted: false,
                     broken: false,
@@ -1243,6 +1252,8 @@ impl AppManager {
         let interval = card
             .and_then(|card| card.rest(now))
             .map_or(interval, |rest| interval.min(rest));
+        let near = self.near.as_ref().and_then(|near| near.rest(now));
+        let interval = near.map_or(interval, |rest| interval.min(rest));
         let rest = running.rest(now);
         if rest.is_zero() {
             (interval, Some(running.session.fd()))
@@ -1444,6 +1455,7 @@ impl Runtime {
         if self.apps.pass(ui, m, now, paint, &self.log) {
             self.dirty.mark_render();
         }
+        self.app_near_pass(now);
         if self.apps.media_pressed() {
             self.app_needs_wifi(now);
         }
@@ -1693,6 +1705,10 @@ mod documents_tests;
 #[cfg(test)]
 #[path = "app_files_tests.rs"]
 mod files_tests;
+
+#[cfg(test)]
+#[path = "app_near_tests.rs"]
+mod app_near_tests;
 
 #[cfg(test)]
 #[path = "app_loop_tests.rs"]
