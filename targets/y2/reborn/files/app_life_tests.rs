@@ -339,7 +339,9 @@ fn assert_in_order(source: &str, function: &str, steps: &[&str]) {
 fn life_hooks_are_applied() {
     let idle = include_str!("runtime/idle.rs");
     let quiet = "&& self.boot_fade == 0 && !self.apps.app_open() }";
-    assert_in_order(idle, "fn dark_and_quiet(", &[quiet]);
+    assert_in_order(idle, "fn dark_at_rest(", &[quiet]);
+    let rest = "bool { self.dark_at_rest() && !self.audible() }";
+    assert_in_order(idle, "fn dark_and_quiet(", &[rest]);
 
     // Only once the sleep is certain, and before the answer.
     let steps = [
