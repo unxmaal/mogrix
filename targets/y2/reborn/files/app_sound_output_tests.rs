@@ -889,9 +889,27 @@ impl Drop for ToneSink {
     }
 }
 
+/// What rings over an app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bell {
+    Timer,
+    Alarm,
+    /// One that is to play a song.
+    SongAlarm,
+}
+
+const BELLS: [Bell; 2] = [Bell::Timer, Bell::Alarm];
+/// 29 December 2026, 20:00 UTC.
+const EVENING: i64 = 1_798_574_400;
+
 impl Rig {
     /// The owner's timer ends now, and its tone has begun.
     fn timer_ends(&mut self) -> Arc<Mutex<Tone>> {
+        self.rings(Bell::Timer)
+    }
+
+    /// It rings now, and its tone has begun.
+    fn rings(&mut self, bell: Bell) -> Arc<Mutex<Tone>> {
         let tone = Arc::new(Mutex::new(Tone::default()));
         let (seen, sinks) = (Arc::clone(&tone), Arc::clone(&self.sinks));
         let rt = &mut self.reborn.rt;
@@ -904,8 +922,28 @@ impl Rig {
                 sinks: Arc::clone(&sinks),
             }) as Box<dyn AudioSink>)
         });
-        rt.ui.clocks.timer = Some(reborn_core::stopwatch::Timer::new(5, 0));
-        rt.clocks_at(300_000);
+        if bell == Bell::Timer {
+            rt.ui.clocks.timer = Some(reborn_core::stopwatch::Timer::new(5, 0));
+            rt.clocks_at(300_000);
+        } else {
+            rt.listening.alarm.set_chip = Arc::new(|_| Ok(()));
+            rt.model.settings.time_zone = "UTC".into();
+            rt.model.alarms.clock_set = true;
+            let mut alarm = reborn_core::alarms::Alarm::new(20, 1);
+            if bell == Bell::SongAlarm {
+                let song = &rt.model.library.tracks[1];
+                alarm.sound = reborn_core::alarms::Sound::Song {
+                    path: song.path.to_string_lossy().into_owned(),
+                    title: song.title.clone(),
+                };
+            }
+            rt.model.alarms.put(None, alarm, EVENING);
+            for now in [EVENING, EVENING + 60] {
+                rt.ui.clock_fixed = Some(now);
+                rt.alarms_tick();
+            }
+            assert!(rt.ui.alarm_rings());
+        }
         assert!(rt.ui.timer_rings());
         self.ringing_until("the tone", |_| !tone.lock().unwrap().began.is_empty());
         assert_eq!(tone.lock().unwrap().began.len(), 1);
@@ -916,6 +954,7 @@ impl Rig {
         let end = Instant::now() + LIMIT;
         while !done(self) {
             assert!(Instant::now() < end, "timed out waiting for {what}");
+            self.reborn.rt.alarms_tick();
             self.reborn.rt.ring_tick();
             self.reborn.pass();
             std::thread::sleep(MS);
@@ -923,9 +962,7 @@ impl Rig {
     }
 
     fn until_no_ring(&mut self) {
-        self.ringing_until("the end of the tone", |rig| {
-            rig.reborn.rt.listening.ring.is_none()
-        });
+        self.ringing_until("the end of the tone", |rig| !rig.reborn.rt.ringing());
     }
 
     /// A button, as the main loop handles it. `None`: the app and we get nothing of it.
@@ -972,6 +1009,41 @@ fn the_timer_ends_over_an_app_that_plays() {
     }
 }
 
+#[test]
+fn an_alarm_rings_over_an_app_that_plays() {
+    // No song plays while an app has the sound: then it is the tone.
+    for (at, bell, dark) in [
+        (At::Bluetooth, Bell::Alarm, false),
+        (At::Headphones, Bell::Alarm, true),
+        (At::Speaker, Bell::Alarm, false),
+        (At::Bluetooth, Bell::SongAlarm, true),
+    ] {
+        let mut rig = Rig::heard(at);
+        rig.reborn.rt.model.screen_off = dark;
+        let tone = rig.rings(bell);
+        assert_eq!(tone.lock().unwrap().began, [(1, false)], "{at:?}: both");
+        assert!(!rig.reborn.rt.model.screen_off, "{at:?}: it stays dark");
+        rig.until_quiets(1);
+        rig.assert_silent("under the alarm");
+        assert_eq!(rig.reborn.rt.model.screen, Screen::AppRunning);
+
+        // Held, Select stops it, and none of that is the app's.
+        for input in [
+            NormalizedInput::Press,
+            NormalizedInput::LongPress,
+            NormalizedInput::Release,
+        ] {
+            assert_eq!(rig.button(input(PhysicalControl::Select)), None);
+        }
+        assert!(!rig.reborn.rt.ui.alarm_rings());
+        rig.until_no_ring();
+        rig.assert_silent("after the alarm");
+        assert_eq!((rig.quiets(), rig.keys()), (1, vec![]));
+        rig.play_key();
+        rig.until_heard(2, at);
+    }
+}
+
 /// Else the app's picture stays and looks frozen.
 #[test]
 fn a_press_that_the_lock_refuses_says_so_over_an_app_that_plays() {
@@ -999,14 +1071,16 @@ fn a_press_that_the_lock_refuses_says_so_over_an_app_that_plays() {
 }
 
 #[test]
-fn no_way_leads_a_key_to_the_app_while_the_timer_rings() {
+fn no_way_leads_a_key_to_the_app_while_it_rings() {
     type Way = fn(&mut Rig);
+    const WHEEL: &str = "the wheel";
     let ways: [(&str, bool, Way); 6] = [
         ("Play/Pause", false, |rig| {
             let press = NormalizedInput::Press(PhysicalControl::PlayPause);
             assert_eq!(rig.button(press), None);
         }),
-        ("the wheel", false, |rig| {
+        // A turn in half sleep answers no alarm.
+        (WHEEL, false, |rig| {
             assert_eq!(rig.button(NormalizedInput::WheelClockwise(1)), None);
         }),
         ("the headphones", false, |rig| {
@@ -1023,42 +1097,48 @@ fn no_way_leads_a_key_to_the_app_while_the_timer_rings() {
             assert!(rig.reborn.rt.app_action(Action::NextTrack));
         }),
     ];
-    for (what, rings, press) in ways {
+    for ((what, rings, press), bell) in ways.into_iter().flat_map(|way| BELLS.map(|b| (way, b))) {
         let mut rig = Rig::heard(At::Headphones);
-        rig.timer_ends();
+        rig.rings(bell);
         press(&mut rig);
-        assert_eq!(rig.reborn.rt.ui.timer_rings(), rings, "{what}");
+        let rings = rings || (what, bell) == (WHEEL, Bell::Alarm);
+        assert_eq!(rig.reborn.rt.ui.timer_rings(), rings, "{what}, {bell:?}");
         rig.assert_silent(what);
-        assert_eq!(rig.keys(), Vec::<String>::new(), "{what}");
+        assert_eq!(rig.keys(), Vec::<String>::new(), "{what}, {bell:?}");
     }
 }
 
 #[test]
 fn a_key_after_the_alert_waits_for_the_end_of_the_tone() {
-    let mut rig = Rig::heard(At::Bluetooth);
-    let tone = rig.timer_ends();
-    assert!(rig.reborn.rt.silence_timer());
-    // The tone is still in the output, which takes a while to close.
-    rig.play_key();
-    rig.ringing_until("the app's sound", |rig| rig.sinks().len() > 1);
-    assert_eq!(tone.lock().unwrap().ended, [1], "both at once");
-    rig.until_heard(2, At::Bluetooth);
-    assert_eq!(rig.notice(), "");
+    for bell in BELLS {
+        let mut rig = Rig::heard(At::Bluetooth);
+        let tone = rig.rings(bell);
+        assert!(rig.reborn.rt.silence_timer());
+        let notice = rig.notice().to_owned();
+        assert_eq!(notice.is_empty(), bell == Bell::Timer, "{notice}");
+        // The tone is still in the output, which takes a while to close.
+        rig.play_key();
+        rig.ringing_until("the app's sound", |rig| rig.sinks().len() > 1);
+        assert_eq!(tone.lock().unwrap().ended, [1], "{bell:?}: both at once");
+        rig.until_heard(2, At::Bluetooth);
+        assert_eq!(rig.notice(), notice);
+    }
 }
 
 #[test]
-fn a_key_that_is_down_when_the_timer_ends_comes_up() {
-    for (control, key) in [
-        (PhysicalControl::Select, 1),
-        (PhysicalControl::PlayPause, 3),
-        (PhysicalControl::Next, 4),
+fn a_key_that_is_down_when_it_rings_comes_up() {
+    for (control, key, bell) in [
+        (PhysicalControl::Select, 1, Bell::Timer),
+        (PhysicalControl::Select, 1, Bell::Alarm),
+        (PhysicalControl::PlayPause, 3, Bell::Timer),
+        (PhysicalControl::Next, 4, Bell::Alarm),
     ] {
         let mut rig = Rig::new(Reborn::new(), At::Headphones);
         rig.reborn.started(true, SILENT);
         rig.reborn.until("a picture", |r| r.rt.ui.apps.has_frame);
         let nothing = Some(Vec::new());
         assert_eq!(rig.button(NormalizedInput::Press(control)), nothing);
-        rig.timer_ends();
+        rig.rings(bell);
         assert_eq!(rig.button(NormalizedInput::Release(control)), nothing);
         assert!(rig.reborn.rt.ui.timer_rings(), "{control:?} closed it");
         let both = [format!("KEY {key} 1"), format!("KEY {key} 0")];
