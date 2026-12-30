@@ -71,7 +71,7 @@ pub struct Remove {
 /// `SOCK_SEQPACKET` socket pair, the frame memory, the write end of the sound
 /// pipe if `sound`, the key file open for reading if `key`, the document open for
 /// reading alone if `document`, and the app's end of another such socket pair if
-/// `reads`.
+/// `reads`, and of one more if `near`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Start {
@@ -84,6 +84,9 @@ pub struct Start {
     /// The app is to read the SD card.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads: bool,
+    /// The app is to see what is near.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub near: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,8 +158,8 @@ pub enum Reason {
     Busy,
     /// No such app is installed whole, or there is nothing to remove.
     NoSuchApp,
-    /// Sound, a key, a document or the SD card, which the app's manifest does not
-    /// have, or no sound or card for one that has it.
+    /// Sound, a key, a document, the SD card or what is near, which the app's manifest does not
+    /// have, or none of sound, card and what is near for one that has it.
     NotInManifest,
     /// Processes of an earlier app cannot be ended.
     Leftovers,
@@ -256,6 +259,8 @@ pub struct Handed {
     pub document: Option<File>,
     /// The socket for the SD card.
     pub files: Option<OwnedFd>,
+    /// The socket for what is near.
+    pub near: Option<OwnedFd>,
 }
 
 impl Handed {
@@ -264,7 +269,8 @@ impl Handed {
             + usize::from(start.sound)
             + usize::from(start.key)
             + usize::from(start.document.is_some())
-            + usize::from(start.reads);
+            + usize::from(start.reads)
+            + usize::from(start.near);
         let mut files = counted(files, wanted)?;
         let mut next = || files.next().ok_or_else(|| miscounted(0, wanted));
         let socket = next()?;
@@ -274,6 +280,7 @@ impl Handed {
         let document = start.document.is_some().then(&mut next).transpose()?;
         let document = document.map(File::from);
         let card = start.reads.then(&mut next).transpose()?;
+        let near = start.near.then(&mut next).transpose()?;
 
         must(
             sys::is_pair_end(socket.as_fd()),
@@ -307,6 +314,12 @@ impl Handed {
                 "the socket for the card is not an end of a packet socket pair",
             )?;
         }
+        if let Some(near) = &near {
+            must(
+                sys::is_pair_end(near.as_fd()),
+                "the socket for what is near is not an end of a packet socket pair",
+            )?;
+        }
         Ok(Handed {
             socket,
             frame,
@@ -314,6 +327,7 @@ impl Handed {
             key,
             document,
             files: card,
+            near,
         })
     }
 }

@@ -77,6 +77,7 @@ fn spec_for(folder: &Path, program: &str, args: &[&str]) -> SpawnSpec {
         max_processes: None,
         sound: false,
         reads: false,
+        near: false,
         network: false,
         document: None,
     }
@@ -841,6 +842,33 @@ fn a_socket_for_the_card_is_the_last_file() {
         let report: Vec<String> = report.lines().map(str::to_owned).collect();
         assert_only_files_0_to_4(&report, &folder.0);
         assert!(!report.iter().any(|line| line.contains("MOGRIX_FILES")));
+    }
+}
+
+#[test]
+fn a_socket_for_what_is_near_comes_after_that_for_the_card() {
+    for (reads, number) in [(false, "5"), (true, "6")] {
+        let folder = Folder::new();
+        let mut spec = testapp(&folder.0);
+        spec.reads = reads;
+        spec.near = true;
+        let mut app = spawn(spec).unwrap();
+        let near = app.take_near().expect("no socket for what is near");
+        assert!(app.take_near().is_none());
+        assert_eq!(app.take_files().is_some(), reads);
+        finish_with_0(&mut app, &folder);
+        // Another test that is just starting a program may have a copy for a moment.
+        until("the socket's end", || {
+            let over = mogrix_apphost::sys::hung_up(near.as_fd()).unwrap();
+            over.then_some(())
+        });
+        let report = folder.read("report");
+        let report: Vec<String> = report.lines().map(str::to_owned).collect();
+        let open = files_of(&report);
+        let last: usize = number.parse().unwrap();
+        assert_eq!(open.len(), last + 1, "{open:?}");
+        assert!(open[number].starts_with("socket:") && open[number] != open["3"]);
+        assert_eq!(value_of_env(&report, "MOGRIX_NEAR_FD"), number);
     }
 }
 

@@ -30,6 +30,17 @@ pub struct User {
     pub gid: u32,
 }
 
+/// What an app is given besides its socket and the frame memory.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Gives {
+    /// A pipe for its sound.
+    pub sound: bool,
+    /// A socket for the SD card.
+    pub reads: bool,
+    /// A socket for what is near.
+    pub near: bool,
+}
+
 /// What to start and where.
 #[derive(Debug, Clone)]
 pub struct SpawnSpec {
@@ -51,12 +62,25 @@ pub struct SpawnSpec {
     /// `MOGRIX_SOUND_FD` names: S16LE, stereo, 44100 Hz, no header.
     pub sound: bool,
     /// The app is given a socket to ask for files on the SD card, as its last
-    /// descriptor, which `MOGRIX_FILES_FD` names. `files` tells what is said.
+    /// descriptor but that for `near`, which `MOGRIX_FILES_FD` names. `files` tells what is said.
     pub reads: bool,
+    /// The app is given a socket to ask what is near, as its last descriptor, which
+    /// `MOGRIX_NEAR_FD` names.
+    pub near: bool,
     /// The app may use the network.
     pub network: bool,
     /// The file the app is handed as descriptor 5, or 6 with sound, which `MOGRIX_DOCUMENT_FD` says. `MOGRIX_DOCUMENT_NAME` has its name.
     pub document: Option<Document>,
+}
+
+impl SpawnSpec {
+    fn gives(&self) -> Gives {
+        Gives {
+            sound: self.sound,
+            reads: self.reads,
+            near: self.near,
+        }
+    }
 }
 
 /// A file that an app is handed, open for reading alone. Whether its manifest has
@@ -81,6 +105,8 @@ pub struct Ends<'a> {
     pub sound: Option<BorrowedFd<'a>>,
     /// The socket for the SD card, exactly if the app reads it.
     pub files: Option<BorrowedFd<'a>>,
+    /// The socket for what is near, exactly if the app sees that.
+    pub near: Option<BorrowedFd<'a>>,
 }
 
 /// The host's ends of the same.
@@ -90,6 +116,7 @@ pub(crate) struct HostEnds {
     pub(crate) surface: Surface,
     pub(crate) sound: Option<PipeReader>,
     pub(crate) files: Option<OwnedFd>,
+    pub(crate) near: Option<OwnedFd>,
 }
 
 /// What an app gets besides the frame memory. The host must close its copies
@@ -99,12 +126,13 @@ pub(crate) struct AppEnds {
     pub(crate) socket: OwnedFd,
     pub(crate) sound: Option<PipeWriter>,
     pub(crate) files: Option<OwnedFd>,
+    pub(crate) near: Option<OwnedFd>,
 }
 
 impl HostEnds {
-    /// Makes the socket, the frame memory and, if `sound`, the pipe for an app,
-    /// and if it `reads` the SD card the socket for that.
-    pub(crate) fn new(sound: bool, reads: bool) -> io::Result<(HostEnds, AppEnds)> {
+    /// Makes the socket and the frame memory for an app, and what it `gives` besides.
+    pub(crate) fn new(gives: Gives) -> io::Result<(HostEnds, AppEnds)> {
+        let Gives { sound, reads, near } = gives;
         let surface = Surface::new()?;
         let (socket, app_socket) = sys::socket_pair()?;
         let (sound, app_sound) = if sound {
@@ -114,16 +142,19 @@ impl HostEnds {
             (None, None)
         };
         let (files, app_files) = reads.then(sys::socket_pair).transpose()?.unzip();
+        let (near, app_near) = near.then(sys::socket_pair).transpose()?.unzip();
         let host = HostEnds {
             socket,
             surface,
             sound,
             files,
+            near,
         };
         let app = AppEnds {
             socket: app_socket,
             sound: app_sound,
             files: app_files,
+            near: app_near,
         };
         Ok((host, app))
     }
@@ -163,6 +194,12 @@ impl App {
     /// once, and `None` for an app that does not read the card.
     pub fn take_files(&mut self) -> Option<OwnedFd> {
         self.ends.files.take()
+    }
+
+    /// The host's end of the socket for what is near. Given once, and `None` for an
+    /// app that does not see that.
+    pub fn take_near(&mut self) -> Option<OwnedFd> {
+        self.ends.near.take()
     }
 
     /// The frame memory the app was given.
@@ -323,20 +360,21 @@ fn c_string(value: impl AsRef<OsStr>) -> io::Result<CString> {
 /// The whole environment of an app.
 fn environment(spec: &SpawnSpec) -> io::Result<Vec<CString>> {
     let library_path = spec.app_dir.join("lib");
-    let sound = spec.sound.then(|| ("MOGRIX_SOUND_FD", OsStr::new("5")));
-    let document = spec.document.iter().flat_map(|document| {
-        let number = if spec.sound { "6" } else { "5" };
-        [
-            ("MOGRIX_DOCUMENT_FD", OsStr::new(number)),
-            ("MOGRIX_DOCUMENT_NAME", OsStr::new(&document.name)),
-        ]
-    });
-    let files = match u8::from(spec.sound) + u8::from(spec.document.is_some()) {
-        0 => "5",
-        1 => "6",
-        _ => "7",
-    };
-    let files = spec.reads.then(|| ("MOGRIX_FILES_FD", OsStr::new(files)));
+    // The files that not every app has are numbered from 5, in the order of `start`.
+    let numbers: Vec<_> = [
+        ("MOGRIX_SOUND_FD", spec.sound),
+        ("MOGRIX_DOCUMENT_FD", spec.document.is_some()),
+        ("MOGRIX_FILES_FD", spec.reads),
+        ("MOGRIX_NEAR_FD", spec.near),
+    ]
+    .into_iter()
+    .filter(|(_, given)| *given)
+    .zip(5..)
+    .map(|((name, _), number)| (name, number.to_string()))
+    .collect();
+    let numbers = numbers.iter().map(|(name, n)| (*name, OsStr::new(n)));
+    let document = spec.document.as_ref();
+    let document = document.map(|document| ("MOGRIX_DOCUMENT_NAME", OsStr::new(&document.name)));
     [
         ("MOGRIX_HOST_FD", OsStr::new("3")),
         ("MOGRIX_FB_FD", OsStr::new("4")),
@@ -349,9 +387,8 @@ fn environment(spec: &SpawnSpec) -> io::Result<Vec<CString>> {
         ("SDL_AUDIODRIVER", OsStr::new("dummy")),
     ]
     .into_iter()
-    .chain(sound)
+    .chain(numbers)
     .chain(document)
-    .chain(files)
     .map(|(name, value)| {
         let mut entry = OsString::from(name);
         entry.push("=");
@@ -386,7 +423,7 @@ fn new_log(path: &PathBuf) -> io::Result<File> {
 /// should.
 pub fn spawn(spec: SpawnSpec) -> io::Result<App> {
     // The app's ends are closed here on return.
-    let (ends, given) = HostEnds::new(spec.sound, spec.reads)?;
+    let (ends, given) = HostEnds::new(spec.gives())?;
     let process = start(
         &spec,
         &Ends {
@@ -394,6 +431,7 @@ pub fn spawn(spec: SpawnSpec) -> io::Result<App> {
             frame: ends.surface.fd(),
             sound: given.sound.as_ref().map(AsFd::as_fd),
             files: given.files.as_ref().map(AsFd::as_fd),
+            near: given.near.as_ref().map(AsFd::as_fd),
         },
     )?;
     Ok(App { process, ends })
@@ -402,7 +440,12 @@ pub fn spawn(spec: SpawnSpec) -> io::Result<App> {
 /// Starts an app with ends that somebody else made, and which the caller must
 /// close. For the calling thread, as for `spawn`.
 pub fn start(spec: &SpawnSpec, ends: &Ends<'_>) -> io::Result<Process> {
-    if spec.sound != ends.sound.is_some() || spec.reads != ends.files.is_some() {
+    let given = Gives {
+        sound: ends.sound.is_some(),
+        reads: ends.files.is_some(),
+        near: ends.near.is_some(),
+    };
+    if spec.gives() != given {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     if let Some(Document { name, file }) = &spec.document {
@@ -433,6 +476,7 @@ pub fn start(spec: &SpawnSpec, ends: &Ends<'_>) -> io::Result<Process> {
     files.extend(ends.sound);
     files.extend(spec.document.as_ref().map(|document| document.file.as_fd()));
     files.extend(ends.files);
+    files.extend(ends.near);
     let pid = sys::fork_exec(&sys::Exec {
         program: &program,
         args: &args,

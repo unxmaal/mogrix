@@ -112,20 +112,12 @@ fn asked(request: &Request, files: &[BorrowedFd<'_>]) -> String {
 /// Starts Clock as the player does, once there is somebody to ask.
 fn start() -> Session {
     let clock = catalog::find(Path::new(APPS), "clock").unwrap().manifest;
+    let gives = clock.gives();
     let name = clock.key_file.unwrap();
     let key = keyfile::find(&[STORAGE.into()], &name).unwrap();
     until("the launcher", || {
         let now = Instant::now();
-        Session::ask(
-            Path::new(SOCKET),
-            "clock",
-            clock.sound,
-            clock.reads,
-            key.as_ref(),
-            None,
-            now,
-        )
-        .ok()
+        Session::ask(Path::new(SOCKET), "clock", gives, key.as_ref(), None, now).ok()
     })
 }
 

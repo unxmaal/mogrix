@@ -67,6 +67,7 @@ fn alone(name: &str, test: fn()) {
         max_processes: None,
         sound: false,
         reads: false,
+        near: false,
         network: false,
         document: None,
     };

@@ -403,6 +403,10 @@ impl Launcher {
             let why = "the card is asked for by only one of request and manifest";
             return Err(Refused::new(Reason::NotInManifest, why));
         }
+        if app.manifest.near.any() != start.near {
+            let why = "what is near is asked for by only one of request and manifest";
+            return Err(Refused::new(Reason::NotInManifest, why));
+        }
         let key = match (handed.key.take(), &app.manifest.key_file) {
             (Some(_), None) => {
                 let why = "the app takes no key";
@@ -438,6 +442,7 @@ impl Launcher {
             max_processes: self.config.max_processes,
             sound: start.sound,
             reads: start.reads,
+            near: start.near,
             network: app.manifest.network,
             document: document.map(|(file, name)| Document {
                 name,
@@ -449,6 +454,7 @@ impl Launcher {
             frame: handed.frame.as_fd(),
             sound: handed.sound.as_ref().map(AsFd::as_fd),
             files: handed.files.as_ref().map(AsFd::as_fd),
+            near: handed.near.as_ref().map(AsFd::as_fd),
         };
         let process = spawn::start(&spec, &ends).map_err(failed)?;
         // On failure, dropping `process` kills and reaps the app.

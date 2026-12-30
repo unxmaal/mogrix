@@ -35,6 +35,7 @@ fn spec(folder: &Path, program: &Path, args: &[&str]) -> SpawnSpec {
         max_processes: Some(32),
         sound: false,
         reads: false,
+        near: false,
         network: false,
         document: None,
     }

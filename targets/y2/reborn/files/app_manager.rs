@@ -542,8 +542,7 @@ impl AppManager {
         Session::ask(
             socket,
             &manifest.id,
-            manifest.sound,
-            manifest.reads,
+            manifest.gives(),
             key.as_ref(),
             document,
             now,
@@ -591,6 +590,7 @@ impl AppManager {
             max_processes: self.user.map(|_| PROCESS_LIMIT),
             sound: app.manifest.sound,
             reads: app.manifest.reads,
+            near: app.manifest.near.any(),
             network: app.manifest.network,
             document: None,
         })

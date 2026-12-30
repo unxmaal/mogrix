@@ -4,6 +4,7 @@
 
 use mogrix_apphost::appd::{serve, Config};
 use mogrix_apphost::proto::{FromApp, ToApp};
+use mogrix_apphost::spawn::Gives;
 use mogrix_apphost::surface::Surface;
 use mogrix_apphost::sys;
 use mogrix_apphost::wire::{Answer, Request, Start, MAX_BYTES};
@@ -231,6 +232,8 @@ pub struct Player {
     pub sound: PipeReader,
     /// For an app that reads the card.
     pub files: Option<OwnedFd>,
+    /// For an app that sees what is near.
+    pub near: Option<OwnedFd>,
 }
 
 impl Player {
@@ -252,18 +255,22 @@ impl Player {
         key: Option<&File>,
         document: Option<(&str, &File)>,
     ) -> Player {
-        Player::ask_all(connection, id, sound, false, key, document)
+        let gives = Gives {
+            sound,
+            ..Gives::default()
+        };
+        Player::ask_all(connection, id, gives, key, document)
     }
 
-    /// Asks for an app, with a socket for the card too if it `reads`.
+    /// Asks for an app, with all that it `gives`.
     pub fn ask_all(
         connection: OwnedFd,
         id: &str,
-        sound: bool,
-        reads: bool,
+        gives: Gives,
         key: Option<&File>,
         document: Option<(&str, &File)>,
     ) -> Player {
+        let Gives { sound, reads, near } = gives;
         let surface = Surface::new().unwrap();
         let (host, app) = sys::socket_pair().unwrap();
         let (read, write) = sys::sized_pipe(16 * 1024).unwrap();
@@ -271,6 +278,7 @@ impl Player {
             id: id.to_owned(),
             sound,
             reads,
+            near,
             key: key.is_some(),
             document: document.map(|(name, _)| name.to_owned()),
         };
@@ -280,6 +288,8 @@ impl Player {
         files.extend(document.map(|(_, file)| file.as_fd()));
         let (files_host, files_app) = sys::socket_pair().unwrap();
         files.extend(reads.then(|| files_app.as_fd()));
+        let (near_host, near_app) = sys::socket_pair().unwrap();
+        files.extend(near.then(|| near_app.as_fd()));
         // The launcher may have refused the connection by now. Its answer is
         // then there to read all the same.
         match Request::start(start).send(connection.as_fd(), &files) {
@@ -291,6 +301,7 @@ impl Player {
             host,
             sound: read,
             files: reads.then_some(files_host),
+            near: near.then_some(near_host),
         }
     }
 

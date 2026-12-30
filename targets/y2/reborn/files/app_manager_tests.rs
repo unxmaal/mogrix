@@ -388,6 +388,7 @@ fn state_folder_is_reachable_under_umask_077() {
         max_processes: None,
         sound: false,
         reads: false,
+        near: false,
         network: false,
         document: None,
     };

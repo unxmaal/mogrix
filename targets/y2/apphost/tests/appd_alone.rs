@@ -128,6 +128,7 @@ fn attempt(folder: &Folder, key: &File, way: usize) {
                 sound: false,
                 key: false,
                 reads: false,
+                near: false,
                 document: None,
             };
             let again = Request::start(start);

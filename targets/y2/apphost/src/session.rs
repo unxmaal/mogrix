@@ -5,7 +5,7 @@
 
 use crate::client::{Connection, Heard};
 use crate::proto::{FromApp, ProtoError, ToApp};
-use crate::spawn::{spawn, App, Document, HostEnds, Process, SpawnSpec};
+use crate::spawn::{spawn, App, Document, Gives, HostEnds, Process, SpawnSpec};
 use crate::sys;
 use crate::wire::{self, Answer, End, Request};
 use std::fs::File;
@@ -274,8 +274,8 @@ impl Session {
         Session::new(Life::Child { process, ended }, ends, sound, now)
     }
 
-    /// Asks the launcher at `socket` to start the app `id`, which has `sound` or
-    /// not and `reads` the SD card or not, and to hand it the key that `key` is open at, and the document. An
+    /// Asks the launcher at `socket` to start the app `id`, to
+    /// which it `gives` these, and to hand it the key that `key` is open at, and the document. An
     /// error says that there is no launcher.
     ///
     /// The launcher has 5 seconds from `now` to answer, longer while it says that
@@ -283,19 +283,19 @@ impl Session {
     pub fn ask(
         socket: &Path,
         id: &str,
-        sound: bool,
-        reads: bool,
+        gives: Gives,
         key: Option<&File>,
         document: Option<&Document>,
         now: Instant,
     ) -> io::Result<Session> {
         // The app's ends are closed here on return. Until the launcher has taken
         // them, the system keeps those that were sent.
-        let (ends, given) = HostEnds::new(sound, reads)?;
+        let (ends, given) = HostEnds::new(gives)?;
         let start = wire::Start {
             id: id.to_owned(),
-            sound,
-            reads,
+            sound: gives.sound,
+            reads: gives.reads,
+            near: gives.near,
             key: key.is_some(),
             document: document.map(|document| document.name.clone()),
         };
@@ -304,6 +304,7 @@ impl Session {
         files.extend(key.map(AsFd::as_fd));
         files.extend(document.map(|document| document.file.as_fd()));
         files.extend(given.files.as_ref().map(AsFd::as_fd));
+        files.extend(given.near.as_ref().map(AsFd::as_fd));
         let life = Life::Launcher {
             connection: Connection::ask(socket, &Request::start(start), &files)?,
             prepares: 0,
@@ -311,7 +312,7 @@ impl Session {
             key_error: None,
             why: None,
         };
-        Session::new(life, ends, sound, now)
+        Session::new(life, ends, gives.sound, now)
     }
 
     fn new(life: Life, ends: HostEnds, sound: bool, now: Instant) -> io::Result<Session> {
@@ -449,6 +450,11 @@ impl Session {
     /// The socket for the SD card, as `App::take_files` gives it.
     pub fn take_files(&mut self) -> Option<OwnedFd> {
         self.ends.files.take()
+    }
+
+    /// The socket for what is near, as `App::take_near` gives it.
+    pub fn take_near(&mut self) -> Option<OwnedFd> {
+        self.ends.near.take()
     }
 
     /// Makes `fd` readable while this file is, until it is closed. It is for the

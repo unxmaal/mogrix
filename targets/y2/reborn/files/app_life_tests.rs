@@ -69,6 +69,7 @@ fn shell(command: &str) -> bool {
         max_processes: None,
         sound: false,
         reads: false,
+        near: false,
         network: false,
         document: None,
     };

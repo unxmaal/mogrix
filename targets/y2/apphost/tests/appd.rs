@@ -9,7 +9,7 @@ mod common;
 use common::{answer, connect, is_dead, number_in, until, Folder, Launcher, Player};
 use mogrix_apphost::appd::{run, serve, Config};
 use mogrix_apphost::proto::ToApp;
-use mogrix_apphost::spawn::User;
+use mogrix_apphost::spawn::{Gives, User};
 use mogrix_apphost::sweep;
 use mogrix_apphost::sys;
 use mogrix_apphost::users::AppUsers;
@@ -371,53 +371,80 @@ fn a_document_is_handed_over_as_the_next_file() {
 }
 
 const READS: &str = r#","reads":"sd""#;
+const NEAR: &str = r#","near":["bluetooth"]"#;
 
 #[test]
-fn a_socket_for_the_card_is_handed_over_last() {
+fn sockets_for_the_card_and_what_is_near_are_handed_over_last() {
     let folder = Folder::new();
-    folder.install_testapp("plain", READS, "report");
-    folder.install_testapp("all", &format!("{SOUND}{KEY}{OPENS}{READS}"), "report");
-    folder.install_testapp("sound", &format!("{SOUND}{READS}"), "report");
-    folder.install_testapp("without", "", "report");
     let _launcher = Launcher::start(folder.config());
     let book = write_document(&folder, "Chapter 1");
     let key = write_key(&folder, b"secret");
-    let document = Some(("a.txt", &book));
-    for (id, sound, all, reads, number) in [
-        ("plain", false, false, true, 5),
-        ("sound", true, false, true, 6),
-        ("all", true, true, true, 7),
-        ("without", false, false, false, 4),
+    // The number of the first of them, and what the app has besides.
+    for (id, first, sound, all) in [
+        ("plain", 5, false, false),
+        ("sound", 6, true, false),
+        ("all", 7, true, true),
     ] {
-        let peer = connect(&folder.socket());
-        let document = document.filter(|_| all);
-        let player = Player::ask_all(peer, id, sound, reads, all.then_some(&key), document);
-        player.expect_started();
-        assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(0))), "{id}");
-        let report = fs::read_to_string(folder.home(id).join("report")).unwrap();
-        let lines = |start: &str| report.lines().filter(|l| l.starts_with(start)).count();
-        assert_eq!(lines("fd "), number + 1, "{report}");
-        assert_eq!(lines("env MOGRIX_FILES"), usize::from(reads), "{report}");
-        if let Some(files) = player.files {
-            assert_eq!(lines(&format!("env MOGRIX_FILES_FD={number}")), 1);
-            assert_eq!(lines(&format!("fd {number} socket:")), 1, "{report}");
-            // Nobody but the app had the other end.
-            until("the socket's end", || {
-                sys::hung_up(files.as_fd()).unwrap().then_some(())
-            });
+        for (reads, near) in [(false, false), (true, false), (false, true), (true, true)] {
+            let fields = [
+                (sound, SOUND),
+                (all, KEY),
+                (all, OPENS),
+                (reads, READS),
+                (near, NEAR),
+            ];
+            let fields: String = fields.iter().filter(|f| f.0).map(|f| f.1).collect();
+            let id = format!("{id}-{reads}-{near}");
+            folder.install_testapp(&id, &fields, "report");
+            let gives = Gives { sound, reads, near };
+            let document = all.then_some(("a.txt", &book));
+            let peer = connect(&folder.socket());
+            let player = Player::ask_all(peer, &id, gives, all.then_some(&key), document);
+            player.expect_started();
+            assert_eq!(player.answer(), Some(Answer::Ended(End::Exit(0))), "{id}");
+            let report = fs::read_to_string(folder.home(&id).join("report")).unwrap();
+            let lines = |start: &str| report.lines().filter(|l| l.starts_with(start)).count();
+            let count = first + usize::from(reads) + usize::from(near);
+            assert_eq!(lines("fd "), count, "{report}");
+            let near_at = first + usize::from(reads);
+            for (name, socket, number) in [
+                ("MOGRIX_FILES", player.files, first),
+                ("MOGRIX_NEAR", player.near, near_at),
+            ] {
+                let given = usize::from(socket.is_some());
+                assert_eq!(lines(&format!("env {name}")), given, "{report}");
+                let Some(socket) = socket else {
+                    continue;
+                };
+                assert_eq!(lines(&format!("env {name}_FD={number}")), 1, "{report}");
+                assert_eq!(lines(&format!("fd {number} socket:")), 1, "{report}");
+                // Nobody but the app had the other end.
+                until("the socket's end", || {
+                    sys::hung_up(socket.as_fd()).unwrap().then_some(())
+                });
+            }
         }
     }
 }
 
 #[test]
-fn a_socket_for_the_card_must_be_in_the_manifest() {
+fn sockets_for_the_card_and_what_is_near_must_be_in_the_manifest() {
     let folder = Folder::new();
     folder.install("plain", "", "exit 0");
     folder.install("recorder", READS, "exit 0");
+    folder.install("finder", NEAR, "exit 0");
     let _launcher = Launcher::start(folder.config());
-    for (id, reads) in [("plain", true), ("recorder", false)] {
+    for (id, reads, near) in [
+        ("plain", true, false),
+        ("plain", false, true),
+        ("recorder", false, false),
+        ("recorder", false, true),
+        ("finder", false, false),
+        ("finder", true, false),
+    ] {
         let peer = connect(&folder.socket());
-        let player = Player::ask_all(peer, id, false, reads, None, None);
+        let sound = false;
+        let player = Player::ask_all(peer, id, Gives { sound, reads, near }, None, None);
         assert_eq!(refusal(player.answer()), Reason::NotInManifest, "{id}");
     }
     assert!(!folder.0.join("apps/state").exists(), "a folder was made");

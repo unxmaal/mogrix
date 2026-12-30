@@ -10,7 +10,7 @@ use common::{answer, ask, connect, is_dead, number_in, until, Folder, Launcher, 
 use mogrix_apphost::appd::{run, Config};
 use mogrix_apphost::card::Card;
 use mogrix_apphost::files::Files;
-use mogrix_apphost::spawn::User;
+use mogrix_apphost::spawn::{Gives, User};
 use mogrix_apphost::sweep;
 use mogrix_apphost::sys;
 use mogrix_apphost::testkit::{Builder, TestKey};
@@ -502,7 +502,11 @@ fn an_app_from_a_package_reads_a_card_that_it_cannot_open() {
     assert!(matches!(said, Some(Answer::Installed { .. })), "{said:?}");
 
     let peer = connect(&folder.socket());
-    let mut player = Player::ask_all(peer, "recorder", false, true, None, None);
+    let gives = Gives {
+        reads: true,
+        ..Gives::default()
+    };
+    let mut player = Player::ask_all(peer, "recorder", gives, None, None);
     player.expect_started();
     let card = Card {
         id: "one".to_owned(),

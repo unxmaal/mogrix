@@ -1,5 +1,7 @@
 //! Manifest: the JSON header of a `.run` file (bytes 8256 to 16383).
 
+use crate::spawn::Gives;
+
 /// A parsed and checked manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
@@ -250,6 +252,15 @@ impl Manifest {
             None => String::new(),
             Some((only, [])) => format!("Can {only}."),
             Some((last, others)) => format!("Can {} and {last}.", others.join(", ")),
+        }
+    }
+
+    /// What its host has to make for the app.
+    pub fn gives(&self) -> Gives {
+        Gives {
+            sound: self.sound,
+            reads: self.reads,
+            near: self.near.any(),
         }
     }
 

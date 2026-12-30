@@ -58,6 +58,8 @@ struct Kit {
     document: File,
     /// The app's end of the socket for the card, and the host's.
     card: (OwnedFd, OwnedFd),
+    /// The same for what is near.
+    near: (OwnedFd, OwnedFd),
     folder: PathBuf,
 }
 
@@ -79,6 +81,7 @@ impl Kit {
             key: File::open(folder.join("key")).unwrap(),
             document: File::open(folder.join("book")).unwrap(),
             card: sys::socket_pair().unwrap(),
+            near: sys::socket_pair().unwrap(),
             folder,
         }
     }
@@ -103,11 +106,12 @@ impl Drop for Kit {
 fn start(sound: bool, key: bool) -> Start {
     let id = "clock".to_owned();
     let document = None;
-    let reads = false;
+    let (reads, near) = (false, false);
     Start {
         id,
         sound,
         reads,
+        near,
         key,
         document,
     }
@@ -122,10 +126,11 @@ fn with_document(sound: bool, key: bool) -> Start {
     }
 }
 
-/// With a document, and a socket for the card.
+/// With a document, and sockets for the card and what is near.
 fn with_all(sound: bool, key: bool) -> Start {
     Start {
         reads: true,
+        near: true,
         ..with_document(sound, key)
     }
 }
@@ -172,7 +177,8 @@ fn files_come_through_in_order_and_close_on_exec() {
     let asked = with_all(true, true);
     let [socket, frame, sound, key] = kit.all();
     let (document, card) = (kit.document.as_fd(), kit.card.0.as_fd());
-    let files = [socket, frame, sound, key, document, card];
+    let near = kit.near.0.as_fd();
+    let files = [socket, frame, sound, key, document, card, near];
     Request::start(asked.clone())
         .send(player.as_fd(), &files)
         .unwrap();
@@ -184,6 +190,7 @@ fn files_come_through_in_order_and_close_on_exec() {
     let key = handed.key.unwrap();
     let document = handed.document.unwrap();
     let card = handed.files.unwrap();
+    let near = handed.near.unwrap();
     let got = [
         handed.socket.as_fd(),
         handed.frame.as_fd(),
@@ -191,6 +198,7 @@ fn files_come_through_in_order_and_close_on_exec() {
         key.as_fd(),
         document.as_fd(),
         card.as_fd(),
+        near.as_fd(),
     ];
     for (sent, got) in files.iter().zip(got) {
         let name = |fd: BorrowedFd<'_>| {
@@ -212,8 +220,11 @@ fn all_but_socket_and_frame_are_optional() {
     assert_eq!(ask(&start(true, false), &[socket, frame, sound]), Ok(()));
     assert_eq!(ask(&start(false, true), &[socket, frame, key]), Ok(()));
     let (document, card) = (kit.document.as_fd(), kit.card.0.as_fd());
+    let near = kit.near.0.as_fd();
     let mut card_alone = start(false, false);
     card_alone.reads = true;
+    let mut near_alone = start(false, false);
+    near_alone.near = true;
     for (asked, files) in [
         (with_document(false, false), &[socket, frame, document][..]),
         (
@@ -221,8 +232,12 @@ fn all_but_socket_and_frame_are_optional() {
             &[socket, frame, sound, document],
         ),
         (with_document(false, true), &[socket, frame, key, document]),
-        (with_all(false, false), &[socket, frame, document, card]),
+        (
+            with_all(false, false),
+            &[socket, frame, document, card, near],
+        ),
         (card_alone, &[socket, frame, card]),
+        (near_alone, &[socket, frame, near]),
     ] {
         assert_eq!(ask(&asked, files), Ok(()));
     }
@@ -244,7 +259,7 @@ fn the_messages_are_as_written_down() {
         ),
         (
             Request::start(with_all(false, true)),
-            r#"{"version":1,"ask":{"start":{"id":"clock","sound":false,"key":true,"document":"A Book.epub","reads":true}}}"#,
+            r#"{"version":1,"ask":{"start":{"id":"clock","sound":false,"key":true,"document":"A Book.epub","reads":true,"near":true}}}"#,
         ),
         (Request::install(), r#"{"version":1,"ask":"install"}"#),
         (
@@ -337,6 +352,8 @@ fn bad_messages_are_refused() {
         ("}}}", ",\"document\":7}}}"),
         ("}}}", ",\"reads\":\"sd\"}}}"),
         ("}}}", ",\"reads\":true,\"reads\":true}}}"),
+        ("}}}", ",\"near\":[\"wifi\"]}}}"),
+        ("}}}", ",\"near\":true,\"near\":true}}}"),
         ("}}}", ",\"document\":\"a\",\"document\":\"a\"}}}"),
         ("}}}", "}}"),
         ("}}}", "}}}{}"),
@@ -373,12 +390,13 @@ fn too_many_or_too_few_files_are_refused() {
     let [socket, frame, sound, key] = kit.all();
     let document = kit.document.as_fd();
     let card = kit.card.0.as_fd();
-    let many = [socket, frame, sound, key, document, card, card];
+    let near = kit.near.0.as_fd();
+    let many = [socket, frame, sound, key, document, card, near, near];
     let all = with_all(true, true);
-    assert_eq!(ask(&all, &many[..6]), Ok(()));
-    refused(ask(&all, &many), Reason::BadFiles, "more than 6");
-    refused(with_files(&[socket; 200]), Reason::BadFiles, "more than 6");
-    refused(ask(&all, &many[..5]), Reason::BadFiles, "5 files");
+    assert_eq!(ask(&all, &many[..7]), Ok(()));
+    refused(ask(&all, &many), Reason::BadFiles, "more than 7");
+    refused(with_files(&[socket; 200]), Reason::BadFiles, "more than 7");
+    refused(ask(&all, &many[..6]), Reason::BadFiles, "6 files");
     let most = with_document(true, true);
     assert_eq!(ask(&most, &many[..5]), Ok(()));
     refused(ask(&most, &many[..6]), Reason::BadFiles, "6 files");
@@ -590,16 +608,19 @@ fn a_wrong_document_is_refused() {
 }
 
 #[test]
-fn a_wrong_socket_for_the_card_is_refused() {
+fn a_wrong_socket_for_the_card_or_what_is_near_is_refused() {
     let _files = NoLeak::new();
     let kit = Kit::new();
     let [socket, frame, sound, key] = kit.all();
     let document = kit.document.as_fd();
     let (stream, _other) = std::os::unix::net::UnixStream::pair().unwrap();
     for wrong in [document, sound, frame, stream.as_fd()] {
-        let files = [socket, frame, sound, key, document, wrong];
-        let asked = ask(&with_all(true, true), &files);
-        refused(asked, Reason::BadFiles, "socket for the card");
+        let (card, near) = (kit.card.0.as_fd(), kit.near.0.as_fd());
+        for (card, near, what) in [(wrong, near, "the card"), (card, wrong, "what is near")] {
+            let files = [socket, frame, sound, key, document, card, near];
+            let asked = ask(&with_all(true, true), &files);
+            refused(asked, Reason::BadFiles, &format!("socket for {what}"));
+        }
     }
 }
 
