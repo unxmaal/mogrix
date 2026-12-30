@@ -1510,6 +1510,7 @@ impl Runtime {
     /// A media button for an app in the dark: Wi-Fi comes back as when the
     /// screen lights, and stays as long as after that.
     fn app_needs_wifi(&mut self, now: Instant) {
+        self.wifi_glance = false;
         if let Some(since) = self.dark_since.as_mut() {
             *since = now;
             self.wifi_idle_restore();

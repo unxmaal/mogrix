@@ -658,6 +658,13 @@ text_replacements:
                   && self.boot_fade == 0
                   && !self.apps.app_open()
     expected_count: 1
+  # One of our apps may use the network, so a look at it is no glance.
+  - file: app/reborn/src/runtime/idle.rs
+    match: |2
+              self.dark_since.is_none() && its_own
+    replace: |2
+              self.dark_since.is_none() && (its_own || self.apps.app_open())
+    expected_count: 1
   - file: app/reborn/src/runtime/sleep.rs
     match: |2
               self.sleep_prepared = true;

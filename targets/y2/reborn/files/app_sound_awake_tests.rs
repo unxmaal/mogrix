@@ -250,6 +250,48 @@ fn wifi_stays_on() {
     assert!(reborn.rt.wifi_idle_off, "silence brings Wi-Fi back");
 }
 
+/// Reborn lets Wi-Fi go sooner after a look at the player that used no network.
+#[test]
+fn a_look_at_an_open_app_is_no_glance() {
+    let tried = |rt: &Runtime| rt.wifi_idle_off || rt.wifi_idle_failed;
+    let dark_for = |rt: &mut Runtime, time: Duration| {
+        rt.dark_since = Some(Instant::now() - time);
+        rt.model.screen_off = true;
+        rt.headless = false;
+        rt.wifi_idle_tick();
+        rt.headless = true;
+    };
+    for app in [false, true] {
+        let mut reborn = if app { heard() } else { Reborn::new() };
+        reborn.rt.apps.set_later(SILENCE);
+        let rt = &mut reborn.rt;
+        rt.wifi_state.enabled = true;
+        rt.model.platform.battery.charging = ChargingState::OnBattery;
+        // Lit a moment ago.
+        rt.wifi_glance = true;
+        rt.dark_since = None;
+        rt.woke_at = Some(Instant::now());
+        rt.wifi_idle_tick();
+        assert_eq!(rt.wifi_glance, !app);
+
+        dark_for(rt, 2 * MINUTE);
+        assert_eq!(tried(rt), !app, "after two minutes, app {app}");
+        dark_for(rt, 6 * MINUTE);
+        assert!(tried(rt), "after six minutes, app {app}");
+    }
+}
+
+/// Play on the headphones, in the dark: the app may have to fetch its song first.
+#[test]
+fn a_button_for_an_app_is_no_glance() {
+    let mut reborn = heard();
+    let rt = &mut reborn.rt;
+    rt.wifi_glance = true;
+    rt.dark_since = Some(Instant::now() - 6 * MINUTE);
+    rt.app_needs_wifi(Instant::now());
+    assert!(!rt.wifi_glance);
+}
+
 #[test]
 fn loud_listening_counts() {
     let mut reborn = Reborn::new();
