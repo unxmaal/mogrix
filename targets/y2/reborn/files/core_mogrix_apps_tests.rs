@@ -25,7 +25,7 @@ fn restart_after_an_app_opens_home() {
         .as_nanos();
     let path = std::env::temp_dir().join(format!("reborn-apps-{nanos}.json"));
     for screen in [Screen::Apps, Screen::AppRunning] {
-        let model = AppModel {
+        let mut model = AppModel {
             screen,
             ..AppModel::default()
         };
