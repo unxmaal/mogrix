@@ -68,7 +68,7 @@ pub enum Reason {
     /// The app closed its socket and did not exit within 2 seconds.
     HungUp,
     /// The app was sent CLOSE and was killed, not having exited within 2
-    /// seconds.
+    /// seconds. Or it was closed while the launcher still prepared it.
     CloseTimeout,
     /// The host could not talk to the app. `WouldBlock` means that the app
     /// stopped reading.
@@ -381,7 +381,8 @@ impl Session {
     /// Asks the app to save and exit, without waiting. `poll` reports its exit
     /// status, or `CloseTimeout` if it has to be killed 2 seconds after `now`.
     /// An app not yet welcomed is sent CLOSE after WELCOME, in the same 2
-    /// seconds. Asking again, or after the end, does nothing.
+    /// seconds. One that the launcher still prepares has nothing to save, and is
+    /// over with the next `poll`. Asking again, or after the end, does nothing.
     pub fn close(&mut self, now: Instant) {
         if self.closing.is_some() {
             return;
@@ -390,6 +391,11 @@ impl Session {
         if self.welcomed {
             self.tell(ToApp::Close, now);
         }
+    }
+
+    /// Whether the app has been welcomed. Before that it is sent no key.
+    pub fn is_welcomed(&self) -> bool {
+        self.welcomed
     }
 
     /// A button going down or up. It is dropped, without an error, before
@@ -531,16 +537,17 @@ impl Session {
         if let Some(over) = over {
             return Err(over);
         }
+        let starting = self.life.as_ref().is_some_and(|life| !life.is_started());
+        let preparing = self.prepared && starting;
         // Once closing, only the time since then counts.
         if let Some(since) = self.closing {
-            return if now.saturating_duration_since(since) >= CLOSE_LIMIT {
+            return if preparing || now.saturating_duration_since(since) >= CLOSE_LIMIT {
                 Err(Reason::CloseTimeout)
             } else {
                 Ok(())
             };
         }
-        let starting = self.life.as_ref().is_some_and(|life| !life.is_started());
-        let limit = if self.prepared && starting {
+        let limit = if preparing {
             PREPARE_LIMIT
         } else {
             HELLO_LIMIT
