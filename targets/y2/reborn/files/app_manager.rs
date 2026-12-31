@@ -196,6 +196,11 @@ impl Running {
         if self.closing || self.held.contains(&key) == down || (early && key == Key::Select) {
             return;
         }
+        // The session would drop it, for as long as the launcher prepares the app.
+        if key == Key::Back && !self.session.is_welcomed() {
+            self.close(now);
+            return;
+        }
         // What the app has not heard yet comes before the key.
         self.tell_quiet();
         if let Some(desk) = self.desk.as_ref().filter(|_| down) {

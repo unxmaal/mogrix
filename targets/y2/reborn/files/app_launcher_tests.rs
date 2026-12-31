@@ -13,10 +13,12 @@ use mogrix_apphost::install::Step;
 use mogrix_apphost::sys;
 use mogrix_apphost::testkit::{Builder, Helper, TestKey};
 use mogrix_apphost::wire::{Answer, Reason as Refusal, Refused};
-use reborn_core::{Action, AppsRequest, Effect, PlaybackState, Screen};
+use reborn_core::{
+    Action, AppsRequest, Effect, NormalizedInput, PhysicalControl, PlaybackState, Screen,
+};
 use std::{
     fs, io,
-    os::fd::AsFd,
+    os::fd::{AsFd, OwnedFd},
     path::{Path, PathBuf},
     sync::Arc,
     thread::sleep,
@@ -277,12 +279,11 @@ fn an_app_starts_sounds_has_its_key_and_ends() {
     assert!(warnings[0].contains("too long") && warnings[0].contains("clock"));
 }
 
-#[test]
-fn an_app_that_the_launcher_prepares_is_said_to_be() {
+/// Clock has the screen, and a launcher that does only what it is told prepares it.
+fn prepared() -> (Reborn, OwnedFd) {
     let mut reborn = player(false);
     let data = data(&reborn);
     fs::create_dir(data.join("run")).unwrap();
-    // A launcher that does only what it is told.
     let listener = sys::listen(&socket(&data), 0o600, None).unwrap();
     reborn.install(false, "exit 0");
     reborn.launch();
@@ -298,10 +299,32 @@ fn an_app_that_the_launcher_prepares_is_said_to_be() {
     Answer::Preparing.send(launcher.as_fd()).unwrap();
     reborn.until("the word", |r| r.rt.ui.apps.preparing);
     assert_eq!(reborn.rt.model.screen, Screen::AppRunning);
+    (reborn, launcher)
+}
+
+#[test]
+fn an_app_that_the_launcher_prepares_is_said_to_be() {
+    let (mut reborn, launcher) = prepared();
     let refused = Refused::new(Refusal::Failed, "no room");
     Answer::Refused(refused).send(launcher.as_fd()).unwrap();
     until_left(&mut reborn);
     assert!(!reborn.rt.ui.apps.preparing);
+}
+
+/// There is no app yet that could make something of the key.
+#[test]
+fn back_leaves_an_app_that_is_still_being_prepared() {
+    let (mut reborn, launcher) = prepared();
+    for input in [NormalizedInput::Press, NormalizedInput::Release] {
+        let actions = reborn.rt.app_input(input(PhysicalControl::Back));
+        assert_eq!(actions, Some(Vec::new()));
+    }
+    let pressed = Instant::now();
+    until_left(&mut reborn);
+    assert!(pressed.elapsed() < Duration::from_secs(1), "it waits");
+    assert_eq!(reborn.rt.ui.notice, "");
+    // The launcher finds that out as it goes on, and starts nothing.
+    assert!(Answer::Preparing.send(launcher.as_fd()).is_err());
 }
 
 #[test]

@@ -975,6 +975,31 @@ fn no_media_key_before_hello_or_after_close() {
     assert!(!main.player.ui.apps.has_frame);
 }
 
+/// The session drops a key before HELLO, and the owner would press Back for nothing.
+#[test]
+fn back_before_hello_closes_the_app() {
+    let slow = format!(
+        "while [ ! -e \"$HOME/go\" ]; do sleep 0.02; done; exec '{}' good",
+        testapp().display()
+    );
+    let mut main = Main::sound_script(&slow);
+    main.feed(Press(Back));
+    assert!(!main.player.apps.running.as_ref().unwrap().closing);
+    assert_eq!(main.feed(Release(Back)), NOTHING);
+    // One that says HELLO after all can still save.
+    fs::write(main.player.folder.0.join("state/clock/go"), "").unwrap();
+    main.until_over();
+    assert_eq!(main.told(), ["CLOSE"]);
+    assert_eq!(main.player.model.screen, Screen::Apps);
+
+    // Later it is the app's key, as ever.
+    let mut main = Main::playing();
+    main.feed(Press(Back));
+    main.feed(Release(Back));
+    main.assert_told(&["KEY 2 1", "KEY 2 0"]);
+    assert!(!main.player.apps.running.as_ref().unwrap().closing);
+}
+
 #[test]
 fn a_media_key_puts_off_the_idle_close() {
     const MINUTE: Duration = Duration::from_secs(60);

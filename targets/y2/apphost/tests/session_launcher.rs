@@ -509,6 +509,17 @@ fn a_launcher_that_prepares_the_app_is_waited_for() {
     assert_eq!(session.poll(now), [Event::Preparing]);
     session.close(now);
     let end = [Event::Ended(Reason::CloseTimeout)];
+    assert_eq!(session.poll(now), end);
+
+    // Once it has started, the app has its time to save.
+    let mut session = ask(&folder, "clock", false, None);
+    let launcher = accept(&listener);
+    let now = Instant::now();
+    Answer::Preparing.send(launcher.as_fd()).unwrap();
+    started.send(launcher.as_fd()).unwrap();
+    assert_eq!(session.poll(now), [Event::Preparing]);
+    session.close(now);
+    assert_eq!(session.poll(now + SECOND), []);
     assert_eq!(session.poll(now + 2 * SECOND), end);
 }
 
