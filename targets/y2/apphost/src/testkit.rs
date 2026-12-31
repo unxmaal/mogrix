@@ -120,6 +120,7 @@ pub struct Builder {
     opens: Option<serde_json::Value>,
     reads: bool,
     sound: bool,
+    fields: Vec<(String, serde_json::Value)>,
     files: Vec<(String, Vec<u8>)>,
     stub: Vec<u8>,
     tar: Option<Vec<u8>>,
@@ -146,6 +147,7 @@ impl Default for Builder {
             opens: None,
             reads: false,
             sound: false,
+            fields: Vec::new(),
             files: Vec::new(),
             stub: STUB.into(),
             tar: None,
@@ -214,6 +216,12 @@ impl Builder {
     /// The app wants sound.
     pub fn sound(mut self) -> Builder {
         self.sound = true;
+        self
+    }
+
+    /// Puts this into the manifest as it is, in place of what is there under that name.
+    pub fn field(mut self, name: &str, value: impl Into<serde_json::Value>) -> Builder {
+        self.fields.push((name.into(), value.into()));
         self
     }
 
@@ -287,6 +295,9 @@ impl Builder {
         }
         if self.sound {
             manifest["sound"] = true.into();
+        }
+        if let Some(manifest) = manifest.as_object_mut() {
+            manifest.extend(self.fields.iter().cloned());
         }
         let manifest = padded(&serde_json::to_vec(&manifest)?, MANIFEST_LEN)?;
         let signature = key.sign(&manifest)?;

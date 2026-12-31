@@ -233,7 +233,7 @@ text_replacements:
       pub use reborn_core::Effect;
     replace: |
       pub use reborn_core::Effect;
-      pub use ui_mogrix_apps::{AppRow, AppsView, DocumentRow, WaitingRow};
+      pub use ui_mogrix_apps::{AppRow, AppsView, DocumentRow, Fit, WaitingRow};
     expected_count: 1
   - file: crates/reborn-ui/src/lib.rs
     match: |2

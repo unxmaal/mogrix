@@ -20,18 +20,49 @@ pub struct AppRow {
     pub version: String,
 }
 
+/// Whether a file can be installed, or why not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fit {
+    Good,
+    /// Not signed for this player.
+    #[default]
+    NotSigned,
+    /// It could not be checked.
+    Unchecked,
+    /// Signed, for a later version of the player.
+    Newer,
+    /// Signed, but of no use here.
+    Unfit,
+}
+
+impl Fit {
+    /// What its row and Select say of a file that cannot be installed.
+    fn refusal(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Fit::Good => return None,
+            Fit::NotSigned => ("Not signed", "This app isn't signed for this player"),
+            Fit::Unchecked => (
+                "Not checked yet",
+                "Could not check this file. Go to Home and open Apps again.",
+            ),
+            Fit::Newer => ("Needs newer system", "This app needs a newer system"),
+            Fit::Unfit => (
+                "Not for this player",
+                "This app doesn't work on this player",
+            ),
+        })
+    }
+}
+
 /// A `.run` file in storage that waits to be installed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WaitingRow {
     pub path: PathBuf,
-    /// Signed for this player. If not, it cannot be installed: `name` is the file's, and `id` and
-    /// `version` are empty.
-    pub trusted: bool,
+    /// If not good, `name` is the file's, and `id` and `version` are empty.
+    pub fit: Fit,
     pub id: String,
     pub name: String,
     pub version: String,
-    /// The file could not be checked. It is then not `trusted`.
-    pub unchecked: bool,
     /// The file's length in bytes.
     pub size: u64,
     /// What the app may do that not every app may, in a sentence, or nothing.
@@ -479,7 +510,7 @@ impl AppsView {
     fn offered(&self) -> impl Iterator<Item = &WaitingRow> {
         self.waiting.iter().filter(|w| {
             let stale = |a: &AppRow| a.version == w.version || older(&w.version, &a.version);
-            let done = w.trusted && self.app(&w.id).is_some_and(stale);
+            let done = w.fit == Fit::Good && self.app(&w.id).is_some_and(stale);
             !done || self.installing.as_ref() == Some(&w.path)
         })
     }
@@ -489,15 +520,14 @@ impl AppsView {
         if self.installing.as_ref() == Some(&file.path) {
             return "Installing…".into();
         }
-        if file.unchecked {
-            return "Not checked yet".into();
-        }
-        if !file.trusted {
-            return "Not signed".into();
+        if let Some((row, _)) = file.fit.refusal() {
+            return row.into();
         }
         let update = self.app(&file.id).is_some();
         let verb = if update { "Update" } else { "Install" };
-        let alike = self.offered().filter(|w| w.trusted && w.id == file.id);
+        let alike = self
+            .offered()
+            .filter(|w| w.fit == Fit::Good && w.id == file.id);
         if alike.count() > 1 {
             format!("{verb} {}", file.version)
         } else {
@@ -672,10 +702,8 @@ impl Ui {
         }
         let file = self.apps.offered().find(|w| file_key(w) == key).cloned();
         if let Some(file) = file {
-            if file.unchecked {
-                self.flash("Could not check this file. Go to Home and open Apps again.");
-            } else if !file.trusted {
-                self.flash("This app isn't signed for this player");
+            if let Some((_, why)) = file.fit.refusal() {
+                self.flash(why);
             } else if self.apps.busy() {
                 self.flash(self.apps.busy_line());
             } else {

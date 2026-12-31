@@ -21,11 +21,10 @@ fn app(id: &str, name: &str, version: &str) -> AppRow {
 fn file(id: &str, name: &str, version: &str) -> WaitingRow {
     WaitingRow {
         path: format!("/media/sd/Apps/{id}-{version}.run").into(),
-        trusted: true,
+        fit: Fit::Good,
         id: id.into(),
         name: name.into(),
         version: version.into(),
-        unchecked: false,
         size: 3_400_000,
         may: String::new(),
     }
@@ -288,6 +287,42 @@ fn untrusted_cannot_be_installed() {
     assert_eq!(ui.notice, NOT_SIGNED);
     hold(&mut ui, &mut m);
     assert_eq!(m.navigation.modal, None);
+}
+
+#[test]
+fn a_signed_app_that_does_not_fit_says_why() {
+    for (fit, row, told) in [
+        (
+            Fit::Newer,
+            "odd.run | Needs newer system",
+            "This app needs a newer system",
+        ),
+        (
+            Fit::Unfit,
+            "odd.run | Not for this player",
+            "This app doesn't work on this player",
+        ),
+    ] {
+        let file = WaitingRow { fit, ..untrusted() };
+        let (mut ui, mut m) = on_apps(&[], &[file]);
+        assert_eq!(rows(&ui, &m), [row]);
+        for skin in skins() {
+            ui.skin = skin;
+            assert_drawn(&ui, &m, &["odd.run"]);
+        }
+        let named = WaitingRow {
+            name: "quartz-0.1.0-12ab34cd.run".into(),
+            fit,
+            ..untrusted()
+        };
+        ui.set_waiting(&mut m, vec![named]);
+        let (_, whole) = row.split_once(" | ").unwrap();
+        ui.skin = None; // The test skin has no such column.
+        assert_drawn(&ui, &m, &["quartz-0.1.0-12ab34cd.run", whole]);
+        assert_eq!(press(&mut ui, &mut m), Effect::None);
+        assert_eq!(m.navigation.modal, None, "there is nothing to confirm");
+        assert_eq!(ui.notice, told);
+    }
 }
 
 #[test]
@@ -746,7 +781,7 @@ fn an_unchecked_file_says_so() {
     let unchecked = WaitingRow {
         path: new.path.clone(),
         name: "chess-0.9.run".into(),
-        unchecked: true,
+        fit: Fit::Unchecked,
         size: new.size,
         ..WaitingRow::default()
     };
@@ -884,7 +919,7 @@ fn a_file_seen_before_is_not_marked_again() {
     let unchecked = WaitingRow {
         path: new.path.clone(),
         name: "chess-0.9.run".into(),
-        unchecked: true,
+        fit: Fit::Unchecked,
         ..WaitingRow::default()
     };
     // Also once it has been checked and its row says something else.

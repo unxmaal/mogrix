@@ -30,7 +30,7 @@ use reborn_core::{
 };
 use reborn_observability::{Level, Observer};
 use reborn_platform::avrcp::{RemoteAction, View};
-use reborn_ui::{AppRow, Ui, WaitingRow};
+use reborn_ui::{AppRow, Fit, Ui, WaitingRow};
 use serde_json::json;
 use std::{
     fs, io,
@@ -1617,18 +1617,23 @@ fn not_removed(ui: &mut Ui, id: &str, why: &Failure, log: &Observer) {
 
 fn waiting_row(file: Waiting) -> WaitingRow {
     let name = file.name();
-    let unchecked = file.trust == Trust::Unchecked;
-    let (trusted, may, id, version) = match file.trust {
-        Trust::Trusted(manifest) => (true, manifest.may(), manifest.id, manifest.version),
-        Trust::Untrusted | Trust::Unchecked => Default::default(),
+    let fit = match file.trust {
+        Trust::Trusted(_) => Fit::Good,
+        Trust::Untrusted => Fit::NotSigned,
+        Trust::Unchecked => Fit::Unchecked,
+        Trust::Newer => Fit::Newer,
+        Trust::Unfit => Fit::Unfit,
+    };
+    let (may, id, version) = match file.trust {
+        Trust::Trusted(manifest) => (manifest.may(), manifest.id, manifest.version),
+        _ => Default::default(),
     };
     WaitingRow {
         path: file.path,
-        trusted,
+        fit,
         id,
         name,
         version,
-        unchecked,
         size: file.size,
         may,
     }

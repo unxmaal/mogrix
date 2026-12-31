@@ -315,7 +315,7 @@ fn a_new_app_file_marks_the_apps_and_not_the_documents() {
     m.navigation.focus = 1;
     let new = WaitingRow {
         path: "/internal/new.run".into(),
-        trusted: true,
+        fit: Fit::Good,
         id: "new".into(),
         name: "New".into(),
         version: "1".into(),

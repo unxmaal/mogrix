@@ -239,9 +239,43 @@ fn untrusted_file_is_shown_as_untrusted() {
         ]
     );
     for w in &found {
-        assert_eq!(w.trust, Trust::Untrusted, "{}", w.name());
+        let ours = ["d-arch.run", "e-manifest.run"].contains(&w.name().as_str());
+        let trust = if ours { Trust::Unfit } else { Trust::Untrusted };
+        assert_eq!(w.trust, trust, "{}", w.name());
         assert_eq!(w.size, fs::metadata(&w.path).unwrap().len(), "{}", w.name());
     }
+}
+
+#[test]
+fn an_app_for_a_newer_system_is_told_apart() {
+    let t = Test::new();
+    let near = serde_json::json!(["wifi", "later"]);
+    let opens = serde_json::json!({"folder": "Books", "types": ["txt"], "later": 1});
+    for (n, (name, value)) in [
+        ("later", true.into()),
+        ("schema", 2.into()),
+        ("abi", 2.into()),
+        ("reads", "later".into()),
+        ("near", near),
+        ("opens", opens),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let one = app("Trust Me", "1").field(name, value).build(&t.key);
+        t.put(&format!("internal/Apps/{n}-{name}.run"), &one.unwrap());
+    }
+    let found = t.waiting();
+    assert_eq!(found.len(), 6);
+    for w in &found {
+        assert_eq!(w.trust, Trust::Newer, "{}", w.name());
+        assert!(w.name().ends_with(".run"), "nothing it says of itself");
+    }
+    // The same from someone else is only not ours.
+    let other = TestKey::new().unwrap();
+    let theirs = app("Trust Me", "1").field("later", true).build(&other);
+    t.put("internal/Apps/0-later.run", &theirs.unwrap());
+    assert_eq!(t.waiting()[0].trust, Trust::Untrusted);
 }
 
 #[test]

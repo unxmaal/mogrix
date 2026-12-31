@@ -24,8 +24,12 @@ pub const MAX_ENTRIES: usize = 10_000;
 pub enum Trust {
     /// The player's key signed this manifest.
     Trusted(Manifest),
-    /// It cannot be installed. Nothing the file says of itself may be shown.
+    /// The key did not sign it. Nothing the file says of itself may be shown.
     Untrusted,
+    /// The player's key signed it, for a later version of the player.
+    Newer,
+    /// The player's key signed it, but it cannot be installed here.
+    Unfit,
     /// The check could not be done. As `Untrusted`, until it can be.
     Unchecked,
 }
@@ -44,7 +48,7 @@ impl Waiting {
     pub fn name(&self) -> String {
         match &self.trust {
             Trust::Trusted(manifest) => manifest.name.clone(),
-            Trust::Untrusted | Trust::Unchecked => self.file_name(),
+            _ => self.file_name(),
         }
     }
 
@@ -60,7 +64,7 @@ impl Waiting {
     fn version(&self) -> &str {
         match &self.trust {
             Trust::Trusted(manifest) => &manifest.version,
-            Trust::Untrusted | Trust::Unchecked => "",
+            _ => "",
         }
     }
 }
@@ -73,13 +77,13 @@ fn hides_text(c: char) -> bool {
 
 /// The `.run` files that lie directly in the `Apps` folders of the storage
 /// folders `roots`, sorted by name ignoring case, then by version as text (none
-/// for an untrusted file), then by path. The payloads are not read.
+/// if the file is not trusted), then by path. The payloads are not read.
 ///
 /// `Apps` and `.run` are matched without regard to case. Only regular files
 /// whose names do not start with a dot count. A file that is too short, is not
 /// as long as its signed manifest says, or cannot be read is left out. One that
-/// the key did not sign, or whose manifest cannot be used here, is given as
-/// untrusted. One that could not be checked, as the key or `openssl` failed, is
+/// the key did not sign is given as untrusted, and one whose manifest cannot be
+/// used here as newer or unfit. One that could not be checked, as the key or `openssl` failed, is
 /// given as unchecked.
 ///
 /// The files are taken in the order of `roots`, then of their paths: the first
@@ -201,7 +205,9 @@ fn check(
         ) => return None,
         Err(error) => {
             let trust = match error {
-                BundleError::BadSignature | BundleError::Manifest(_) => Trust::Untrusted,
+                BundleError::BadSignature => Trust::Untrusted,
+                BundleError::Manifest(why) if why.is_newer() => Trust::Newer,
+                BundleError::Manifest(_) => Trust::Unfit,
                 _ => Trust::Unchecked,
             };
             (fs::symlink_metadata(&path).ok()?.len(), trust)

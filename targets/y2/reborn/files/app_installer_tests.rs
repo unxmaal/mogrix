@@ -14,7 +14,7 @@ use mogrix_apphost::testkit::{Builder, TestKey};
 use mogrix_apphost::unpack::UnpackError;
 use reborn_core::{AppsRequest, Screen};
 use reborn_observability::Observer;
-use reborn_ui::WaitingRow;
+use reborn_ui::{Fit, WaitingRow};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -684,11 +684,10 @@ fn waiting_files_reach_the_ui() {
     shop.gate.wait("the look", |way| way.ended > ended);
     let row = WaitingRow {
         path: clock.clone(),
-        trusted: true,
+        fit: Fit::Good,
         id: "clock".into(),
         name: "Clock".into(),
         version: "1".into(),
-        unchecked: false,
         size,
         may: String::new(),
     };
@@ -798,7 +797,7 @@ fn a_file_with_an_odd_name_that_cannot_be_installed_is_only_refused() {
     shop.look();
     let waiting = &shop.player.ui.apps.waiting;
     let row = waiting.iter().find(|w| w.path == odd).unwrap();
-    assert_eq!((row.trusted, &*row.name), (false, "caf\u{fffd}.run"));
+    assert_eq!((row.fit, &*row.name), (Fit::NotSigned, "caf\u{fffd}.run"));
     assert_eq!(shop.install(&odd), NOT_SIGNED);
 
     // The name is in the way of nothing else.
@@ -1259,6 +1258,20 @@ fn a_file_that_comes_while_apps_is_open_is_shown() {
     fs::remove_file(&newer).unwrap();
     ahead(&mut shop, &[40]);
     shop.until("the end", |s| rows(s) == ["Clock | 1"]);
+}
+
+#[test]
+fn a_file_that_cannot_be_used_says_why() {
+    let mut shop = Shop::new();
+    let clock = || Shop::app("clock", "Clock", "1");
+    shop.put("later.run", &clock().field("later", true));
+    shop.put("other.run", &clock().arch("mips"));
+    shop.look();
+    let told = [
+        "later.run | Needs newer system",
+        "other.run | Not for this player",
+    ];
+    assert_eq!(rows(&shop), told);
 }
 
 #[test]

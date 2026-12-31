@@ -111,6 +111,18 @@ pub enum ManifestError {
     BadNear,
 }
 
+impl ManifestError {
+    /// Whether the manifest asks for what this version does not know and a later one may.
+    pub fn is_newer(&self) -> bool {
+        use ManifestError::{BadNear, BadReads, UnknownField, WrongAbi, WrongSchema};
+        match self {
+            WrongSchema(n) | WrongAbi(n) => *n > 1,
+            UnknownField(_) | BadReads | BadNear => true,
+            _ => false,
+        }
+    }
+}
+
 impl std::fmt::Display for ManifestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use ManifestError::*;
