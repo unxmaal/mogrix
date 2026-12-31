@@ -20,6 +20,9 @@ and `insert_card` do what happens on the player. The answers come from
 
     cargo build --manifest-path targets/y2/apphost/Cargo.toml
 
+With `near=True` the app may ask what is near. Nothing answers by itself: the
+player's end of that socket is `near`, and the test reads and answers there.
+
 One thread does all the work: it starts the app, answers its messages, copies
 its output to the log and reaps it. It lives exactly as long as the app, which
 matters because the app's parent-death signal is tied to it.
@@ -57,6 +60,8 @@ _BUFFER = _WIDTH * _HEIGHT * 4
 _LOG_CAP = 256 * 1024
 # The most of the log that is quoted in an error.
 _TAIL_LINES = 20
+# How long a test waits for the app to ask what is near.
+_NEAR_LIMIT = 10.0
 # The most that is still read once the app has ended.
 _LAST_READ_CAP = 1024 * 1024
 # How long an app has to exit, after CLOSE or after closing its socket.
@@ -84,23 +89,23 @@ _MESSAGE = struct.Struct("<HHi")
 
 # Run by `python -I -S -c`. Arguments: the socket, the frame memory, a pipe for
 # the error if the program cannot be started, the parent, the sound pipe or -1,
-# the document or -1, the socket for the card or -1, the environment as JSON, and
-# the program with its arguments.
+# the document or -1, the socket for the card or -1, the socket for what is near
+# or -1, the environment as JSON, and the program with its arguments.
 _LAUNCHER = """
 import ctypes, fcntl, json, os, resource, signal, sys
 
-sock, memory, status, parent, *extra = (int(value) for value in sys.argv[1:8])
+sock, memory, status, parent, *extra = (int(value) for value in sys.argv[1:9])
 status = fcntl.fcntl(status, fcntl.F_DUPFD_CLOEXEC, 10)
 try:
-    env = json.loads(sys.argv[8])
-    command = sys.argv[9:]
+    env = json.loads(sys.argv[9])
+    command = sys.argv[10:]
     sock = fcntl.fcntl(sock, fcntl.F_DUPFD_CLOEXEC, 10)
     memory = fcntl.fcntl(memory, fcntl.F_DUPFD_CLOEXEC, 10)
     extra = [fcntl.fcntl(n, fcntl.F_DUPFD_CLOEXEC, 10) for n in extra if n >= 0]
     os.dup2(sock, 3)
     os.dup2(memory, 4)
     kept = 5
-    for number in extra:  # the sound pipe, the document, the card's socket
+    for number in extra:  # the sound pipe, the document, the two sockets
         os.dup2(number, kept)
         kept += 1
     for name in os.listdir("/proc/self/fd"):
@@ -173,7 +178,7 @@ class HostSim:
 
     def __init__(
         self, argv, home, env=None, auto_release=True, sound=None, document=None,
-        reads=None, card=None,
+        reads=None, card=None, near=False,
     ):
         """Start `argv`, whose first item is the program's path.
 
@@ -192,6 +197,9 @@ class HostSim:
 
         `reads` says that the manifest has `"reads": "sd"`. `card` is then the
         folder that is the card at the start, or None if there is none.
+
+        `near` says that the manifest has a `near`. The app then has one more
+        socket, its last descriptor.
         """
         if card is not None:
             if not reads:
@@ -203,6 +211,9 @@ class HostSim:
                 f"{self.CARD_HOST} is missing: build it with cargo build"
             )
         self.reads = bool(reads)
+        #: The player's end of the socket for what is near, while the app runs.
+        self.near = None
+        self._gives_near = near
         self.sound = sound
         argv = [os.fspath(item) for item in argv]
         argv[0] = os.path.abspath(argv[0])
@@ -238,6 +249,9 @@ class HostSim:
             number += 1
         if reads:
             self._env["MOGRIX_FILES_FD"] = str(number)
+            number += 1
+        if near:
+            self._env["MOGRIX_NEAR_FD"] = str(number)
         self._env |= env
 
         # Guards everything below, and is notified of every change.
@@ -687,8 +701,8 @@ class HostSim:
             opened.extend(ends)
             return ends
 
-        process = host = card_host = None
-        sound = app_sound = document = card = app_card = -1
+        process = host = card_host = near = None
+        sound = app_sound = document = card = app_card = app_near = -1
         try:
             memfd = os.memfd_create("mogrix-fb", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
             opened.append(memfd)
@@ -725,8 +739,13 @@ class HostSim:
                         env={"MOGRIX_FILES_FD": str(card)},
                         pass_fds=(card,),
                     )
+                if self._gives_near:
+                    near, end = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                    near.settimeout(_NEAR_LIMIT)
+                    app_near = end.detach()
+                    opened.append(app_near)
                 passed = (theirs.fileno(), memfd, app_status)
-                extra = (app_sound, document, app_card)
+                extra = (app_sound, document, app_card, app_near)
                 process = subprocess.Popen(
                     [sys.executable, "-I", "-S", "-c", _LAUNCHER]
                     + [str(number) for number in (*passed, os.getpid(), *extra)]
@@ -761,14 +780,16 @@ class HostSim:
                 process.wait()
             if card_host is not None:
                 _end_card_host(card_host)
-            if host is not None:
-                host.close()
+            for end in (host, near):
+                if end is not None:
+                    end.close()
             for number in opened:
                 os.close(number)
             raise
         self._process, self.pid = process, process.pid
         self._card_host = card_host
         self._socket, self._memfd = host, memfd
+        self.near = near
         self._output, self._log, self._log_room = output, log, _LOG_CAP
         self._wake_read, self._wake = wake, poke
         self._sound = sound if self.sound else None
@@ -1003,6 +1024,8 @@ class HostSim:
                 self._sound = None
             if self._card_host is not None:
                 _end_card_host(self._card_host)
+            if self.near is not None:
+                self.near.close()
             for number in (
                 wake,
                 self._wake_read,

@@ -1210,3 +1210,33 @@ def test_a_document_that_is_not_there_is_an_error(tmp_path, home):
     with pytest.raises(OSError, match="no-such-book"):
         HostSim(script(tmp_path, "hello()"), home, document=tmp_path / "no-such-book")
     assert (open_files(), threading.active_count()) == before
+
+
+# What is near. The test is the player: it reads and answers on `sim.near`.
+
+
+@pytest.mark.parametrize("arguments", [{}, {"near": False}])
+def test_an_app_that_does_not_look_around_has_no_socket_for_it(home, arguments):
+    _, report = report_of(home, **arguments)
+    assert not [line for line in report["env"] if "MOGRIX_NEAR" in line]
+    assert len(report["fd"]) == 5
+
+
+@pytest.mark.parametrize("sound, number", [(None, 6), (True, 7)])
+def test_the_socket_for_what_is_near_is_the_last(home, card, sound, number):
+    _, report = report_of(home, near=True, reads=True, card=card, sound=sound)
+    assert f"MOGRIX_NEAR_FD={number}" in report["env"]
+    files = dict(line.split(" ", 1) for line in report["fd"])
+    assert sorted(files) == [str(n) for n in range(number + 1)]
+    assert files[str(number)].startswith("socket:")
+    assert files[str(number)] not in (files["3"], files[str(number - 1)])
+
+
+def test_an_app_asks_what_is_near_and_is_told(home):
+    before = open_files()
+    with HostSim([*testapp("near"), '{"search":"wifi"}'], home, near=True) as sim:
+        assert sim.near.recv(100) == b'{"search":"wifi"}'
+        sim.near.send(b"told")
+        until("the answer", lambda: (home / "near").read_text() == "told\n")
+        assert sim.close() == 0
+    assert open_files() == before
