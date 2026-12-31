@@ -1146,14 +1146,3 @@ text_replacements:
           rt.parties.add(Box::new(rt.apps.party()));
           rt.model.library.shelf = books::load_shelf(&root.join("state/books.json"));
     expected_count: 1
-  # What an app is told of what is near. Without us only tests name it.
-  - file: app/reborn/src/runtime.rs
-    match: |
-      pub(crate) use near::Near;
-      #[cfg(test)]
-      pub(crate) use near::{NearDark, NearHeard, NearNo};
-    replace: |
-      pub(crate) use near::{Near, NearHeard};
-      #[cfg(test)]
-      pub(crate) use near::{NearDark, NearNo};
-    expected_count: 1
