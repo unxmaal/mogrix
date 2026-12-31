@@ -800,6 +800,16 @@ fn a_file_with_an_odd_name_that_cannot_be_installed_is_only_refused() {
     assert_eq!((row.fit, &*row.name), (Fit::NotSigned, "caf\u{fffd}.run"));
     assert_eq!(shop.install(&odd), NOT_SIGNED);
 
+    // So is one that the player is not allowed to read.
+    let mode = |mode| fs::set_permissions(&odd, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    assert!(fs::read(&odd).is_err(), "root reads everything");
+    shop.look();
+    let waiting = &shop.player.ui.apps.waiting;
+    let row = waiting.iter().find(|w| w.path == odd).unwrap();
+    assert_eq!((row.fit, &*row.name), (Fit::Unreadable, "caf\u{fffd}.run"));
+    mode(0o644);
+
     // The name is in the way of nothing else.
     fs::write(&odd, good).unwrap();
     assert_eq!(shop.install(&odd), "Clock installed");

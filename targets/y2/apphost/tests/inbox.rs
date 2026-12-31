@@ -357,7 +357,46 @@ fn unreadable_things_do_not_hide_the_others() {
         "the file must be unreadable here"
     );
 
-    assert_eq!(paths(&t.waiting()), [&other, &good]);
+    let found = t.waiting();
+    assert_eq!(paths(&found), [&other, &good, &locked]);
+    assert_eq!(found[2].trust, Trust::Unreadable);
+}
+
+/// Copied by root, say. Its owner has to be told, or looks for it in vain.
+#[test]
+fn a_file_that_may_not_be_read_is_told_apart() {
+    let t = Test::new();
+    let good = t.put("sd/Apps/good.run", &t.good("Alpha", "1"));
+    let bytes = t.good("Trust Me", "6.6.6");
+    let locked = t.put("sd/Apps/lo\u{202e}cked.run", &bytes);
+    let _a = Restore(locked.clone());
+    fs::set_permissions(&locked, Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        fs::read(&locked).unwrap_err().kind(),
+        ErrorKind::PermissionDenied,
+        "root reads everything: run this as another user"
+    );
+    let found = t.waiting();
+    assert_eq!(paths(&found), [&good, &locked]);
+    assert_eq!(found[1].trust, Trust::Unreadable);
+    assert_eq!(found[1].name(), "lo\u{fffd}cked.run");
+    assert_eq!(found[1].size, bytes.len() as u64);
+    // Once it may be read, it is an app like any other.
+    fs::set_permissions(&locked, Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(t.waiting()[1].trust, Trust::Trusted(_)));
+
+    // Only what is not allowed counts, not what went wrong or is gone.
+    let told = |errno: i32| {
+        let error = || BundleError::Io(std::io::Error::from_raw_os_error(errno));
+        let found = waiting_with(&[&t.sd()], |_| Err(error()));
+        found.into_iter().map(|w| w.trust).collect::<Vec<_>>()
+    };
+    for not_allowed in [libc::EPERM, libc::EACCES] {
+        assert_eq!(told(not_allowed), [Trust::Unreadable, Trust::Unreadable]);
+    }
+    for other in [libc::EIO, libc::ENOENT] {
+        assert_eq!(told(other), []);
+    }
 }
 
 #[test]

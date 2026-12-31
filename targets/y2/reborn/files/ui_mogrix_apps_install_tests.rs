@@ -290,7 +290,7 @@ fn untrusted_cannot_be_installed() {
 }
 
 #[test]
-fn a_signed_app_that_does_not_fit_says_why() {
+fn a_file_that_cannot_be_installed_says_why() {
     for (fit, row, told) in [
         (
             Fit::Newer,
@@ -301,6 +301,11 @@ fn a_signed_app_that_does_not_fit_says_why() {
             Fit::Unfit,
             "odd.run | Not for this player",
             "This app doesn't work on this player",
+        ),
+        (
+            Fit::Unreadable,
+            "odd.run | Can't be read",
+            "The player isn't allowed to read this file",
         ),
     ] {
         let file = WaitingRow { fit, ..untrusted() };

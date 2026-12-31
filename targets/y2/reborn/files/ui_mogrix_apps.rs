@@ -27,6 +27,8 @@ pub enum Fit {
     /// Not signed for this player.
     #[default]
     NotSigned,
+    /// The player is not allowed to read it.
+    Unreadable,
     /// It could not be checked.
     Unchecked,
     /// Signed, for a later version of the player.
@@ -41,6 +43,10 @@ impl Fit {
         Some(match self {
             Fit::Good => return None,
             Fit::NotSigned => ("Not signed", "This app isn't signed for this player"),
+            Fit::Unreadable => (
+                "Can't be read",
+                "The player isn't allowed to read this file",
+            ),
             Fit::Unchecked => (
                 "Not checked yet",
                 "Could not check this file. Go to Home and open Apps again.",

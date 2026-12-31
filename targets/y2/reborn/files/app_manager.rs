@@ -1620,6 +1620,7 @@ fn waiting_row(file: Waiting) -> WaitingRow {
     let fit = match file.trust {
         Trust::Trusted(_) => Fit::Good,
         Trust::Untrusted => Fit::NotSigned,
+        Trust::Unreadable => Fit::Unreadable,
         Trust::Unchecked => Fit::Unchecked,
         Trust::Newer => Fit::Newer,
         Trust::Unfit => Fit::Unfit,

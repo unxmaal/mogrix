@@ -4,6 +4,7 @@ use crate::bundle::{Bundle, BundleError, HEADER_LEN};
 use crate::manifest::Manifest;
 use std::ffi::OsStr;
 use std::fs::{self, DirEntry};
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,8 @@ pub enum Trust {
     Newer,
     /// The player's key signed it, but it cannot be installed here.
     Unfit,
+    /// The player is not allowed to read the file, so nothing is known of it.
+    Unreadable,
     /// The check could not be done. As `Untrusted`, until it can be.
     Unchecked,
 }
@@ -81,10 +84,11 @@ fn hides_text(c: char) -> bool {
 ///
 /// `Apps` and `.run` are matched without regard to case. Only regular files
 /// whose names do not start with a dot count. A file that is too short, is not
-/// as long as its signed manifest says, or cannot be read is left out. One that
-/// the key did not sign is given as untrusted, and one whose manifest cannot be
-/// used here as newer or unfit. One that could not be checked, as the key or `openssl` failed, is
-/// given as unchecked.
+/// as long as its signed manifest says, or fails to be read is left out. One that
+/// the player is not allowed to read is given as unreadable, one that the key did
+/// not sign as untrusted, and one whose manifest cannot be used here as newer or
+/// unfit. One that could not be checked, as the key or `openssl` failed, is given
+/// as unchecked.
 ///
 /// The files are taken in the order of `roots`, then of their paths: the first
 /// `MAX_WAITING` that are offered, of at most `MAX_CHECKED` that are checked.
@@ -196,15 +200,16 @@ fn check(
             HEADER_LEN as u64 + manifest.payload_size,
             Trust::Trusted(manifest),
         ),
-        // Unfinished, damaged, gone or not to be read.
-        Err(
-            BundleError::Io(_)
-            | BundleError::NotRegular
-            | BundleError::TooShort
-            | BundleError::WrongSize { .. },
-        ) => return None,
         Err(error) => {
             let trust = match error {
+                BundleError::Io(why) if why.kind() == ErrorKind::PermissionDenied => {
+                    Trust::Unreadable
+                }
+                // Unfinished, damaged or gone.
+                BundleError::Io(_)
+                | BundleError::NotRegular
+                | BundleError::TooShort
+                | BundleError::WrongSize { .. } => return None,
                 BundleError::BadSignature => Trust::Untrusted,
                 BundleError::Manifest(why) if why.is_newer() => Trust::Newer,
                 BundleError::Manifest(_) => Trust::Unfit,
