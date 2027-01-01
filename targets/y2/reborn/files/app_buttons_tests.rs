@@ -16,7 +16,6 @@ use reborn_platform::input::{ActionRouter, InputEvent};
 use reborn_ui::Alert;
 use std::{
     fs,
-    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
@@ -1027,7 +1026,6 @@ struct Heard {
 /// An output that makes no sound, and can be shut.
 struct Pretend {
     log: Observer,
-    cache: PathBuf,
     heard: Arc<Heard>,
     shut: Arc<AtomicBool>,
     /// Someone is waiting for it to open.
@@ -1089,7 +1087,6 @@ impl Outlet for Pretend {
         Playback::with_queue(
             blocks,
             self.log.clone(),
-            self.cache.clone(),
             Box::new(move |spec, _, _| {
                 Ok(Box::new(PretendSink {
                     spec: spec.clone(),
@@ -1181,7 +1178,6 @@ fn a_key_drops_sound_that_waits() {
         let heard = Arc::new(Heard::default());
         let outlet = Pretend {
             log: main.log.clone(),
-            cache: main.player.folder.0.join("cache"),
             heard: Arc::clone(&heard),
             shut: Arc::new(AtomicBool::new(true)),
             waiting: Arc::default(),

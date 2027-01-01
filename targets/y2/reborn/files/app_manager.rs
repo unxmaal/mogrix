@@ -1490,8 +1490,8 @@ impl Runtime {
                 return self.bluetooth_peer_lost("paused_after_failed_start");
             }
         }
-        let (log, root) = (&self.log, self.root.as_path());
-        let outlet: &dyn Outlet = &Device { log, root };
+        let log = &self.log;
+        let outlet: &dyn Outlet = &Device { log };
         #[cfg(test)]
         let pretend = self.apps.outlet.clone();
         #[cfg(test)]

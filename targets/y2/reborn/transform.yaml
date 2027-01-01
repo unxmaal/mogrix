@@ -298,10 +298,10 @@ text_replacements:
   - file: crates/reborn-ui/src/apps_page.rs
     match: |2
               if is_page(key) {
-                  Self::go(m, Screen::SettingsSystem, key);
+                  if key == STORE {
     replace: |2
               if is_page(key) && (key != APPS || apps(m).is_some()) {
-                  Self::go(m, Screen::SettingsSystem, key);
+                  if key == STORE {
     expected_count: 1
 
   # The Apps screen (task R5): its tests borrow upstream's small test skin.
@@ -389,17 +389,17 @@ text_replacements:
     expected_count: 1
   - file: crates/reborn-ui/src/rows.rs
     match: |2
-                  self.with_video_rows(m, tracks, <[Item]>::len)
+                  self.with_shelf_rows(m, tracks, <[Item]>::len)
     replace: |2
-                  self.with_video_rows(m, tracks, <[Item]>::len)
+                  self.with_shelf_rows(m, tracks, <[Item]>::len)
               } else if let Some(rows) = self.apps.document_rows(m) {
                   rows.len()
     expected_count: 1
   - file: crates/reborn-ui/src/rows.rs
     match: |2
-                  self.with_video_rows(m, tracks, |rows| rows.get(index).cloned())
+                  self.with_shelf_rows(m, tracks, |rows| rows.get(index).cloned())
     replace: |2
-                  self.with_video_rows(m, tracks, |rows| rows.get(index).cloned())
+                  self.with_shelf_rows(m, tracks, |rows| rows.get(index).cloned())
               } else if let Some(rows) = self.apps.document_rows(m) {
                   rows.get(index).cloned()
     expected_count: 1
@@ -781,9 +781,9 @@ text_replacements:
   # The whole journey (task D4): its test counts open files, threads and child processes.
   - file: app/reborn/tests/architecture_guard.rs
     match: |
-      const ALLOWED: [(&str, &str, &str); 13] = [
-    replace: |
       const ALLOWED: [(&str, &str, &str); 14] = [
+    replace: |
+      const ALLOWED: [(&str, &str, &str); 15] = [
           (
               "app/reborn/src/app_journey_tests.rs",
               "\"/proc/",
@@ -818,8 +818,10 @@ text_replacements:
                   let pipe = std::os::fd::AsFd::as_fd(&stream);
                   let decoder = Decoder::open_app_stream(pipe, spec, dsp, cancel)
                       .map_err(|e| format!("the app's sound could not be played: {e}"))?;
-                  let _source = Source::Radio(Box::new(stream));
-                  return Ok(Self { decoder, _source });
+                  return Ok(Self {
+                      decoder,
+                      _source: Box::new(stream),
+                  });
               }
               if track.is_radio() && reborn_platform::fm::is_fm(&track.path.to_string_lossy()) {
     expected_count: 1
@@ -828,31 +830,23 @@ text_replacements:
   # blocks in its Playback, and a way of its own into the decoder. Music and radio keep theirs.
   - file: app/reborn/src/playback.rs
     match: |2
-          pub fn spawn(log: Observer, cache: PathBuf) -> Result<Self, String> {
-              Self::with_sink(log, cache, Box::new(open_alsa))
+          pub fn spawn(log: Observer) -> Result<Self, String> {
+              Self::with_sink(log, Box::new(open_alsa))
     replace: |2
-          pub fn spawn(log: Observer, cache: PathBuf) -> Result<Self, String> {
-              Self::spawn_queued(log, cache, QUEUE)
+          pub fn spawn(log: Observer) -> Result<Self, String> {
+              Self::spawn_queued(log, QUEUE)
           }
           /// `blocks`: how many decoded blocks may wait for the sink (mogrix).
-          pub fn spawn_queued(log: Observer, cache: PathBuf, blocks: usize) -> Result<Self, String> {
-              Self::with_queue(blocks, log, cache, Box::new(open_alsa))
+          pub fn spawn_queued(log: Observer, blocks: usize) -> Result<Self, String> {
+              Self::with_queue(blocks, log, Box::new(open_alsa))
     expected_count: 1
   - file: app/reborn/src/playback.rs
     match: |2
-          pub(crate) fn with_sink(
-              log: Observer,
-              cache: PathBuf,
-              factory: SinkFactory,
-          ) -> Result<Self, String> {
+          pub(crate) fn with_sink(log: Observer, factory: SinkFactory) -> Result<Self, String> {
     replace: |2
           #[cfg(test)]
-          pub(crate) fn with_sink(
-              log: Observer,
-              cache: PathBuf,
-              factory: SinkFactory,
-          ) -> Result<Self, String> {
-              Self::with_queue(QUEUE, log, cache, factory)
+          pub(crate) fn with_sink(log: Observer, factory: SinkFactory) -> Result<Self, String> {
+              Self::with_queue(QUEUE, log, factory)
           }
           /// Keeps the decoder from its next block for as long as this is held (mogrix).
           #[cfg(test)]
@@ -862,7 +856,6 @@ text_replacements:
           pub(crate) fn with_queue(
               blocks: usize,
               log: Observer,
-              cache: PathBuf,
               factory: SinkFactory,
           ) -> Result<Self, String> {
     expected_count: 1

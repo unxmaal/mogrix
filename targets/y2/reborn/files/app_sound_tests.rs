@@ -567,7 +567,6 @@ impl Outlet for Pretend {
         Playback::with_queue(
             blocks,
             self.log.clone(),
-            self.folder.0.clone(),
             Box::new(move |spec, _, _| {
                 asked.fetch_add(1, Ordering::Relaxed);
                 if broken.load(Ordering::Relaxed) {
@@ -1140,9 +1139,8 @@ fn radio_and_music_buffer_as_before() {
     let station = mp3().repeat(25);
     assert_eq!(buffers(&station), (32_768, vec![4096; 32], 65_536));
 
-    // Music: nine blocks are decoded before the sink takes anything. One is being
-    // written, seven wait beside the word that there is no cover, and one is in
-    // the decoder's hand.
+    // Music: ten blocks are decoded before the sink takes anything. One is being
+    // written, eight wait, and one is in the decoder's hand.
     let outlet = Pretend::new();
     outlet.gate.close();
     let song = outlet.folder.0.join("song.wav");
@@ -1170,9 +1168,9 @@ fn radio_and_music_buffer_as_before() {
     };
     music.load_with_gapless(request).unwrap();
     let decoded = || outlet.log.metric("ffmpeg_frames_decoded") as usize;
-    wait_for("fewer blocks wait", || decoded() >= 9 * 4096);
+    wait_for("fewer blocks wait", || decoded() >= 10 * 4096);
     thread::sleep(10 * MOMENT);
-    assert_eq!(decoded(), 9 * 4096);
+    assert_eq!(decoded(), 10 * 4096);
     outlet.gate.open();
 }
 

@@ -152,13 +152,12 @@ impl Drop for Sink {
 struct AppOutlet {
     speaker: Arc<Speaker>,
     log: Observer,
-    cache: PathBuf,
 }
 
 impl Outlet for AppOutlet {
     fn playback(&self, blocks: usize) -> Result<Playback, String> {
         let sinks = self.speaker.sinks(Who::App);
-        Playback::with_queue(blocks, self.log.clone(), self.cache.clone(), sinks)
+        Playback::with_queue(blocks, self.log.clone(), sinks)
     }
 
     fn plan_wired(&self) -> Result<SinkSpec, String> {
@@ -281,12 +280,11 @@ impl Reborn {
         model.settings.music_directory = music.clone();
         model.library.tracks = (1..=3).map(track).collect();
         let sinks = speaker.sinks(Who::Music);
-        let playback = Playback::with_sink(log.clone(), root.join("cache"), sinks).unwrap();
+        let playback = Playback::with_sink(log.clone(), sinks).unwrap();
         let mut apps = AppManager::for_reborn(&root, true);
         apps.outlet = Some(Rc::new(AppOutlet {
             speaker: Arc::clone(&speaker),
             log: log.clone(),
-            cache: root.join("cache"),
         }));
         let mut rt = runtime(root, log, model, playback, apps);
         // As `main_loop::run` does.
@@ -376,9 +374,8 @@ impl Reborn {
         self.rt.poll_pending_reconfiguration();
         self.rt.apply_seek();
         for event in self.rt.listening.playback.take_events() {
-            if let PlaybackEvent::Core(event) = event {
-                self.rt.model.apply(event);
-            }
+            let PlaybackEvent::Core(event) = event;
+            self.rt.model.apply(event);
         }
         self.rt.apps_pass();
     }

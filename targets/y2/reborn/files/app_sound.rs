@@ -19,12 +19,12 @@ use std::{
         fd::{AsRawFd, OwnedFd, RawFd},
         unix::net::UnixStream,
     },
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex, MutexGuard, PoisonError,
     },
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -222,7 +222,9 @@ impl Ear {
 /// the thread, without waiting for that.
 pub(crate) struct AppSound {
     shared: Arc<Shared>,
-    thread: JoinHandle<()>,
+    /// For tests to see that it has ended.
+    #[cfg(test)]
+    thread: thread::JoinHandle<()>,
 }
 
 impl AppSound {
@@ -252,10 +254,14 @@ impl AppSound {
             clock,
         });
         let feeder = Arc::clone(&shared);
-        let thread = thread::Builder::new()
+        let _thread = thread::Builder::new()
             .name("app-sound".to_owned())
             .spawn(move || feeder.feed())?;
-        Ok(AppSound { shared, thread })
+        Ok(AppSound {
+            shared,
+            #[cfg(test)]
+            thread: _thread,
+        })
     }
 
     /// Whether `take_stream` has a stream to give.
@@ -317,7 +323,7 @@ impl AppSound {
     }
 
     /// The thread has ended: the app is gone and all it sent has been handed on.
-    #[allow(dead_code)] // So far only tests ask.
+    #[cfg(test)]
     pub(crate) fn finished(&self) -> bool {
         self.thread.is_finished()
     }
@@ -399,13 +405,11 @@ pub(crate) trait Outlet {
 /// The player's own output.
 pub(crate) struct Device<'a> {
     pub(crate) log: &'a Observer,
-    /// Reborn's data folder.
-    pub(crate) root: &'a Path,
 }
 
 impl Outlet for Device<'_> {
     fn playback(&self, blocks: usize) -> Result<Playback, String> {
-        Playback::spawn_queued(self.log.clone(), self.root.join("cache"), blocks)
+        Playback::spawn_queued(self.log.clone(), blocks)
     }
 
     fn plan_wired(&self) -> Result<SinkSpec, String> {
@@ -600,9 +604,7 @@ impl AppPlayer {
         };
         playback.poll_start().unwrap_or(Ok(()))?;
         for event in playback.take_events() {
-            let PlaybackEvent::Core(event) = event else {
-                continue;
-            };
+            let PlaybackEvent::Core(event) = event;
             match event {
                 Event::TrackStarted { generation } if generation == self.generation => {
                     self.fading |= playback.audio_state()["alsa"]["level_raised"] == true;

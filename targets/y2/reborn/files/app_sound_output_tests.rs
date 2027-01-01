@@ -40,7 +40,6 @@ type Sinks = Arc<Mutex<Vec<Opened>>>;
 struct Pretend {
     sinks: Sinks,
     log: Observer,
-    cache: PathBuf,
 }
 
 struct PretendSink {
@@ -69,7 +68,7 @@ impl Outlet for Pretend {
                 spec: spec.clone(),
             }) as Box<dyn AudioSink>)
         };
-        Playback::with_queue(blocks, self.log.clone(), self.cache.clone(), Box::new(open))
+        Playback::with_queue(blocks, self.log.clone(), Box::new(open))
     }
 
     fn plan_wired(&self) -> Result<SinkSpec, String> {
@@ -167,7 +166,6 @@ impl Rig {
         rt.apps.outlet = Some(Rc::new(Pretend {
             sinks: Arc::clone(&rig.sinks),
             log: rt.log.clone(),
-            cache: rt.root.join("cache"),
         }));
         rt.model.settings.speaker = true;
         rt.listening.headphones = Some(at == At::Headphones);
